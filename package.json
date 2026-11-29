@@ -21,6 +21,7 @@
     "verify:runner": "npm run verify:runner --workspace @qa-army/runner",
     "test:api": "npm test --workspace @qa-army/api",
     "start:api": "npm start --workspace @qa-army/api",
-    "start:worker": "npm start --workspace @qa-army/worker"
+    "start:worker": "npm start --workspace @qa-army/worker",
+    "quickstart": "node docs/quickstart/first-run.mjs"
   }
 }
