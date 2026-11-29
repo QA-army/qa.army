@@ -1,0 +1,26 @@
+{
+  "name": "qa-army",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Self-hosted QA.army: web UI, local API, durable Temporal worker, e2e and Midscene runners, and offline Run receipts.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.8.0"
+  },
+  "workspaces": [
+    "packages/contracts",
+    "packages/receipt",
+    "packages/runner",
+    "apps/api",
+    "apps/worker"
+  ],
+  "scripts": {
+    "verify:contracts": "npm run verify:contracts --workspace @qa-army/contracts",
+    "verify:receipt": "npm run verify:receipt --workspace @qa-army/receipt",
+    "verify:runner": "npm run verify:runner --workspace @qa-army/runner",
+    "test:api": "npm test --workspace @qa-army/api",
+    "start:api": "npm start --workspace @qa-army/api",
+    "start:worker": "npm start --workspace @qa-army/worker"
+  }
+}
