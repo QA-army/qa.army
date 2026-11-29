@@ -55,7 +55,7 @@ try {
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
   assert.match(await page.locator('main').innerText(), /1 passed/);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('region', { name: 'Live View and replay' }).waitFor();
+  await page.getByRole('region', { name: 'Live View and replay', exact: true }).locator('video').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await page.screenshot({ path: `/proof/${stage}-mobile.png`, fullPage: true });
   assert.deepEqual(errors, []);
