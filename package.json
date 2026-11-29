@@ -13,7 +13,8 @@
     "packages/receipt",
     "packages/runner",
     "apps/api",
-    "apps/worker"
+    "apps/worker",
+    "apps/ui"
   ],
   "scripts": {
     "verify:contracts": "npm run verify:contracts --workspace @qa-army/contracts",
@@ -22,6 +23,8 @@
     "test:api": "npm test --workspace @qa-army/api",
     "start:api": "npm start --workspace @qa-army/api",
     "start:worker": "npm start --workspace @qa-army/worker",
-    "quickstart": "node docs/quickstart/first-run.mjs"
+    "quickstart": "node docs/quickstart/first-run.mjs",
+    "check:ui": "npm run check --workspace @qa-army/ui",
+    "build:ui": "npm run build --workspace @qa-army/ui"
   }
 }
