@@ -13,15 +13,17 @@
     }
   },
   "bin": {
+    "qa-army-verify-hosted-receipt": "./hosted.mjs",
     "qa-army-verify-receipt": "./cli.js"
   },
   "scripts": {
-    "verify:receipt": "node scripts/verify.mjs"
+    "verify:receipt": "node scripts/verify.mjs && node scripts/verify-hosted-cli.mjs"
   },
   "files": [
     "index.js",
     "index.d.ts",
     "cli.js",
+    "hosted.mjs",
     "README.md",
     "scripts"
   ],
