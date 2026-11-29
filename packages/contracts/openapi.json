@@ -1566,10 +1566,12 @@
             "type": "string",
             "anyOf": [
               {
+                "type": "string",
                 "format": "uri",
                 "pattern": "^https?://"
               },
               {
+                "type": "string",
                 "pattern": "^/v1/workspaces/[A-Za-z0-9._-]+/projects/[A-Za-z0-9._-]+/runs/[A-Za-z0-9._-]+/evidence/[A-Za-z0-9._-]+$"
               }
             ]

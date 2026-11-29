@@ -377,7 +377,7 @@ export interface components {
             sha256: string;
         };
         Access: {
-            url: string | unknown | unknown;
+            url: string;
             /** Format: date-time */
             expiresAt?: string;
         };
