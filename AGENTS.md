@@ -11,7 +11,7 @@ This repository owns the **Rung 0 (`$0` MIT)** self-hosted Agentic QA Platform:
 3. **Durable execution (`apps/worker`):** `Temporal` workflows and activities so interrupted or crashed browsers/emulators recover cleanly without orphaned sessions or fabricated passes.
 4. **Execution adapters (`packages/runner`):** Web and mobile adapters built over permissive upstream tools (`e2e` Apache-2.0, `Midscene` MIT, `agent-device` MIT) plus first-class session allocation through [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) (`odr`).
 5. **Offline receipts (`packages/receipt`):** Deterministic SHA-256 artifact and Run receipt verification (`qa-army-verify-receipt`) that requires zero cloud connectivity.
-6. **Self-hosted UI (`apps/ui`):** Local workspace and Run evidence viewer (`border-radius: 0` square-corner geometry across UI components).
+6. **Self-hosted UI (`apps/ui` (`@qa-army/ui`)):** Local workspace and Run evidence viewer (`border-radius: 0` square-corner geometry across UI components).
 
 ## Non-negotiable engineering rules
 
