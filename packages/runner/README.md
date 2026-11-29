@@ -20,7 +20,9 @@ Replay uses the browser engine's screen recorder and the Playwright encoder. A c
 
 Each attempt gets a private recording and artifact workspace. On the same host and OS account, `reapAttemptScratch({runId, attemptId})` removes the marked workspace left by a dead owner. Recovery may report `active`, `unverified`, `removed` or `absent`. Configure the same private `QA_ARMY_RUNNER_SCRATCH_ROOT` on restarting workers when persisting this data on a volume. Recovery checks the directory identity and refuses links or unverifiable owners. The result describes local workspace files. Browser or external session closure requires separate evidence.
 
-`@qa-army/runner/devices` exports `deviceProviders()` and `withDeviceSession(options, consume)`. A device session needs a connected provider, a native platform, a duration and an appropriate driver. The wrapper uses ODR's free-only policy, releases the device and returns its closure receipt. The receipt describes the device lease.
+`@qa-army/runner/devices` exports `deviceProviders()` and `withDeviceSession(options, consume)`. A device session needs a connected provider, a native platform, a duration and an appropriate driver. Set `provider: "local"` and `model` to the exact simulator name to select it from the local inventory. Remote provider profiles use ODR's own model-matching rules. Supply `launch` as a bundle or package identifier, or use `true` to launch an installed build. The SDK returns the confirmed `session.device.device_id`. The free-only lease is released after the consumer returns or throws.
+
+For a real local iOS lease check, install the optional `agent-device@0.21.44` driver, connect `local` in an isolated `ODR_HOME`, and provide a device set that contains only your disposable shutdown simulator. Run `node packages/runner/verify-device.mjs <udid> "<exact simulator name>"` from the workspace root. The check verifies inventory before allocation, opens Settings, validates an actual PNG, and checks the driver's closure receipt and shutdown state.
 
 To verify the adapters locally, install dependencies in the workspace and run:
 
