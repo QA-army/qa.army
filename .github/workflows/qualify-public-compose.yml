@@ -7,6 +7,8 @@ jobs:
   qualify:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      bundle_sha256: ${{ steps.transport.outputs.bundle_sha256 }}
     env:
       CANDIDATE_SHA: d3beb073148669d28150effbad0758af2cf8da44
     steps:
@@ -25,6 +27,18 @@ jobs:
       - name: Build and verify the customer journey, then restart and reopen it
         working-directory: candidate
         run: bash ../acceptance/.github/qualification/verify.sh
+      - name: Export the six qualified images and public source
+        id: transport
+        working-directory: candidate
+        run: python3 ../acceptance/.github/qualification/export-bundle.py "$GITHUB_WORKSPACE/transport" "$GITHUB_WORKSPACE/proof" "$GITHUB_WORKSPACE/acceptance/.github/qualification"
+      - name: Store the public Linux transport
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-army-transport-d3beb073-linux-amd64
+          path: transport/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
       - name: Store synthetic Run evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -33,3 +47,31 @@ jobs:
           path: proof/
           retention-days: 3
           if-no-files-found: warn
+  receive:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download only the transport artifact onto this fresh runner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: qa-army-transport-d3beb073-linux-amd64
+          path: transport
+      - name: Verify archive, load images, and exercise the customer journey with image pulls disabled
+        env:
+          EXPECTED_SHA256: ${{ needs.qualify.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          cd transport
+          test "$EXPECTED_SHA256" = "$(sha256sum qa-army-compose-linux-amd64.tar.zst | cut -d' ' -f1)"
+          mkdir "$RUNNER_TEMP/receiver"
+          tar --zstd -xf qa-army-compose-linux-amd64.tar.zst -C "$RUNNER_TEMP/receiver"
+          cd "$RUNNER_TEMP/receiver"
+          bash verify-offline.sh "$GITHUB_WORKSPACE/receiver-proof"
+      - name: Store receiver verification separately
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: compose-transport-receiver-evidence
+          path: receiver-proof/
+          retention-days: 3
