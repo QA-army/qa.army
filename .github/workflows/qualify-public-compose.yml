@@ -1,0 +1,35 @@
+name: Self-hosted Compose qualification
+on:
+  push:
+    branches: [codex/qualify-public-compose-d3beb07]
+permissions: {}
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CANDIDATE_SHA: d3beb073148669d28150effbad0758af2cf8da44
+    steps:
+      - name: Fetch the exact public candidate and its acceptance script
+        run: |
+          set -euo pipefail
+          for checkout in candidate acceptance; do
+            git init --quiet "$checkout"
+            git -C "$checkout" remote add origin https://github.com/QA-army/qa.army.git
+            revision="$CANDIDATE_SHA"
+            if [ "$checkout" = acceptance ]; then revision="$GITHUB_SHA"; fi
+            git -C "$checkout" fetch --quiet --depth 1 origin "$revision"
+            git -C "$checkout" checkout --quiet --detach FETCH_HEAD
+            test "$(git -C "$checkout" rev-parse HEAD)" = "$revision"
+          done
+      - name: Build and verify the customer journey, then restart and reopen it
+        working-directory: candidate
+        run: bash ../acceptance/.github/qualification/verify.sh
+      - name: Store synthetic Run evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: compose-evidence-d3beb07-linux-amd64
+          path: proof/
+          retention-days: 3
+          if-no-files-found: warn
