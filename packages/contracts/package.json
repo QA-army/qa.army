@@ -1,0 +1,40 @@
+{
+  "name": "@qa-army/contracts",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.22.3"
+  },
+  "exports": {
+    ".": {
+      "types": "./types.d.ts",
+      "default": "./index.js"
+    },
+    "./types": "./generated/api.d.ts",
+    "./openapi.json": "./openapi.json",
+    "./schema.json": "./schema.json",
+    "./examples/*": "./examples/*"
+  },
+  "files": [
+    "*.js",
+    "*.json",
+    "*.d.ts",
+    "generated",
+    "examples",
+    "README.md",
+    "scripts"
+  ],
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "verify:contracts": "node scripts/generate.mjs --check && node scripts/verify.mjs && tsc --noEmit --skipLibCheck false --strict --target ES2022 --module NodeNext --moduleResolution NodeNext types.d.ts"
+  },
+  "dependencies": {
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.10.1",
+    "typescript": "5.9.3"
+  }
+}

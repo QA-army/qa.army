@@ -1,0 +1,6 @@
+{
+  "id": "catalog",
+  "workspaceId": "workshop",
+  "name": "Community catalog",
+  "origin": "https://catalog.example.test"
+}

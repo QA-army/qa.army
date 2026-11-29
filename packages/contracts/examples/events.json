@@ -1,0 +1,56 @@
+[
+  {
+    "workspaceId": "workshop",
+    "projectId": "catalog",
+    "runId": "run-example",
+    "attemptId": "attempt-example",
+    "sequence": 1,
+    "at": "2026-01-01T12:00:00Z",
+    "type": "admitted"
+  },
+  {
+    "workspaceId": "workshop",
+    "projectId": "catalog",
+    "runId": "run-example",
+    "attemptId": "attempt-example",
+    "sequence": 2,
+    "at": "2026-01-01T12:00:00Z",
+    "type": "started"
+  },
+  {
+    "workspaceId": "workshop",
+    "projectId": "catalog",
+    "runId": "run-example",
+    "attemptId": "attempt-example",
+    "sequence": 3,
+    "at": "2026-01-01T12:00:00Z",
+    "type": "step"
+  },
+  {
+    "workspaceId": "workshop",
+    "projectId": "catalog",
+    "runId": "run-example",
+    "attemptId": "attempt-example",
+    "sequence": 4,
+    "at": "2026-01-01T12:00:00Z",
+    "type": "terminal"
+  },
+  {
+    "workspaceId": "workshop",
+    "projectId": "catalog",
+    "runId": "run-example",
+    "attemptId": "attempt-example",
+    "sequence": 5,
+    "at": "2026-01-01T12:00:00Z",
+    "type": "cleanup"
+  },
+  {
+    "workspaceId": "workshop",
+    "projectId": "catalog",
+    "runId": "run-example",
+    "attemptId": "attempt-example",
+    "sequence": 6,
+    "at": "2026-01-01T12:00:00Z",
+    "type": "receipt"
+  }
+]
