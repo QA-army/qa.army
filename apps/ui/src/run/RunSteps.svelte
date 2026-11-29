@@ -25,7 +25,7 @@
 <section class="panel" aria-labelledby="steps-heading">
   <div class="panel__head">
     <h2 id="steps-heading">Steps</h2>
-    <span class="overline">{run.steps.length} recorded{test ? ` of ${test.steps.length}` : ''}</span>
+    <span class="overline">{run.steps.filter((step) => step.status !== 'pending').length} of {Math.max(run.steps.length, test?.steps.length ?? 0)} reported</span>
   </div>
   {#if rows.recorded.length === 0 && rows.planned.length === 0}
     <p class="panel__body muted">{terminal ? 'This Run ended without a recorded step. Its verdict is shown above.' : 'Waiting for the first step to be recorded.'}</p>
