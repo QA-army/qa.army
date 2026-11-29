@@ -9,6 +9,37 @@
     }
   },
   "paths": {
+    "/v1/engines": {
+      "get": {
+        "operationId": "listEngines",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Configured engine choices for this host; availability is checked again at execution.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Engine"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "operationId": "getHealth",
@@ -462,7 +493,8 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 9007199254740991
             },
             "description": "Exclusive sequence cursor. Read the current Run again after reconnect."
           }
@@ -645,6 +677,15 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
             }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional single bytes range for a playable asset."
           }
         ],
         "responses": {
@@ -652,6 +693,24 @@
             "description": "Successful response",
             "content": {
               "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -668,6 +727,45 @@
                 }
               }
             }
+          },
+          "206": {
+            "description": "Partial scoped artifact content",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Requested byte range is not satisfiable"
           }
         }
       }
@@ -766,7 +864,8 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 9007199254740991
             }
           }
         ],
@@ -841,7 +940,8 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 9007199254740991
             }
           }
         ],
@@ -1021,7 +1121,8 @@
           },
           "revision": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "state": {
             "type": "string",
@@ -1167,7 +1268,8 @@
           },
           "revision": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "name": {
             "type": "string",
@@ -1200,7 +1302,8 @@
                 },
                 "revision": {
                   "type": "integer",
-                  "minimum": 1
+                  "minimum": 1,
+                  "maximum": 9007199254740991
                 }
               }
             }
@@ -1246,7 +1349,8 @@
           },
           "units": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "reservationId": {
             "type": "string",
@@ -1284,7 +1388,8 @@
           },
           "testRevision": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "contextDigest": {
             "type": "string",
@@ -1306,7 +1411,8 @@
                 },
                 "revision": {
                   "type": "integer",
-                  "minimum": 1
+                  "minimum": 1,
+                  "maximum": 9007199254740991
                 }
               }
             }
@@ -1344,7 +1450,8 @@
           },
           "sequence": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "label": {
             "type": "string",
@@ -1439,7 +1546,8 @@
           },
           "bytes": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "sha256": {
             "type": "string",
@@ -1456,7 +1564,15 @@
         "properties": {
           "url": {
             "type": "string",
-            "format": "uri"
+            "anyOf": [
+              {
+                "format": "uri",
+                "pattern": "^https?://"
+              },
+              {
+                "pattern": "^/v1/workspaces/[A-Za-z0-9._-]+/projects/[A-Za-z0-9._-]+/runs/[A-Za-z0-9._-]+/evidence/[A-Za-z0-9._-]+$"
+              }
+            ]
           },
           "expiresAt": {
             "type": "string",
@@ -1582,7 +1698,8 @@
           },
           "lastSequence": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         }
       },
@@ -1617,7 +1734,8 @@
           },
           "sequence": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "at": {
             "type": "string",

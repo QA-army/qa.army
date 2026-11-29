@@ -38,6 +38,13 @@ function checkReceipt(receipt, candidate) {
       const file = evidence.get(id);
       requireValue(file && (!file.stepId || file.stepId === step.id), "Unknown or mismatched step evidence");
     }
+    if (step.status === "passed" || step.status === "failed") {
+      const observed = step.evidenceIds.some(id => {
+        const file = evidence.get(id);
+        return file.stepId === step.id && file.bytes > 0;
+      });
+      requireValue(observed, "An evaluated step needs nonempty evidence bound directly to that step");
+    }
   }
   if (receipt.verdict === "passed") {
     requireValue(receipt.cleanup === "complete" && steps.size > 0 && receipt.steps.every(s => s.status === "passed" && s.evidenceIds.length > 0), "A passing receipt needs executed steps, evidence and cleanup");

@@ -3,6 +3,22 @@
 // Generated from openapi.json.
 
 export interface paths {
+    "/v1/engines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listEngines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -361,8 +377,7 @@ export interface components {
             sha256: string;
         };
         Access: {
-            /** Format: uri */
-            url: string;
+            url: string | unknown | unknown;
             /** Format: date-time */
             expiresAt?: string;
         };
@@ -446,6 +461,35 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listEngines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured engine choices for this host; availability is checked again at execution. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Engine"][];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getHealth: {
         parameters: {
             query?: never;
@@ -843,7 +887,10 @@ export interface operations {
     getEvidence: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional single bytes range for a playable asset. */
+                Range?: string;
+            };
             path: {
                 workspaceId: string;
                 projectId: string;
@@ -861,7 +908,30 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                    "image/png": string;
+                    "video/webm": string;
+                    "video/mp4": string;
                 };
+            };
+            /** @description Partial scoped artifact content */
+            206: {
+                headers: {
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "image/png": string;
+                    "video/webm": string;
+                    "video/mp4": string;
+                };
+            };
+            /** @description Requested byte range is not satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Request failed */
             default: {

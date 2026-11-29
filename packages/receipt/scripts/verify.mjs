@@ -28,6 +28,18 @@ try {
   assert.throws(() => invoke());
   await writeFile(artifact, bytes);
   assert.equal(invoke().artifacts, 1);
+  const unbound = structuredClone(fixture);
+  delete unbound.evidence[0].stepId;
+  await writeFile(receipt, JSON.stringify(unbound));
+  assert.throws(() => invoke());
+  const empty = structuredClone(fixture);
+  empty.evidence[0].bytes = 0;
+  empty.evidence[0].sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  await writeFile(receipt, JSON.stringify(empty));
+  await writeFile(artifact, "");
+  assert.throws(() => invoke());
+  await writeFile(artifact, bytes);
+  await writeFile(receipt, JSON.stringify(fixture));
   assert.throws(() => invoke("f".repeat(40)));
   await writeFile(join(evidence, "extra.txt"), bytes);
   assert.throws(() => invoke());
