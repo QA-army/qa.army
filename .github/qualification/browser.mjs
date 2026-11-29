@@ -31,6 +31,12 @@ try {
   await page.getByRole('link', { name: 'Runs of this Test' }).click();
   await page.locator(`a[href="/run/${runId}"]`).click();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
+  const divider = page.getByRole('separator', { name: 'Resize transcript column and media column' });
+  assert.equal(await divider.getAttribute('aria-valuenow'), '45');
+  await divider.press('ArrowRight');
+  assert.equal(await divider.getAttribute('aria-valuenow'), '47');
+  await divider.press('ArrowLeft');
+  assert.equal(await divider.getAttribute('aria-valuenow'), '45');
   await page.waitForFunction(() => document.querySelector('img')?.naturalWidth === 1280);
   await page.getByRole('button', { name: 'Check in this browser' }).click();
   await page.getByText('The receipt is consistent with this Run and the evidence this server serves.').waitFor();
@@ -48,8 +54,12 @@ try {
   await page.reload();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
   assert.match(await page.locator('main').innerText(), /1 passed/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('region', { name: 'Live View and replay' }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  await page.screenshot({ path: `/proof/${stage}-mobile.png`, fullPage: true });
   assert.deepEqual(errors, []);
-  const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision };
+  const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
   await writeFile(`/proof/${stage}.json`, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
 } finally {
