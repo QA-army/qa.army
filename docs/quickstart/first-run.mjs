@@ -48,14 +48,21 @@ const json = async (method, path, body) => (await call(method, path, body)).json
 const revision = process.env.CANDIDATE_SHA ??
   execFileSync("git", ["rev-parse", "HEAD"], { cwd: here, encoding: "utf8" }).trim();
 const artifact = await readFile(join(here, "sample-app", "index.html"));
-const artifactDigest = process.env.CANDIDATE_DIGEST ?? sha256(artifact);
+const artifactDigest = sha256(artifact);
+if (process.env.CANDIDATE_DIGEST !== undefined && process.env.CANDIDATE_DIGEST !== artifactDigest) {
+  throw new Error("CANDIDATE_DIGEST differs from the bundled sample artifact at this revision.");
+}
 console.log(`Candidate revision ${revision}`);
 console.log(`Candidate artifact sha256 ${artifactDigest}`);
 
 // 2. Observe the project: read the live page and ground the Test in what it actually shows.
-const page = Buffer.from(await (await fetch(sampleUrl, { cache: "no-store" })).arrayBuffer());
+const response = await fetch(sampleUrl, { cache: "no-store", redirect: "error" });
+if (!response.ok) throw new Error(`Sample app at ${sampleUrl} returned HTTP ${response.status}.`);
+const page = Buffer.from(await response.arrayBuffer());
+if (sha256(page) !== artifactDigest) {
+  throw new Error("The served sample differs from the candidate artifact. Rebuild the sample before saving a Test.");
+}
 if (!page.includes(expectedText)) throw new Error(`Sample app at ${sampleUrl} does not show "${expectedText}".`);
-if (sha256(page) !== sha256(artifact)) console.warn("Served page differs from docs/quickstart/sample-app/index.html.");
 const source = { url: targetUrl, excerpt: expectedText, digest: sha256(page), observedAt: new Date().toISOString() };
 const contextDigest = sha256(JSON.stringify(source));
 console.log(`Observed "${expectedText}" at ${sampleUrl} (worker address ${targetUrl})`);
