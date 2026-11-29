@@ -25,8 +25,13 @@
   let cancel = $state<{ state: 'idle' | 'sending' | 'sent'; error: string | null }>({ state: 'idle', error: null });
   const clock = setInterval(() => { now = Date.now(); }, 5_000);
 
-  onMount(() => { follower.start(); heading?.focus(); });
+  onMount(() => { follower.start(); });
   onDestroy(() => { follower.stop(); clearInterval(clock); });
+
+  // Replacing the loading or error heading can leave keyboard focus on the body.
+  $effect(() => {
+    if (heading && document.activeElement === document.body) heading.focus();
+  });
 
   const run = $derived(follower.run);
   const location = $derived(follower.location);
