@@ -25,12 +25,6 @@ x-qa-army-env: &qa-army-env
   QA_ARMY_LOCAL_MODEL_NAME: ${QA_ARMY_LOCAL_MODEL_NAME:-}
   QA_ARMY_LOCAL_MODEL_FAMILY: ${QA_ARMY_LOCAL_MODEL_FAMILY:-}
 
-x-runtime-build: &runtime-build
-  context: .
-  target: runtime
-  args:
-    QA_ARMY_REVISION: ${QA_ARMY_REVISION:-unknown}
-
 services:
   postgres:
     image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
@@ -136,7 +130,11 @@ services:
     logging: *logging
 
   api:
-    build: *runtime-build
+    build:
+      context: .
+      target: runtime
+      args:
+        QA_ARMY_REVISION: ${QA_ARMY_REVISION:-unknown}
     image: qa-army-runtime:${QA_ARMY_IMAGE_TAG:-local}
     init: true
     depends_on:
@@ -159,8 +157,9 @@ services:
     logging: *logging
 
   worker:
-    build: *runtime-build
+    # Same image as the api service, which builds it.
     image: qa-army-runtime:${QA_ARMY_IMAGE_TAG:-local}
+    pull_policy: never
     init: true
     depends_on:
       api: { condition: service_healthy }
