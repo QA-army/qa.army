@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 QA.army
+
+import { setTimeout as delay } from "node:timers/promises";
+import { Context } from "@temporalio/activity";
+import { executeRun, getAdapter, reapAttemptScratch } from "@qa-army/runner";
+import { recordOutcome, persistStep, finalizeAttempt, startAttempt } from "./state.js";
+
+function supports(engine) {
+  if (engine.name !== "temporal" || engine.version !== "1.24.0") return false;
+  let registered;
+  try { registered = getAdapter(engine.adapter.name, engine.adapter.target); } catch { return false; }
+  return registered.version === engine.adapter.version &&
+    engine.adapter.capabilities.every((cap) => registered.capabilities.includes(cap));
+}
+
+// A database retry repeats only a fenced, idempotent write. It never
+// repeats a browser action. A rejected observation is handled separately.
+async function writeWithRetry(write) {
+  const transient = new Set(["40001", "40P01", "55P03", "53300", "57P01", "57P02", "57P03", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE"]);
+  for (let attempt = 1; ; attempt++) {
+    try { return await write(); }
+    catch (error) {
+      if (attempt === 3 || (!transient.has(error?.code) && !String(error?.code).startsWith("08"))) throw error;
+      await delay(250 * attempt);
+    }
+  }
+}
+
+export function makeActivities(store, { runner = executeRun, localModel } = {}) {
+  async function execute(ref) {
+    const context = Context.current();
+    context.heartbeat();
+    const input = await startAttempt(store, ref);
+    if (!input) return;
+    if (!supports(input.run.admission.engine)) {
+      await recordOutcome(store, ref, input.test, { state: "error", steps: [], evidence: [], cleanupState: "complete" });
+      return;
+    }
+
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, context.cancellationSignal]);
+    let poll;
+    let controlUnavailable = false;
+    async function heartbeat() {
+      try {
+        context.heartbeat();
+        const { rows } = await store.query(
+          "SELECT cancel_requested,snapshot->>'state' AS state FROM qa_runs WHERE run_id=$1 AND attempt_id=$2",
+          [ref.runId, ref.attemptId]);
+        if (rows[0]?.state !== "running" || rows[0]?.cancel_requested) controller.abort();
+      } catch {
+        controlUnavailable = true;
+        controller.abort();
+      }
+    }
+    const timer = setInterval(() => {
+      if (!poll) poll = heartbeat().finally(() => { poll = undefined; });
+    }, 1500);
+    try {
+      await heartbeat();
+      const result = await runner({
+        ...input, signal, localModel,
+        onStep: (observation) => writeWithRetry(() => persistStep(store, ref, input.test, observation)),
+      });
+      if (controlUnavailable || (signal.aborted && !controller.signal.aborted)) {
+        // A worker shutdown/control outage cannot be a user-requested cancellation.
+        await writeWithRetry(() => recordOutcome(store, ref, input.test, { ...result, state: "error" }));
+      } else {
+        await writeWithRetry(() => recordOutcome(store, ref, input.test, result));
+      }
+    } finally {
+      clearInterval(timer);
+      await poll;
+    }
+  }
+  return {
+    async executeAttempt(ref) {
+      try { await execute(ref); }
+      catch { throw new Error("Attempt execution was interrupted."); }
+    },
+    async finalizeAttempt(ref) {
+      try {
+        const cleanupUnconfirmed = await finalizeAttempt(store, ref);
+        if (cleanupUnconfirmed) await reapAttemptScratch(ref);
+      } catch { throw new Error("Attempt finalization could not be recorded."); }
+    },
+  };
+}

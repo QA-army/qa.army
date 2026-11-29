@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 QA.army
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { candidateScope, getConfiguredAdapters } from "@qa-army/runner/registry";
+import { validateContract } from "@qa-army/contracts";
+
+export class Problem extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function notFound() { return new Problem(404, "not_found", "The scoped resource does not exist."); }
+function conflict(message) { return new Problem(409, "conflict", message); }
+function invalid(message) { return new Problem(422, "invalid_request", message); }
+
+function parsedUrl(raw) {
+  let url;
+  try { url = new URL(raw); } catch { throw invalid("A valid HTTP or HTTPS URL is required."); }
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) {
+    throw invalid("Targets must use HTTP or HTTPS without embedded credentials.");
+  }
+  return url;
+}
+
+function sameOrigin(origin, raw) {
+  if (parsedUrl(raw).origin !== origin) throw invalid("Target or source is outside the Project origin.");
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  }
+  return value;
+}
+
+async function first(db, sql, params) {
+  return (await db.query(sql, params)).rows[0];
+}
+async function documents(db, sql, params) {
+  return (await db.query(sql, params)).rows.map((row) => row.document);
+}
+
+function scopeOf(p) { return [p.workspaceId, p.projectId]; }
+function runScope(p) { return [...scopeOf(p), p.runId]; }
+const belongs = "workspace_id=$1 AND project_id=$2";
+const scopedRun = belongs + " AND run_id=$3";
+
+async function project(db, p) {
+  const row = await first(db, "SELECT document FROM qa_projects WHERE workspace_id=$1 AND id=$2", scopeOf(p));
+  if (!row) throw notFound();
+  return row.document;
+}
+
+async function getRun(db, p, lock = false) {
+  const row = await first(db, "SELECT snapshot,cancel_requested,outcome,receipt FROM qa_runs WHERE " + scopedRun + (lock ? " FOR UPDATE" : ""), runScope(p));
+  if (!row) throw notFound();
+  return row;
+}
+
+function matchScope(body, params, names) {
+  for (const [key, param] of Object.entries(names)) {
+    if (body[key] !== params[param]) throw invalid("Body identifiers and route must agree.");
+  }
+}
+
+const projectScope = { workspaceId: "workspaceId", projectId: "projectId" };
+const versions = {
+  TestVersion: { table: "qa_tests", idParam: "testId" },
+  Memory: { table: "qa_memory", idParam: "memoryId" },
+};
+
+async function saveVersion(db, p, body, type) {
+  const { table, idParam } = versions[type];
+  matchScope(body, p, { ...projectScope, id: idParam, revision: "revision" });
+  const { origin } = await project(db, p);
+  if (type === "TestVersion") {
+    if (new Set(body.steps.map((s) => s.id)).size !== body.steps.length) throw invalid("Each Test step needs a unique ID.");
+    if (new Set(body.memoryRevisions.map((m) => m.id)).size !== body.memoryRevisions.length) throw invalid("Pin one revision per Memory ID.");
+    for (const step of body.steps) {
+      sameOrigin(origin, step.url);
+      sameOrigin(origin, step.source.url);
+    }
+  } else {
+    for (const source of body.sources) sameOrigin(origin, source.url);
+  }
+  const keys = [...scopeOf(p), body.id, body.revision];
+  await db.query("INSERT INTO " + table + "(workspace_id,project_id,id,revision,document) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [...keys, JSON.stringify(body)]);
+  const { document } = await first(db, "SELECT document FROM " + table + " WHERE " + belongs + " AND id=$3 AND revision=$4", keys);
+  if (!isDeepStrictEqual(body, document)) throw conflict("This revision already identifies different immutable content.");
+  return document;
+}
+
+async function admit(db, p, body, engines) {
+  matchScope(body, p, projectScope);
+  const scope = scopeOf(p);
+  const fingerprint = createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
+  const key = [...scope, body.idempotencyKey];
+  const readExisting = async () => {
+    const row = await first(db, "SELECT snapshot,fingerprint FROM qa_runs WHERE " + belongs + " AND idempotency_key=$3", key);
+    if (row && row.fingerprint !== fingerprint) throw conflict("The idempotency key is bound to different Run input.");
+    return row?.snapshot;
+  };
+  const existing = await readExisting();
+  if (existing) return existing;
+  const { origin } = await project(db, p);
+  sameOrigin(origin, body.candidate.previewUrl);
+  if (body.spend.units !== 0) throw invalid("Local Runs require a zero-unit reservation.");
+  const registered = engines.find((engine) => engine.name === body.engine.name && engine.version === body.engine.version &&
+    engine.adapter.name === body.engine.adapter.name && engine.adapter.version === body.engine.adapter.version &&
+    engine.adapter.target === body.engine.adapter.target);
+  const requested = body.engine.adapter.capabilities;
+  if (!registered || requested.length !== registered.adapter.capabilities.length ||
+      !registered.adapter.capabilities.every((cap) => requested.includes(cap))) {
+    throw invalid("Select a configured engine and adapter descriptor from /v1/engines.");
+  }
+  const record = await first(db, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4", [...scope, body.testId, body.testRevision]);
+  if (!record) throw notFound();
+  const test = record.document;
+  try {
+    const candidate = candidateScope(body.candidate.previewUrl, origin);
+    for (const step of test.steps) candidate.target(step.url);
+  } catch {
+    throw invalid("The saved Test steps must resolve inside the admitted candidate.");
+  }
+  if (body.contextDigest !== test.contextDigest || !isDeepStrictEqual(test.memoryRevisions, body.memoryRevisions)) {
+    throw conflict("Admission must match the saved Test context digest and pinned Memory revisions.");
+  }
+  if (test.memoryRevisions.length) {
+    const row = await first(db, `
+      SELECT count(*)::integer AS approved
+      FROM qa_memory m
+      JOIN jsonb_to_recordset($3::jsonb) AS pin(id text, revision bigint)
+        ON m.id=pin.id AND m.revision=pin.revision
+      WHERE m.workspace_id=$1 AND m.project_id=$2 AND m.document->>'state'='approved'
+    `, [...scope, JSON.stringify(test.memoryRevisions)]);
+    if (row.approved !== test.memoryRevisions.length) throw conflict("Every Memory pin must resolve to an approved revision in this Project.");
+  }
+  const now = new Date().toISOString();
+  const runId = randomUUID(), attemptId = randomUUID();
+  const identity = { workspaceId: p.workspaceId, projectId: p.projectId, runId, attemptId };
+  const snapshot = validateContract("Run", {
+    ...identity, admission: body, state: "queued", createdAt: now, updatedAt: now,
+    steps: test.steps.map((s, i) => ({ id: s.id, sequence: i + 1, label: s.label, expected: s.expectedText, status: "pending", evidenceIds: [] })),
+    evidence: [], evidenceState: "pending", replayState: "pending", cleanupState: "pending", receiptState: "pending", lastSequence: 1,
+  });
+  const inserted = await first(db, "INSERT INTO qa_runs(workspace_id,project_id,idempotency_key,run_id,attempt_id,fingerprint,snapshot) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (workspace_id,project_id,idempotency_key) DO NOTHING RETURNING run_id", [...key, runId, attemptId, fingerprint, JSON.stringify(snapshot)]);
+  if (!inserted) return readExisting();
+  const event = validateContract("RunEvent", { ...identity, sequence: 1, type: "admitted", at: now });
+  await db.query("INSERT INTO qa_events(run_id,sequence,event) VALUES($1,1,$2)", [runId, JSON.stringify(event)]);
+  await db.query("INSERT INTO qa_dispatch(run_id) VALUES($1)", [runId]);
+  return snapshot;
+}
+
+async function cancel(db, p) {
+  const row = await getRun(db, p, true);
+  const run = row.snapshot;
+  // Outcome and cancellation take the same row lock. After the worker
+  // commits its verdict the Run can still look running until receipt finalization.
+  if (row.outcome || row.cancel_requested || !["queued", "running"].includes(run.state)) return run;
+  const at = new Date().toISOString();
+  const sequence = run.lastSequence + 1;
+  const event = validateContract("RunEvent", { workspaceId: p.workspaceId, projectId: p.projectId, runId: p.runId, attemptId: run.attemptId, type: "cancel_requested", at, sequence });
+  const snapshot = validateContract("Run", { ...run, updatedAt: at, lastSequence: sequence });
+  await db.query("INSERT INTO qa_events(run_id,sequence,event) VALUES($1,$2,$3)", [p.runId, sequence, JSON.stringify(event)]);
+  await db.query("UPDATE qa_runs SET cancel_requested=true,snapshot=$4 WHERE " + scopedRun, [...runScope(p), JSON.stringify(snapshot)]);
+  return snapshot;
+}
+
+export function operations(store, workspaceId, env) {
+  const engines = getConfiguredAdapters(env).map((adapter) => validateContract("Engine", {
+    name: "temporal", version: "1.24.0", adapter,
+  }));
+  async function listVersions(table, p) {
+    await project(store, p);
+    return documents(store, "SELECT document FROM " + table + " WHERE " + belongs + " ORDER BY id,revision DESC", scopeOf(p));
+  }
+  return {
+    listEngines: () => engines,
+    async getHealth() {
+      await store.query("SELECT 1");
+      return { status: "ok" };
+    },
+    async listWorkspaces() {
+      return workspaceId
+        ? documents(store, "SELECT document FROM qa_workspaces WHERE id=$1", [workspaceId])
+        : documents(store, "SELECT document FROM qa_workspaces ORDER BY id", []);
+    },
+    async putWorkspace(p, body) {
+      matchScope(body, p, { id: "workspaceId" });
+      await store.query("INSERT INTO qa_workspaces(id,document) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET document=excluded.document", [p.workspaceId, JSON.stringify(body)]);
+      return body;
+    },
+    async getWorkspace(p) {
+      const row = await first(store, "SELECT document FROM qa_workspaces WHERE id=$1", [p.workspaceId]);
+      if (!row) throw notFound();
+      return { workspace: row.document, projects: await documents(store, "SELECT document FROM qa_projects WHERE workspace_id=$1 ORDER BY id", [p.workspaceId]) };
+    },
+    async putProject(p, body) {
+      matchScope(body, p, { workspaceId: "workspaceId", id: "projectId" });
+      const url = parsedUrl(body.origin);
+      if (url.pathname !== "/" || url.search || url.hash) throw invalid("Register the Project's origin without a path, query or fragment.");
+      const document = { ...body, origin: url.origin };
+      return store.transaction(async (db) => {
+        const ws = await first(db, "SELECT id FROM qa_workspaces WHERE id=$1", [p.workspaceId]);
+        if (!ws) throw notFound();
+        const row = await first(db, "INSERT INTO qa_projects(workspace_id,id,document) VALUES($1,$2,$3) ON CONFLICT(workspace_id,id) DO UPDATE SET document=excluded.document WHERE qa_projects.document->>'origin'=excluded.document->>'origin' RETURNING document", [...scopeOf(p), JSON.stringify(document)]);
+        if (!row) throw conflict("A registered Project origin is immutable.");
+        return row.document;
+      });
+    },
+    saveTestVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "TestVersion")),
+    saveMemoryVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "Memory")),
+    listTests: (p) => listVersions("qa_tests", p),
+    listMemory: (p) => listVersions("qa_memory", p),
+    async listRuns(p) {
+      await project(store, p);
+      return (await store.query("SELECT snapshot FROM qa_runs WHERE " + belongs + " ORDER BY snapshot->>'createdAt' DESC,run_id", scopeOf(p))).rows.map((r) => r.snapshot);
+    },
+    admitRun: (p, body) => store.transaction((tx) => admit(tx, p, body, engines)),
+    getRun: async (p) => (await getRun(store, p)).snapshot,
+    async getRunEvents(p) {
+      await getRun(store, p);
+      return (await store.query("SELECT e.event FROM qa_events e JOIN qa_runs r USING(run_id) WHERE " + scopedRun + " AND e.sequence>$4 ORDER BY e.sequence", [...runScope(p), p.after ?? 0])).rows.map((r) => r.event);
+    },
+    requestCancellation: (p) => store.transaction((tx) => cancel(tx, p)),
+    async getReceipt(p) {
+      const { receipt } = await getRun(store, p);
+      if (!receipt) throw new Problem(409, "receipt_pending", "This Run does not have a finalized receipt.");
+      return receipt;
+    },
+    async getEvidence(p) {
+      const params = [...runScope(p), p.evidenceId];
+      const from = " FROM qa_evidence e JOIN qa_runs r USING(run_id) WHERE " + scopedRun + " AND e.evidence_id=$4";
+      const row = await first(store, `
+        SELECT octet_length(e.bytes) AS size, substring(e.bytes FROM 1 FOR 256) AS prefix,
+          (SELECT item FROM jsonb_array_elements(r.snapshot->'evidence') AS item
+           WHERE item->>'id'=e.evidence_id AND item->>'runId'=r.run_id
+             AND item->>'attemptId'=r.attempt_id AND item->>'workspaceId'=r.workspace_id
+             AND item->>'projectId'=r.project_id) AS metadata
+      ` + from, params);
+      if (!row?.metadata) throw notFound();
+      const metadata = validateContract("Evidence", row.metadata);
+      if (metadata.bytes !== row.size) throw new Error("Evidence length does not match the Run.");
+      return {
+        size: row.size, metadata, prefix: Buffer.from(row.prefix),
+        async read(start, length) {
+          const body = await first(store, "SELECT substring(e.bytes FROM $5::int FOR $6::int) AS bytes" + from, [...params, start + 1, length]);
+          if (!body) throw notFound();
+          return Buffer.from(body.bytes);
+        },
+      };
+    },
+    async resolveLocalRun(p) {
+      const row = await first(store, "SELECT workspace_id,project_id FROM qa_runs WHERE run_id=$1" + (workspaceId ? " AND workspace_id=$2" : ""), workspaceId ? [p.runId, workspaceId] : [p.runId]);
+      if (!row) throw notFound();
+      return { workspaceId: row.workspace_id, projectId: row.project_id, runId: p.runId };
+    },
+  };
+}

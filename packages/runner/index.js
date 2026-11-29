@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 QA.army
+
+import { createHash } from "node:crypto";
+import { validateContract } from "@qa-army/contracts";
+import { openBrowserAttempt } from "./browser.js";
+import { approvedUrl, candidateScope, getAdapter, RunnerError } from "./registry.js";
+export { getAdapter } from "./registry.js";
+export { reapAttemptScratch } from "./scratch.js";
+
+function validateSelection(run, test, project) {
+  const admission = run.admission;
+  const pin = admission.engine.adapter;
+  const adapter = getAdapter(pin.name, pin.target);
+  const origin = new URL(project.origin).origin;
+  const sameMemory = admission.memoryRevisions.length === test.memoryRevisions.length &&
+    admission.memoryRevisions.every((item, i) => item.id === test.memoryRevisions[i].id && item.revision === test.memoryRevisions[i].revision);
+  if (project.id !== run.projectId || project.workspaceId !== run.workspaceId ||
+      admission.workspaceId !== run.workspaceId || admission.projectId !== run.projectId ||
+      test.projectId !== project.id || test.workspaceId !== project.workspaceId ||
+      test.id !== admission.testId || test.revision !== admission.testRevision ||
+      test.contextDigest !== admission.contextDigest || !sameMemory) {
+    throw new RunnerError("Run, Test revision and Project bindings differ.");
+  }
+  if (pin.version !== adapter.version || pin.capabilities.some(capability => !adapter.capabilities.includes(capability))) {
+    throw new RunnerError("Unsupported adapter version or capability.");
+  }
+  approvedUrl(project.origin, origin);
+  const scope = candidateScope(admission.candidate.previewUrl, origin);
+  for (const step of test.steps) scope.target(step.url);
+  return { origin, scope };
+}
+
+function evidenceFile(run, step, sequence, kind, bytes) {
+  const image = kind === "screenshot";
+  const id = "step-" + sequence + "-" + kind;
+  return { descriptor: validateContract("Evidence", {
+    id, stepId: step.id, workspaceId: run.workspaceId, projectId: run.projectId,
+    runId: run.runId, attemptId: run.attemptId, kind,
+    file: id + (image ? ".png" : ".txt"), mediaType: image ? "image/png" : "text/plain",
+    bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex")
+  }), bytes };
+}
+
+async function execute({ run, test, project, signal, onStep, localModel, recordReplay = true }) {
+  validateContract("Run", run);
+  validateContract("TestVersion", test);
+  validateContract("Project", project);
+  const cleanup = [];
+  const steps = [];
+  const evidence = [];
+  let state = "passed";
+  let cleanupState = "complete";
+  let browser;
+  try {
+    for (const [index, instruction] of test.steps.entries()) {
+      const sequence = index + 1;
+      const files = [];
+      let status = "skipped";
+      let observed;
+      let observedUrl;
+      if (signal?.aborted) state = "cancelled";
+      if (state === "passed") {
+        try {
+          if (!browser) {
+            const selection = validateSelection(run, test, project);
+            browser = await openBrowserAttempt({ ...selection, signal, localModel,
+              recordReplay: recordReplay && run.admission.engine.adapter.capabilities.includes("replay"),
+              adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId }, cleanup);
+          }
+          const result = await browser.observe(instruction);
+          signal?.throwIfAborted();
+          observedUrl = new URL(result.observedUrl);
+          files.push(evidenceFile(run, instruction, sequence, "screenshot", result.screenshot));
+          status = result.matches ? "passed" : "failed";
+          observed = result.matches ? "Expected text was visible." : "Expected text was not visible.";
+          state = status;
+        } catch (error) {
+          status = "error";
+          state = signal?.aborted ? "cancelled" : "error";
+          observed = signal?.aborted ? "Run cancelled." : error instanceof RunnerError
+            ? error.message : "Browser, model, or evidence collection failed.";
+        }
+        const transcript = observedUrl ? [
+          observed, "Observed URL (query and fragment withheld): " + observedUrl.origin + observedUrl.pathname,
+          "Full observed URL SHA-256: " + createHash("sha256").update(observedUrl.href).digest("hex")
+        ].join("\n") : observed;
+        files.push(evidenceFile(run, instruction, sequence, "transcript", Buffer.from(transcript, "utf8")));
+      }
+      const step = validateContract("Step", { id: instruction.id, sequence, label: instruction.label,
+        expected: instruction.expectedText, status, ...(observed ? { observed } : {}), evidenceIds: files.map(f => f.descriptor.id) });
+      steps.push(step);
+      evidence.push(...files);
+      await onStep?.({ step, evidence: files });
+    }
+    if (browser && ["passed", "failed"].includes(state)) {
+      const bytes = await browser.finishReplay(true);
+      if (bytes) evidence.push({ descriptor: validateContract("Evidence", {
+        id: "replay", workspaceId: run.workspaceId, projectId: run.projectId, runId: run.runId,
+        attemptId: run.attemptId, kind: "video", file: "replay.webm", mediaType: "video/webm",
+        bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex")
+      }), bytes });
+    }
+  } finally {
+    for (const close of cleanup.reverse()) {
+      try {
+        const errors = await close();
+        if (Array.isArray(errors) && errors.length) cleanupState = "error";
+      } catch {
+        cleanupState = "error";
+      }
+    }
+  }
+  if (state === "passed" && cleanupState === "error") state = "error";
+  if (signal?.aborted) state = "cancelled";
+  return { state, steps, evidence, cleanupState, replayState: evidence.some(file => file.descriptor.kind === "video") ? "ready" : "unavailable" };
+}
+
+// openHost allows one active session per process. Parallel workers each have
+// their own process; activities within one worker share this ordered queue.
+let available = Promise.resolve();
+export function executeRun(options) {
+  const finished = available.then(() => execute(options));
+  available = finished.catch(() => {});
+  return finished;
+}

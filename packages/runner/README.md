@@ -1,0 +1,32 @@
+# QA.army Run adapters
+
+`@qa-army/runner/registry` exposes `getAdapter("e2e", "web")` and `getAdapter("midscene", "web")` without loading browser dependencies. Both adapters support a read-only URL visit, a visible-text assertion, a screenshot and local browser replay. The e2e adapter runs deterministic assertions without a model. Hosted live view and native journey verdicts belong to separate adapters.
+
+```js
+import { executeRun } from "@qa-army/runner";
+
+const result = await executeRun({ run, test, project, signal, onStep });
+```
+
+Pass a stored Run, its pinned Test revision and the owning Project. Each Test step and the candidate URL must belong to the Project origin. A candidate URL ending in a slash with no query or fragment is a route base. For example, a saved `/items` step on a `/build/a/` candidate visits `/build/a/items`. A candidate with a document path or query permits only that exact saved URL. Each assertion checks the final browser URL and records its origin, path and full-URL digest. The deployment owner supplies the binding between that URL, its revision and the deployed artifact.
+
+Browser traffic uses GET/HEAD on the Project origin. Document navigation stays in the admitted candidate scope. HTTP document redirects and non-success document responses fail the step. This adapter reads public or local pages in a fresh session.
+
+Use `readLocalModel(env)` from the registry to pass `localModel: { baseUrl, name, family }` to the worker. Set `QA_ARMY_LOCAL_MODEL_URL`, `QA_ARMY_LOCAL_MODEL_NAME` and `QA_ARMY_LOCAL_MODEL_FAMILY` to opt into Midscene's visual boolean assertion. The endpoint must be an HTTP loopback IP on the worker. Use a locally served OpenAI-compatible vision model and its Midscene model family. `getConfiguredAdapters(env)` lists declared capabilities. Model health and actual visual assertions require a successful Run.
+
+The runner awaits `onStep({ step, evidence })` after every step. Each evidence entry includes its contract descriptor and the captured bytes. Persist them together and deduplicate against the attempt and step IDs. The final result contains `state`, `steps`, `evidence` and `cleanupState`. A confirmed assertion mismatch fails the Run. Infrastructure or capture errors prevent a pass. One process serializes hosted sessions. Separate worker processes can run in parallel.
+
+Replay uses the browser engine's screen recorder and the Playwright encoder. A complete single-segment WebM from a passed or failed attempt is returned as Run-level `video` evidence with captured bytes and a digest. Recordings are bounded to 60 seconds and 8 MiB. A missing encoder, exceeded limit or incomplete recording leaves `replayState` unavailable. Passing `recordReplay: false` to `executeRun` disables recording.
+
+Each attempt gets a private recording and artifact workspace. On the same host and OS account, `reapAttemptScratch({runId, attemptId})` removes the marked workspace left by a dead owner. Recovery may report `active`, `unverified`, `removed` or `absent`. Configure the same private `QA_ARMY_RUNNER_SCRATCH_ROOT` on restarting workers when persisting this data on a volume. Recovery checks the directory identity and refuses links or unverifiable owners. The result describes local workspace files. Browser or external session closure requires separate evidence.
+
+`@qa-army/runner/devices` exports `deviceProviders()` and `withDeviceSession(options, consume)`. A device session needs a connected provider, a native platform, a duration and an appropriate driver. The wrapper uses ODR's free-only policy, releases the device and returns its closure receipt. The receipt describes the device lease.
+
+To verify the adapters locally, install dependencies in the workspace and run:
+
+```sh
+npx playwright install chromium --only-shell
+npm run verify:runner --workspace @qa-army/runner
+```
+
+The verification starts two loopback HTTP servers and a headless Chromium instance. It verifies a passing assertion and PNG evidence, a real mismatch, origin and redirect refusal, cancellation, a missing local model and a refused device request.
