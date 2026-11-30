@@ -16,6 +16,7 @@ import { preview } from "vite";
 import { createApiServer } from "../api/http.mjs";
 import { openStore } from "../api/store.mjs";
 import { verifyReceiptBytes } from "@qa-army/receipt";
+import { exerciseAccountDiff } from "../cli/verify-account-diff.mjs";
 import { runWorker } from "./service.js";
 
 const address = process.env.QA_ARMY_E2E_TEMPORAL_ADDRESS;
@@ -66,7 +67,9 @@ async function retain(name, bytes) {
   if (retained) await writeFile(join(retained,name),bytes,{mode:0o600});
 }
 try {
-  process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR = fixtureRoot;
+  const secretsDirectory = join(fixtureRoot, "secrets");
+  await mkdir(secretsDirectory, { mode: 0o700 });
+  process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR = secretsDirectory;
   const foreign = await serve(createServer((_req, res) => { foreignRequests++; res.writeHead(418).end(); }));
   let target;
   server = createServer(async (req,res) => {
@@ -89,7 +92,8 @@ try {
   });
   target = await serve(server);
   const workspaceId = "accounts-"+turn, projectId = "staging";
-  apiserver = createApiServer({ store:schema, workspaceId });
+  const contextDirectory = join(fixtureRoot, "pr-context");
+  apiserver = createApiServer({ store:schema, workspaceId, env:{ ...process.env, QA_ARMY_PR_CONTEXT_DIR: contextDirectory } });
   const api = await serve(apiserver);
   process.env.QA_ARMY_API_URL = api;
   const uiRoot = fileURLToPath(new URL("../ui", import.meta.url));
@@ -113,7 +117,7 @@ try {
   await page.getByText("Staging shopper",{exact:true}).first().waitFor();
   const [account] = await request("GET",project+"/test-accounts",200);
   assert.match(account.id,/^tac_[a-f0-9]{32}$/);
-  const secretPath = join(fixtureRoot, account.id + ".json");
+  const secretPath = join(secretsDirectory, account.id + ".json");
   async function exportCredentials(html) {
     const approvedObservation = {testId: "orders", testRevision: 2, stepId: "see-orders", documentSha256: digest(html)};
     await writeFile(secretPath, JSON.stringify({workspaceId, projectId, loginOrigin: target, username, password, approvedObservation}), {mode: 0o600});
@@ -135,6 +139,9 @@ try {
   async function witness(testId, testRevision, key, verdict, expectedMedia = ["transcript"]) {
     const admission = {workspaceId,projectId,testId,testRevision,contextDigest:test.contextDigest,memoryRevisions:[],candidate,engine,spend:{unit:"run",units:0,reservationId:key},idempotencyKey:key};
     const run = await request("POST",project+"/runs",202,admission);
+    return verifyRun(run, candidate, key, verdict, expectedMedia);
+  }
+  async function verifyRun(run, candidate, key, verdict, expectedMedia) {
     const url = project+"/runs/"+run.runId;
     await waitFor(async () => {
       const state = await request("GET",url,200);
@@ -216,6 +223,18 @@ try {
   assert.equal(posts,3); assert.equal(foreignRequests,0);
   const rejected=await request("GET",refused.url,200);
   assert.match(rejected.steps[0].observed,/outside the approved/i);
+  const delivery = await exerciseAccountDiff({
+    directory: fixtureRoot, contextDirectory, api, target, workspaceId, projectId, accountId: account.id, html: reviewedHtml, request,
+  });
+  const accountCoverage = [];
+  for (const row of delivery.runs) {
+    const evidence = await verifyRun(row, delivery.candidate, "diff-"+row.kind, "passed", ["screenshot", "transcript", "video"]);
+    accountCoverage.push(evidence);
+  }
+  assert.equal(accountCoverage[0].accountId, account.id);
+  assert.equal(accountCoverage[1].accountId, undefined);
+  assert.equal(posts, 4);
+  assert.equal(foreignRequests, 0);
   const revokedAccount=await request("DELETE",project+"/test-accounts/"+account.id,200);
   assert.equal(revokedAccount.revoked,true);
   await request("PUT",project+"/tests/orders/versions/4",409,{...test,revision:4,testAccountId:account.id});
@@ -224,7 +243,7 @@ try {
     candidate,engine,spend:{unit:"run",units:0,reservationId:"revoked"},idempotencyKey:"new-after-revocation",
   });
   const sourceRevision=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8", cwd:fileURLToPath(new URL("../..", import.meta.url))}).trim();
-  const result={sourceRevision,authenticated,refused,changedResponse:changed,sensitiveForm:sensitive,screenshot,replay,authenticatedPosts:posts,authenticatedPageReads:authenticatedPages,offOriginRequests:foreignRequests,
+  const result={sourceRevision,accountCoverage,authenticated,refused,changedResponse:changed,sensitiveForm:sensitive,screenshot,replay,authenticatedPosts:posts,authenticatedPageReads:authenticatedPages,offOriginRequests:foreignRequests,
     forbiddenRegistrationStatus:422,revokedAdmissionRefused:true,scope:workspaceId,customerPath:"Workspace → Test Accounts → new Test revision → API admission → Temporal → e2e → Run page",
     capturedAt:new Date().toISOString()};
   await retain("witness.json",JSON.stringify(result,null,2)+"\n");

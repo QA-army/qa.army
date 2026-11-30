@@ -283,10 +283,11 @@ export function operations(store, workspaceId, env) {
         });
       } catch(error) {
         if(error instanceof Problem && !error.partialAdmission?.runs?.length) throw error;
-        // The planner's recovery report contains only canonical Run paths.
-        const paths=error.partialAdmission?.runs.map(run=>run.runPath) ?? [];
-        const prior=error.message.match(/Already admitted: ((?:\/v1\/[A-Za-z0-9_./-]+(?:, )?)+)$/)?.[1];
-        throw conflict("Prepared diff admission is ineligible."+(paths.length||prior?" Already admitted: "+(prior??paths.join(", ")):""));
+        const ids = error.admittedRunIds ?? error.partialAdmission?.runs.map(run => run.runId) ?? [];
+        const paths = ids.map(id => "/v1/workspaces/"+p.workspaceId+"/projects/"+p.projectId+"/runs/"+id);
+        const problem = conflict("Prepared diff admission is ineligible." + (paths.length ? " Already admitted: "+paths.join(", ") : ""));
+        if (ids.length) problem.admittedRunIds = ids;
+        throw problem;
       }
     },
     listEngines: () => engines,

@@ -1,14 +1,14 @@
-# QA.army
+# QA.army OSS
 
-**The Agentic QA Platform for everyone — self-host plain-language web and mobile tests with a web UI, run memory, durable Temporal orchestration, and offline-verifiable run evidence. MIT-licensed.**
+**QA.army OSS is The Agentic QA Platform.**
 
 Built by [Perirun](https://perirun.com) · Cloud platform: [www.qa.army](https://www.qa.army/) · Device router: [opendevicerouter.com](https://opendevicerouter.com) · Docs: [docs.qa.army](https://docs.qa.army)
 
 > **Status (`v0.1` pre-release):** The local API, durable Temporal worker, OpenAPI contracts, e2e and Midscene Web adapters, offline receipt verifier and web UI run together with Docker Compose. Follow the quickstart below. [Verified at this revision](#verified-at-this-revision) lists exactly what has been proven. Looking for hosted cloud Runs today? Install [`QA-army/cli`](https://github.com/QA-army/cli) and [`QA-army/skills`](https://github.com/QA-army/skills) (`10` saved Tests and `100` one-time Cloud Runs free, no credit card).
 
-This repository runs QA.army on one machine with Docker Compose. You save a grounded Test and run it in a real browser. Ordinary Web Runs record their expected and observed results, a screenshot, a replay video and an offline-verifiable receipt.
+Tell your existing coding agent “test this diff” and give it the candidate’s build record and the Project’s coverage rules. The agent reads the checkout, selects applicable saved Tests and uses approved Project Memory to create a Test for changed behavior. It submits them through QA.army OSS using its local CLI, HTTP API or stdio MCP server. The QA Soldier worker runs them in Chromium and records what it observed. Open the Run to compare the assertion, screenshot and replay, or verify its receipt offline. [Connect your coding agent](#test-this-diff-from-your-coding-agent)
 
-Project [Test Accounts](docs/test-accounts.md) let a saved Test reference a staging account by name and resolve its password from the local worker secret store. Account-bound Runs retain redacted assertion transcripts and can capture a developer-approved post-login assertion.
+For a signed-in journey, reference a Project Test Account by ID in the Test revision. The worker resolves the password from your local secret store. Account-bound Runs retain redacted assertion transcripts and can capture a developer-approved post-login assertion. [Configure Test Accounts](docs/test-accounts.md)
 
 ## Prerequisites
 
@@ -16,9 +16,9 @@ Project [Test Accounts](docs/test-accounts.md) let a saved Test reference a stag
 - Node.js 24.8 or later with npm 11. Node runs the quickstart script and the offline receipt verifier on your machine.
 - Git.
 
-No model key, paid service or mobile device is required.
+The deterministic Web journey runs on your machine with local Temporal and Chromium. It requires no Hermes installation, QA.army Cloud account or EC2 instance. Your coding agent uses its own model configuration.
 
-## Start QA.army
+## Start QA.army OSS
 
 ```bash
 git clone https://github.com/QA-army/qa.army.git
@@ -42,7 +42,7 @@ The first build takes a few minutes. `--wait` returns when every service is heal
 | :-- | :-- | :-- |
 | `ui` | Web UI. It proxies same-origin `/v1` to the API and also serves the quickstart sample app. | http://127.0.0.1:4300 (sample app at http://127.0.0.1:4301) |
 | `api` | Local QA.army HTTP API ([OpenAPI](packages/contracts/openapi.json)) | http://127.0.0.1:4400 |
-| `worker` | Temporal worker. It runs Chromium with the e2e and Midscene adapters. | not published |
+| `worker` | QA Soldier, the Temporal worker that runs Chromium with the e2e and Midscene adapters. | not published |
 | `postgres` | PostgreSQL 17 for Workspaces, Memory, Tests, Runs, evidence and Temporal | not published |
 | `temporal` | Temporal server 1.32 | not published |
 | `temporal-ui` | Read-only Temporal UI | http://127.0.0.1:8233 |
@@ -199,7 +199,7 @@ Teams adopting coding agents write features faster than selector-based test suit
 
 - **Agent Skills (`SKILL.md`):** [`QA-army/skills`](https://github.com/QA-army/skills) — `gh skill install QA-army/skills` for Claude Code, Codex, Cursor, and GitHub Copilot
 - **CLI (`qa-army` / `qa`):** [`QA-army/cli`](https://github.com/QA-army/cli) — terminal setup, Test Group runs, and evidence downloads (`https://api.qa.army` today; local `qa.army` `--api-url` target planned)
-- **MCP Server (`stdio`):** [`QA-army/mcp`](https://github.com/QA-army/mcp) — typed Model Context Protocol tools for coding agents
+- **Hosted MCP server:** [`QA-army/mcp`](https://github.com/QA-army/mcp) connects a coding agent to QA.army Cloud. The [source-local stdio MCP server](#test-this-diff-from-your-coding-agent) connects to this self-hosted installation.
 - **Device Router (`odr`):** [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) — standalone `$0` browser and mobile session router
 
 | Rung | Surface | Included | Price |

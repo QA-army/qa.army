@@ -146,7 +146,10 @@ export function createApiServer({ store, workspaceId, publicOrigin, env = proces
       }
     } catch (error) {
       req.resume();
-      if (error instanceof Problem) return json(res, error.status, { code: error.code, message: error.message });
+      if (error instanceof Problem) return json(res, error.status, {
+        code: error.code, message: error.message,
+        ...(error.admittedRunIds && { admittedRunIds: error.admittedRunIds }),
+      });
       // Only record the error class. Query details and customer data stay outside logs.
       console.error("API operation failed", error?.name ?? "Error");
       json(res, 500, { code: "internal_error", message: "The operation could not be completed." });
