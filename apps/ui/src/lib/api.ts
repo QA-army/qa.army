@@ -11,6 +11,8 @@ export type Schemas = components["schemas"];
 export type Workspace = Schemas["Workspace"];
 export type WorkspaceView = Schemas["WorkspaceView"];
 export type Project = Schemas["Project"];
+export type TestAccount = Schemas["TestAccount"];
+export type TestAccountInput = Schemas["TestAccountInput"];
 export type TestVersion = Schemas["TestVersion"];
 export type Memory = Schemas["Memory"];
 export type Run = Schemas["Run"];
@@ -99,9 +101,23 @@ export const api = {
     request<Ok<"/v1/workspaces", "get">>("/v1/workspaces", {}, signal),
   getWorkspace: (workspaceId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}", "get">>(`/v1/workspaces/${seg(workspaceId)}`, {}, signal),
+  listTestAccounts: (workspaceId: string, projectId: string) =>
+    request<TestAccount[]>(`/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-accounts`),
+  saveTestAccount: (account: TestAccountInput) =>
+    request<TestAccount>(`/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`,
+      { method: "PUT", body: JSON.stringify(account) }),
+  revokeTestAccount: (account: TestAccount) =>
+    request<TestAccount>(`/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`,
+      { method: "DELETE" }),
   listTests: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests`, {}, signal),
+  saveMemory: (memory: Memory) => request<Memory>(
+    `/v1/workspaces/${seg(memory.workspaceId)}/projects/${seg(memory.projectId)}/memory/${seg(memory.id)}/versions/${memory.revision}`,
+    { method: "PUT", body: JSON.stringify(memory) }),
+  saveTestRevision: (test: TestVersion) => request<TestVersion>(
+    `/v1/workspaces/${seg(test.workspaceId)}/projects/${seg(test.projectId)}/tests/${seg(test.id)}/versions/${test.revision}`,
+    { method: "PUT", body: JSON.stringify(test) }),
   listMemory: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/memory", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/memory`, {}, signal),

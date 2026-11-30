@@ -25,19 +25,23 @@ export async function startReplay(session, enabled) {
     clearTimeout(timer);
     const segments = await stop();
     if (!retain || expired || performance.now() - started > maxMs || segments.length !== 1 || !segments[0].path) return;
-    let file;
-    try {
-      const root = await realpath(join(session.artifactsDir, "recordings"));
-      const path = await realpath(segments[0].path);
-      if (!path.startsWith(root + sep) || path !== segments[0].path) return;
-      file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.size < 32 || stat.size > maxBytes) return;
-      const bytes = await file.readFile();
-      if (bytes.length !== stat.size || !bytes.subarray(0, 4).equals(ebml) ||
-          !bytes.subarray(0, 256).includes(webmType)) return;
-      return bytes;
-    } catch { return undefined; }
-    finally { await file?.close(); }
+    return readBoundedReplay(join(session.artifactsDir, "recordings"), segments[0].path);
   };
+}
+
+export async function readBoundedReplay(directory, filePath) {
+  let file;
+  try {
+    const root = await realpath(directory);
+    const path = await realpath(filePath);
+    if (!path.startsWith(root + sep) || path !== filePath) return;
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size < 32 || stat.size > maxBytes) return;
+    const bytes = await file.readFile();
+    if (bytes.length !== stat.size || !bytes.subarray(0, 4).equals(ebml) ||
+        !bytes.subarray(0, 256).includes(webmType)) return;
+    return bytes;
+  } catch { return undefined; }
+  finally { await file?.close(); }
 }

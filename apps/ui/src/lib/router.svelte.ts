@@ -5,8 +5,9 @@
 //   /workspace?workspace=W&project=P&test=T
 //   /run/:runId
 
+export type ProjectTab = "overview" | "accounts" | "memory";
 export type Route =
-  | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null }
+  | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null; tab: ProjectTab }
   | { name: "run"; runId: string }
   | { name: "notfound"; path: string };
 
@@ -16,8 +17,10 @@ const id = (value: string | null) => (value && ID.test(value) ? value : null);
 export function parseRoute(url: URL): Route {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/" || path === "/workspace") {
+    const tab = url.searchParams.get("tab");
     return {
       name: "workspace",
+      tab: tab === "accounts" || tab === "memory" ? tab : "overview",
       workspaceId: id(url.searchParams.get("workspace")),
       projectId: id(url.searchParams.get("project")),
       testId: id(url.searchParams.get("test")),
@@ -32,11 +35,12 @@ export function parseRoute(url: URL): Route {
   return { name: "notfound", path };
 }
 
-export function workspaceHref(workspaceId?: string | null, projectId?: string | null, testId?: string | null) {
+export function workspaceHref(workspaceId?: string | null, projectId?: string | null, testId?: string | null, tab: ProjectTab = "overview") {
   const params = new URLSearchParams();
   if (workspaceId) params.set("workspace", workspaceId);
   if (projectId) params.set("project", projectId);
   if (testId) params.set("test", testId);
+  if (tab !== "overview") params.set("tab", tab);
   const query = params.toString();
   return `/workspace${query ? `?${query}` : ""}`;
 }

@@ -25,8 +25,13 @@
   let cancel = $state<{ state: 'idle' | 'sending' | 'sent'; error: string | null }>({ state: 'idle', error: null });
   const clock = setInterval(() => { now = Date.now(); }, 5_000);
 
-  onMount(() => { follower.start(); heading?.focus(); });
+  onMount(() => { follower.start(); });
   onDestroy(() => { follower.stop(); clearInterval(clock); });
+
+  // Replacing the loading or error heading can leave keyboard focus on the body.
+  $effect(() => {
+    if (heading && document.activeElement === document.body) heading.focus();
+  });
 
   const run = $derived(follower.run);
   const location = $derived(follower.location);
@@ -62,6 +67,66 @@
     settled: { text: 'Up to date', tone: 'neutral' },
     stopped: { text: 'Stopped', tone: 'neutral' },
   } as const)[value];
+
+  // Two independent resizable splits, both in percent:
+  // columns = left column (transcript, summary, receipt) share of the workbench width;
+  // rows = media share of the right column height (media above evidence and diagnostics).
+  type Axis = 'columns' | 'rows';
+  const SPLITS = {
+    columns: { initial: 45, min: 25, max: 65 },
+    rows: { initial: 55, min: 30, max: 85 },
+  } as const;
+  let split = $state<Record<Axis, number>>({ columns: SPLITS.columns.initial, rows: SPLITS.rows.initial });
+  let layout = $state<HTMLElement | null>(null);
+  let dragging = $state<Axis | null>(null);
+  const clamp = (axis: Axis, value: number) => Math.round(Math.min(SPLITS[axis].max, Math.max(SPLITS[axis].min, value)));
+
+  function onDividerDown(axis: Axis, event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement;
+    target.setPointerCapture(event.pointerId);
+    target.focus();
+    dragging = axis;
+  }
+
+  function onDividerMove(axis: Axis, event: PointerEvent) {
+    // The right column's rows span the full layout height, so both axes measure the layout box.
+    if (dragging !== axis || !layout) return;
+    const rect = layout.getBoundingClientRect();
+    const size = axis === 'columns' ? rect.width : rect.height;
+    const offset = axis === 'columns' ? event.clientX - rect.left : event.clientY - rect.top;
+    if (size > 0) split[axis] = clamp(axis, (offset / size) * 100);
+  }
+
+  function onDividerUp(event: PointerEvent) {
+    if (!dragging) return;
+    dragging = null;
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+  }
+
+  // Arrow keys follow the divider's motion: Left/Up shrink the first pane, Right/Down grow it.
+  function onDividerKey(axis: Axis, event: KeyboardEvent) {
+    const step = event.shiftKey ? 10 : 2;
+    const value = split[axis];
+    const next = ({
+      ArrowLeft: value - step,
+      ArrowUp: value - step,
+      ArrowRight: value + step,
+      ArrowDown: value + step,
+      Home: SPLITS[axis].min,
+      End: SPLITS[axis].max,
+      Enter: SPLITS[axis].initial,
+    } as Record<string, number>)[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    split[axis] = clamp(axis, next);
+  }
+
+  function scrollToEvidence() {
+    document.getElementById('evidence-heading')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
 
   async function requestCancel() {
     if (!location || cancel.state === 'sending') return;
@@ -118,58 +183,168 @@
     {#if cancelRequested && !terminal}<p class="banner" role="status">Cancellation was requested. The Run stays {runLabel(run.state).text.toLowerCase()} until the worker confirms it; a verdict recorded first is kept.</p>{/if}
     {#if follower.warning}<p class="banner banner--warning" role="status">{follower.warning}</p>{/if}
 
-    <dl class="readiness" aria-label="Run readiness">
-      <div><dt>Verdict</dt><dd><StatusBadge size="sm" label={runLabel(run.state)} /></dd></div>
-      <div><dt>Evidence</dt><dd><StatusBadge size="sm" label={evidenceLabel(run.evidenceState)} /></dd></div>
-      <div><dt>Replay</dt><dd><StatusBadge size="sm" label={accessStatus(run.replay, now).kind === 'expired' ? replayLabel('expired') : replayLabel(run.replayState)} /></dd></div>
-      <div><dt>Receipt</dt><dd><StatusBadge size="sm" label={receiptLabel(run.receiptState)} /></dd></div>
-      <div><dt>Cleanup</dt><dd><StatusBadge size="sm" label={cleanupLabel(run.cleanupState)} /></dd></div>
-      <div><dt>Steps</dt><dd>{run.steps.filter((step) => step.status === 'passed').length} passed · {run.steps.filter((step) => step.status === 'failed').length} failed · {run.steps.filter((step) => step.status === 'error').length} errored</dd></div>
-      <div><dt>Created</dt><dd><time datetime={run.createdAt}>{formatTime(run.createdAt)}</time></dd></div>
-      <div><dt>Updated</dt><dd><time datetime={run.updatedAt}>{formatTime(run.updatedAt)}</time></dd></div>
-      <div><dt>Preview</dt><dd class="mono">{run.admission.candidate.previewUrl}</dd></div>
-    </dl>
-
-    <div class="grid">
-      <div class="grid__main">
-        <RunSteps {run} test={context.test} origin={project?.origin ?? null} {selectedEvidence} onSelectEvidence={(id) => { selectedEvidence = id; document.getElementById('evidence-heading')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }} />
-        <RunEvents events={follower.events} lastSequence={run.lastSequence} />
-      </div>
-      <div class="grid__side">
+    <!-- DOM order is the narrow reading order: media, transcript, summary and receipt, then evidence
+         and diagnostics. On desktop the grid places the left pane across every row, so the left column
+         and the right column (media | row divider | evidence) size and scroll independently. -->
+    <div
+      class="layout"
+      class:layout--dragging-columns={dragging === 'columns'}
+      class:layout--dragging-rows={dragging === 'rows'}
+      bind:this={layout}
+      style:--columns={`minmax(0, ${split.columns}fr) 16px minmax(0, ${100 - split.columns}fr)`}
+      style:--rows={`minmax(0, ${split.rows}fr) 16px minmax(0, ${100 - split.rows}fr)`}
+    >
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="pane pane--media" class:replay-first={terminal && run.replayState === 'ready' && run.replay && !run.live} id="run-media" role="region" aria-label="Live View and replay" tabindex="0">
         <RunMedia {run} {now} />
-        <RunEvidence {run} selected={selectedEvidence} onSelect={(id) => { selectedEvidence = id; }} />
+      </div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="pane pane--left" id="run-left" role="region" aria-label="Transcript, summary and receipt" tabindex="0">
+        <RunSteps {run} test={context.test} origin={project?.origin ?? null} {selectedEvidence} onSelectEvidence={(id) => { selectedEvidence = id; scrollToEvidence(); }} />
+        <section class="panel" aria-labelledby="summary-heading">
+          <div class="panel__head"><h2 id="summary-heading">Summary</h2></div>
+          <dl class="readiness" aria-label="Run readiness">
+            <div><dt>Verdict</dt><dd><StatusBadge size="sm" label={runLabel(run.state)} /></dd></div>
+            <div><dt>Evidence</dt><dd><StatusBadge size="sm" label={evidenceLabel(run.evidenceState)} /></dd></div>
+            <div><dt>Replay</dt><dd><StatusBadge size="sm" label={accessStatus(run.replay, now).kind === 'expired' ? replayLabel('expired') : replayLabel(run.replayState)} /></dd></div>
+            <div><dt>Receipt</dt><dd><StatusBadge size="sm" label={receiptLabel(run.receiptState)} /></dd></div>
+            <div><dt>Cleanup</dt><dd><StatusBadge size="sm" label={cleanupLabel(run.cleanupState)} /></dd></div>
+            <div><dt>Steps</dt><dd>{run.steps.filter((step) => step.status === 'passed').length} passed · {run.steps.filter((step) => step.status === 'failed').length} failed · {run.steps.filter((step) => step.status === 'error').length} errored</dd></div>
+            <div><dt>Created</dt><dd><time datetime={run.createdAt}>{formatTime(run.createdAt)}</time></dd></div>
+            <div><dt>Updated</dt><dd><time datetime={run.updatedAt}>{formatTime(run.updatedAt)}</time></dd></div>
+            {#if run.admission.memoryRevisions.length}
+              <div><dt>Project Memory</dt><dd>
+                {#if run.suppliedMemory}
+                  {#each run.suppliedMemory as fact}
+                    <p><strong>{fact.id} · revision {fact.revision}</strong><br />{fact.text}</p>
+                  {/each}
+                  <small>Supplied to this Run’s worker</small>
+                {:else}
+                  {#each run.admission.memoryRevisions as pin}<p>{pin.id} · revision {pin.revision}</p>{/each}
+                  <small>Pinned at admission. Worker supply has not been recorded.</small>
+                {/if}
+              </dd></div>
+            {/if}
+            <div><dt>Preview</dt><dd class="mono">{run.admission.candidate.previewUrl}</dd></div>
+          </dl>
+        </section>
         <RunReceipt {run} {location} />
+      </div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="divider divider--columns"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-controls="run-left run-media run-evidence"
+        aria-label="Resize transcript column and media column"
+        aria-valuemin={SPLITS.columns.min}
+        aria-valuemax={SPLITS.columns.max}
+        aria-valuenow={split.columns}
+        aria-valuetext={`Transcript column ${split.columns}%, media column ${100 - split.columns}%`}
+        title="Drag, or use Left and Right arrow keys, to resize. Enter resets."
+        onkeydown={(event) => onDividerKey('columns', event)}
+        onpointerdown={(event) => onDividerDown('columns', event)}
+        onpointermove={(event) => onDividerMove('columns', event)}
+        onpointerup={onDividerUp}
+        onpointercancel={onDividerUp}
+        ondblclick={() => { split.columns = SPLITS.columns.initial; }}
+      ></div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="divider divider--rows"
+        role="separator"
+        tabindex="0"
+        aria-orientation="horizontal"
+        aria-controls="run-media run-evidence"
+        aria-label="Resize media and evidence"
+        aria-valuemin={SPLITS.rows.min}
+        aria-valuemax={SPLITS.rows.max}
+        aria-valuenow={split.rows}
+        aria-valuetext={`Media ${split.rows}%, evidence and diagnostics ${100 - split.rows}%`}
+        title="Drag, or use Up and Down arrow keys, to resize. Enter resets."
+        onkeydown={(event) => onDividerKey('rows', event)}
+        onpointerdown={(event) => onDividerDown('rows', event)}
+        onpointermove={(event) => onDividerMove('rows', event)}
+        onpointerup={onDividerUp}
+        onpointercancel={onDividerUp}
+        ondblclick={() => { split.rows = SPLITS.rows.initial; }}
+      ></div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="pane pane--evidence" id="run-evidence" role="region" aria-label="Evidence and diagnostics" tabindex="0">
+        <RunEvidence {run} selected={selectedEvidence} onSelect={(id) => { selectedEvidence = id; }} />
+        <RunEvents events={follower.events} lastSequence={run.lastSequence} />
       </div>
     </div>
   {/if}
 </main>
 
 <style>
-  .run { display: grid; gap: 16px; max-width: 1440px; margin: 0 auto; padding: 24px 24px 64px; }
+  /* Desktop workbench fills the viewport under the 53px app bar; the layout takes the remaining height. */
+  .run { display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; height: calc(100dvh - 53px); padding: 16px 24px; }
+  .run > :global(*) { flex: none; }
   .small { font-size: 13px; }
   .crumbs ol { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
   .crumbs li + li::before { content: '/'; margin-right: 8px; color: var(--muted); }
   .crumbs a { color: var(--muted); }
   .crumbs a:hover { color: var(--ink); }
   .crumbs [aria-current] { color: var(--ink); font-size: 12px; }
-  .head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
-  .head__identity { display: grid; gap: 4px; min-width: 0; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .head__identity { display: grid; gap: 2px; min-width: 0; }
+  .head__identity h1 { font-size: 22px; overflow-wrap: anywhere; }
   .head__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .banner { padding: 10px 14px; background: var(--progress-surface); color: var(--progress-ink); font-size: 14px; }
   .banner--warning { background: var(--warning-surface); color: var(--warning); }
   .banner--error { background: var(--error-surface); color: var(--error); }
-  .readiness { display: flex; flex-wrap: wrap; margin: 0; background: var(--surface); border-top: 1px solid var(--line-soft); border-left: 1px solid var(--line-soft); }
+  /* Inside the Summary panel: the panel supplies the outer border, cells draw inner rules. */
+  .readiness { display: flex; flex-wrap: wrap; margin: 0 -1px -1px 0; }
   .readiness div { display: grid; align-content: start; gap: 4px; flex: 1 1 150px; min-width: 0; padding: 10px 12px; border-right: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
   .readiness :global(.badge) { white-space: normal; }
   .readiness dt { color: var(--muted); font: 500 11px / 1.4 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
   .readiness dd { margin: 0; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; }
-  .grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-  .grid__main, .grid__side { display: grid; gap: 16px; min-width: 0; }
-  @media (max-width: 960px) {
-    .run { padding: 16px 16px 48px; }
-    .grid { grid-template-columns: minmax(0, 1fr); }
-    /* Narrow screens put live view, replay and evidence before the transcript. */
-    .grid__side { order: -1; }
+  /* Left column: transcript, summary, receipt in one pane spanning every row.
+     Right column: media | row divider | evidence and diagnostics. Each pane scrolls on its own,
+     so neither column's height leaves a dead band in the other. The min-height keeps panes usable
+     on short windows; the page scrolls instead of crushing them. */
+  .run > .layout {
+    flex: 1 1 0;
+    min-height: 480px;
+    display: grid;
+    grid-template-columns: var(--columns, minmax(0, 45fr) 16px minmax(0, 55fr));
+    grid-template-rows: var(--rows, minmax(0, 55fr) 16px minmax(0, 45fr));
+    grid-template-areas: "left cols media" "left cols rows" "left cols evidence";
+  }
+  .layout--dragging-columns { cursor: col-resize; user-select: none; }
+  .layout--dragging-rows { cursor: row-resize; user-select: none; }
+  .pane { display: grid; align-content: start; gap: 16px; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .pane:focus-visible { outline-offset: -2px; }
+  .pane--left { grid-area: left; }
+  .pane--media { grid-area: media; }
+  .pane--evidence { grid-area: evidence; }
+  .divider { position: relative; touch-action: none; }
+  .divider::before, .divider::after { content: ''; position: absolute; background: var(--line-soft); }
+  .divider--columns { grid-area: cols; cursor: col-resize; }
+  .divider--columns::before { top: 0; bottom: 0; left: 7px; width: 2px; }
+  .divider--columns::after { top: 50%; left: 4px; width: 8px; height: 32px; margin-top: -16px; }
+  .divider--rows { grid-area: rows; cursor: row-resize; }
+  .divider--rows::before { left: 0; right: 0; top: 7px; height: 2px; }
+  .divider--rows::after { left: 50%; top: 4px; width: 32px; height: 8px; margin-left: -16px; }
+  .divider:hover::before, .divider:hover::after,
+  .divider:focus-visible::before, .divider:focus-visible::after,
+  .layout--dragging-columns .divider--columns::before, .layout--dragging-columns .divider--columns::after,
+  .layout--dragging-rows .divider--rows::before, .layout--dragging-rows .divider--rows::after { background: var(--focus); }
+  .divider:focus-visible { outline-offset: 0; }
+  .replay-first :global(.media__part[aria-labelledby="replay-heading"]) { order: -1; }
+  @media (min-width: 901px) {
+    .pane--media { container-type: size; }
+    .pane--media :global(video) { max-height: clamp(110px, calc(100cqh - 9rem), 60vh); }
+  }
+  @media (max-width: 900px) {
+    /* Compact: page flow in DOM order (media, transcript, summary and receipt, evidence and diagnostics). */
+    .run { height: auto; padding: 12px 16px 48px; }
     .head { align-items: start; }
+    .run > .layout { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: none; gap: 16px; min-height: 0; }
+    .pane { grid-area: auto; overflow: visible; scrollbar-gutter: auto; }
+    .divider { display: none; }
   }
 </style>

@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { validateContract } from "@qa-army/contracts";
+import { checkTestAccount } from "./test-account.js";
 import { openBrowserAttempt } from "./browser.js";
 import { approvedUrl, candidateScope, getAdapter, RunnerError } from "./registry.js";
 export { getAdapter } from "./registry.js";
@@ -19,7 +20,7 @@ function validateSelection(run, test, project) {
       admission.workspaceId !== run.workspaceId || admission.projectId !== run.projectId ||
       test.projectId !== project.id || test.workspaceId !== project.workspaceId ||
       test.id !== admission.testId || test.revision !== admission.testRevision ||
-      test.contextDigest !== admission.contextDigest || !sameMemory) {
+      test.contextDigest !== admission.contextDigest || test.testAccountId !== admission.testAccountId || !sameMemory) {
     throw new RunnerError("Run, Test revision and Project bindings differ.");
   }
   if (pin.version !== adapter.version || pin.capabilities.some(capability => !adapter.capabilities.includes(capability))) {
@@ -42,7 +43,7 @@ function evidenceFile(run, step, sequence, kind, bytes) {
   }), bytes };
 }
 
-async function execute({ run, test, project, signal, onStep, localModel, recordReplay = true }) {
+async function execute({ run, test, project, signal, onStep, localModel, recordReplay = true, testAccount, resolveCredentials }) {
   validateContract("Run", run);
   validateContract("TestVersion", test);
   validateContract("Project", project);
@@ -58,20 +59,22 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       const files = [];
       let status = "skipped";
       let observed;
-      let observedUrl;
+      let observedUrl, approvedDocumentSha256;
       if (signal?.aborted) state = "cancelled";
       if (state === "passed") {
         try {
           if (!browser) {
             const selection = validateSelection(run, test, project);
-            browser = await openBrowserAttempt({ ...selection, signal, localModel,
+            checkTestAccount(test, testAccount, project, run.admission.engine.adapter.name, selection.scope);
+            browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials,
               recordReplay: recordReplay && run.admission.engine.adapter.capabilities.includes("replay"),
               adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId }, cleanup);
           }
           const result = await browser.observe(instruction);
           signal?.throwIfAborted();
           observedUrl = new URL(result.observedUrl);
-          files.push(evidenceFile(run, instruction, sequence, "screenshot", result.screenshot));
+          approvedDocumentSha256 = result.approvedDocumentSha256;
+          if (result.screenshot) files.push(evidenceFile(run, instruction, sequence, "screenshot", result.screenshot));
           status = result.matches ? "passed" : "failed";
           observed = result.matches ? "Expected text was visible." : "Expected text was not visible.";
           state = status;
@@ -81,7 +84,11 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           observed = signal?.aborted ? "Run cancelled." : error instanceof RunnerError
             ? error.message : "Browser, model, or evidence collection failed.";
         }
-        const transcript = observedUrl ? [
+        const transcript = test.testAccountId ? [
+          observed, approvedDocumentSha256
+            ? "Protected observation. Only the approved post-login assertion was captured. HTML SHA-256 " + approvedDocumentSha256 + ". Login pixels and URL are withheld."
+            : "Protected observation. Account-bound page pixels, replay and URL are withheld.",
+        ].join("\n") : observedUrl ? [
           observed, "Observed URL (query and fragment withheld): " + observedUrl.origin + observedUrl.pathname,
           "Full observed URL SHA-256: " + createHash("sha256").update(observedUrl.href).digest("hex")
         ].join("\n") : observed;

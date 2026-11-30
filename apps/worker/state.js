@@ -58,10 +58,26 @@ export async function startAttempt(store, ref) {
       [...args, testId, testRevision]);
     const test = validateContract("TestVersion", tests[0]?.document);
     const project = validateContract("Project", projects[0]?.document);
+    if (run.admission.memoryRevisions.length) {
+      // Admission fixed these immutable revisions. Later review or archival cannot change this Run.
+      const result = await tx.query(`
+        SELECT m.document FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS pins(pin, position)
+        JOIN qa_memory m ON m.id=pins.pin->>'id' AND m.revision=(pins.pin->>'revision')::bigint
+        WHERE m.workspace_id=$1 AND m.project_id=$2 ORDER BY pins.position
+      `, [...args, JSON.stringify(run.admission.memoryRevisions)]);
+      run.suppliedMemory = result.rows.map(({ document }) => validateContract("Memory", document));
+      if (run.suppliedMemory.length !== run.admission.memoryRevisions.length ||
+          run.suppliedMemory.some((fact) => fact.state !== "approved")) throw new Error("An admitted Memory revision is unavailable.");
+    }
     run.state = "running";
     await append(tx, run, "started");
     await save(tx, run);
-    return { run, test, project };
+    if (!test.testAccountId) return { run, test, project };
+    const { rows: accounts } = await tx.query(
+      "SELECT document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
+      [...args, test.testAccountId]);
+    const row = accounts[0];
+    return { run, test, project, testAccount: row && !row.revoked ? row.document : undefined };
   });
 }
 

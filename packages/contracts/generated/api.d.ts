@@ -259,6 +259,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/test-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listTestAccounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/test-accounts/{accountId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["putTestAccount"];
+        post?: never;
+        delete: operations["revokeTestAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -288,9 +320,14 @@ export interface components {
             projectId: string;
             revision: number;
             /** @enum {string} */
-            state: "proposed" | "approved" | "superseded";
+            state: "proposed" | "approved" | "superseded" | "archived";
             text: string;
             sources: components["schemas"]["ContextSource"][];
+            provenance?: {
+                testId: string;
+                testRevision: number;
+                runId?: string;
+            };
         };
         Adapter: {
             name: string;
@@ -325,6 +362,7 @@ export interface components {
                 id: string;
                 revision: number;
             }[];
+            testAccountId?: string;
         };
         Engine: {
             name: string;
@@ -351,6 +389,7 @@ export interface components {
             engine: components["schemas"]["Engine"];
             spend: components["schemas"]["Spend"];
             idempotencyKey: string;
+            testAccountId?: string;
         };
         Step: {
             id: string;
@@ -406,6 +445,8 @@ export interface components {
             live?: components["schemas"]["Access"];
             replay?: components["schemas"]["Access"];
             lastSequence: number;
+            /** @description Exact immutable Memory documents supplied when this worker claimed the Run. Older Runs may omit this record. */
+            suppliedMemory?: components["schemas"]["Memory"][];
         };
         RunEvent: {
             workspaceId: string;
@@ -451,6 +492,33 @@ export interface components {
             workspaceId: string;
             projectId: string;
             runId: string;
+        };
+        TestAccountInput: {
+            id: string;
+            workspaceId: string;
+            projectId: string;
+            name: string;
+            /** Format: uri */
+            loginUrl: string;
+            allowedOrigins: string[];
+            usernameLabel: string;
+            passwordLabel: string;
+            submitLabel: string;
+            identityText: string;
+        };
+        TestAccount: {
+            id: string;
+            workspaceId: string;
+            projectId: string;
+            name: string;
+            /** Format: uri */
+            loginUrl: string;
+            allowedOrigins: string[];
+            usernameLabel: string;
+            passwordLabel: string;
+            submitLabel: string;
+            identityText: string;
+            revoked: boolean;
         };
     };
     responses: never;
@@ -1074,6 +1142,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunLocation"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTestAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestAccount"][];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putTestAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestAccountInput"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestAccount"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revokeTestAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestAccount"];
                 };
             };
             /** @description Request failed */

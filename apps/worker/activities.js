@@ -2,6 +2,7 @@
 // Copyright (c) 2026 QA.army
 
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveLocalCredentials } from "./test-account-secret.js";
 import { Context } from "@temporalio/activity";
 import { executeRun, getAdapter, reapAttemptScratch } from "@qa-army/runner";
 import { recordOutcome, persistStep, finalizeAttempt, startAttempt } from "./state.js";
@@ -61,6 +62,7 @@ export function makeActivities(store, { runner = executeRun, localModel } = {}) 
       await heartbeat();
       const result = await runner({
         ...input, signal, localModel,
+        resolveCredentials: input.testAccount && (() => resolveLocalCredentials(store, input.testAccount)),
         onStep: (observation) => writeWithRetry(() => persistStep(store, ref, input.test, observation)),
       });
       if (controlUnavailable || (signal.aborted && !controller.signal.aborted)) {

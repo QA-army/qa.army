@@ -21,7 +21,7 @@
 
 {#if route.name === 'workspace'}
   {#key `${route.workspaceId}`}
-    <WorkspacePage workspaceId={route.workspaceId} projectId={route.projectId} testId={route.testId} />
+    <WorkspacePage workspaceId={route.workspaceId} projectId={route.projectId} testId={route.testId} tab={route.tab} />
   {/key}
 {:else if route.name === 'run'}
   {#key route.runId}<RunPage runId={route.runId} />{/key}

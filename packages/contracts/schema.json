@@ -111,7 +111,8 @@
           "enum": [
             "proposed",
             "approved",
-            "superseded"
+            "superseded",
+            "archived"
           ]
         },
         "text": {
@@ -122,6 +123,29 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/ContextSource"
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "testId",
+            "testRevision"
+          ],
+          "properties": {
+            "testId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+            },
+            "testRevision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "runId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+            }
           }
         }
       }
@@ -289,6 +313,10 @@
               }
             }
           }
+        },
+        "testAccountId": {
+          "type": "string",
+          "pattern": "^tac_[0-9a-f]{32}$"
         }
       }
     },
@@ -411,6 +439,10 @@
         "idempotencyKey": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "testAccountId": {
+          "type": "string",
+          "pattern": "^tac_[0-9a-f]{32}$"
         }
       }
     },
@@ -684,6 +716,13 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "suppliedMemory": {
+          "type": "array",
+          "description": "Exact immutable Memory documents supplied when this worker claimed the Run. Older Runs may omit this record.",
+          "items": {
+            "$ref": "#/$defs/Memory"
+          }
         }
       }
     },
@@ -887,6 +926,160 @@
         "runId": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        }
+      }
+    },
+    "TestAccountInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "workspaceId",
+        "projectId",
+        "name",
+        "loginUrl",
+        "allowedOrigins",
+        "usernameLabel",
+        "passwordLabel",
+        "submitLabel",
+        "identityText"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^tac_[0-9a-f]{32}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "loginUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
+        },
+        "allowedOrigins": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048
+          }
+        },
+        "usernameLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "passwordLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "submitLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "identityText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        }
+      }
+    },
+    "TestAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "workspaceId",
+        "projectId",
+        "name",
+        "loginUrl",
+        "allowedOrigins",
+        "usernameLabel",
+        "passwordLabel",
+        "submitLabel",
+        "identityText",
+        "revoked"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^tac_[0-9a-f]{32}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "loginUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
+        },
+        "allowedOrigins": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048
+          }
+        },
+        "usernameLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "passwordLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "submitLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "identityText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "revoked": {
+          "type": "boolean"
         }
       }
     }
