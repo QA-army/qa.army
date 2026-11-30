@@ -13,6 +13,7 @@ export type WorkspaceView = Schemas["WorkspaceView"];
 export type Project = Schemas["Project"];
 export type TestAccount = Schemas["TestAccount"];
 export type TestAccountInput = Schemas["TestAccountInput"];
+export type TestGroup = Schemas["TestGroup"];
 export type TestVersion = Schemas["TestVersion"];
 export type Memory = Schemas["Memory"];
 export type Run = Schemas["Run"];
@@ -111,6 +112,13 @@ export const api = {
   revokeTestAccount: (account: TestAccount) =>
     request<TestAccount>(`/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`,
       { method: "DELETE" }),
+  listTestGroups: (workspaceId: string, projectId: string) => request<TestGroup[]>(
+    `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`),
+  saveTestGroup: (project: Project, id: string, body: Schemas["TestGroupInput"]) => request<TestGroup>(
+    `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/test-groups/${seg(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  assignTestGroup: (project: Project, testId: string, groupId: string, previousGroupId: string) => request<Schemas["TestGroupAssignment"]>(
+    `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/tests/${seg(testId)}/group`,
+    { method: "PUT", body: JSON.stringify({ groupId, previousGroupId }) }),
   listTests: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests`, {}, signal),

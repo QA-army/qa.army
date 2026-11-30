@@ -26,6 +26,7 @@
     event.preventDefault();
     if (busy) return;
     busy = true; error = '';
+    const submissionKey = key;
     try {
       if (!pending) {
         const url = new URL(previewUrl);
@@ -37,14 +38,14 @@
           ...(test.testAccountId ? { testAccountId: test.testAccountId } : {}),
           candidate: { revision, artifactDigest, previewUrl: url.href }, engine,
           spend: { unit: 'run', units: 0, reservationId: 'local' }, idempotencyKey: crypto.randomUUID() };
-        sessionStorage.setItem(key, JSON.stringify(input));
+        sessionStorage.setItem(submissionKey, JSON.stringify(input));
         pending = input;
       }
       const run = await api.submitRun(pending);
-      router.go(runHref(run.runId)); sessionStorage.removeItem(key);
+      sessionStorage.removeItem(submissionKey); pending = null; router.go(runHref(run.runId));
     } catch (cause) {
       if (cause instanceof ApiError && cause.status && [400,403,404,409,422].includes(cause.status)) {
-        sessionStorage.removeItem(key); pending = null;
+        sessionStorage.removeItem(submissionKey); pending = null;
       }
       error = describeFailure(cause, 'Run').detail;
     }
