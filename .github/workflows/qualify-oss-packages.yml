@@ -1,0 +1,70 @@
+name: Install the MIT receipt verifier
+on:
+  push:
+    branches: [codex/qualify-oss-packages]
+permissions:
+  actions: read
+env:
+  VERIFIER_SHA: 2856f0adafdb19e7c268fe8bff5ba973d2bfcb03
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch the exact public verifier candidate
+        run: |
+          git init -q candidate
+          git -C candidate fetch -q --depth=1 https://github.com/QA-army/qa.army.git "$VERIFIER_SHA"
+          git -C candidate checkout -q --detach FETCH_HEAD
+          test "$(git -C candidate rev-parse HEAD)" = "$VERIFIER_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Pack both public packages and install them in a fresh consumer
+        run: |
+          mkdir packages consumer
+          cd candidate
+          npm pack ./packages/contracts --pack-destination ../packages
+          npm pack ./packages/receipt --pack-destination ../packages
+          cd ../consumer
+          npm init -y
+          npm install --ignore-scripts --no-audit --no-fund ../packages/*.tgz
+          npm --prefix node_modules/@qa-army/receipt run verify:receipt
+      - name: Retrieve a saved self-hosted Chromium Run from the Linux qualification
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 15343452237
+          run-id: 46343869474
+          github-token: ${{ github.token }}
+          path: evidence
+          merge-multiple: true
+      - name: Verify the original browser evidence and reject a changed screenshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--receipt evidence/run/receipt.json --evidence evidence/run/evidence
+                --revision 07ba61b7181b5a90ca23b1a8d34ddfd3f3f23ad6
+                --artifact-digest b9392b6ac5150769a319790d0e7f91b64dacd1b910c789ffacd65846bfb1fedc
+                --receipt-sha256 10ddbf6ffb6eec2c30bea3f4abb9dade1cd7a74a75a115128ae99adf11a2e413)
+          consumer/node_modules/.bin/qa-army-verify-receipt "${args[@]}" > packages/saved-run-verification.json
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('evidence/run/evidence/step-1-screenshot.png')
+          data = bytearray(p.read_bytes())
+          data[-1] ^= 1
+          p.write_bytes(data)
+          PY
+          rc=0
+          consumer/node_modules/.bin/qa-army-verify-receipt "${args[@]}" 2> packages/tamper.txt || rc=$?
+          test "$rc" -eq 1
+          grep -F 'Hash or size mismatch' packages/tamper.txt
+          cd packages
+          echo "$VERIFIER_SHA" > SOURCE
+          sha256sum *.tgz > SHA256SUMS
+      - name: Retain the exact pair installed by the consumer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mit-receipt-packages-2856f0ad
+          path: packages
+          if-no-files-found: error
+          retention-days: 3
