@@ -12,6 +12,7 @@
   const live = $derived(accessStatus(run.live, now));
   const replay = $derived(accessStatus(run.replay, now));
   const terminal = $derived(isTerminal(run.state));
+  const replayOnly = $derived(terminal && !run.live);
   const liveUrl = $derived(live.kind === 'open' ? safeMediaUrl(live.url) : null);
   const replayUrl = $derived(replay.kind === 'open' ? safeMediaUrl(replay.url) : null);
   const replayType = $derived(run.evidence.find((item) => replayUrl?.endsWith(`/evidence/${encodeURIComponent(item.id)}`) || replayUrl?.endsWith(`/evidence/${item.id}`))?.mediaType ?? null);
@@ -25,11 +26,21 @@
   // An expired capability overrides a stale "ready" state on the snapshot.
   const replayShown = $derived(replay.kind === 'expired' ? replayLabel('expired') : replayLabel(run.replayState));
   let replayError = $state<string | null>(null);
+  let video = $state<HTMLVideoElement>();
+  let ready = $state(false);
+  export function playable() { return ready && !!video && !!replayUrl && !replayError; }
+  export function seek(ms: number) {
+    if (!playable() || !video) return;
+    video.currentTime = ms / 1000;
+    video.focus();
+    video.scrollIntoView({ block: 'nearest' });
+  }
 </script>
 
-<section class="panel" aria-labelledby="media-heading">
-  <div class="panel__head"><h2 id="media-heading">Live view and replay</h2></div>
+<section class="panel" aria-labelledby={replayOnly ? 'replay-heading' : 'media-heading'}>
+  {#if !replayOnly}<div class="panel__head"><h2 id="media-heading">Live view and replay</h2></div>{/if}
   <div class="panel__body media">
+    {#if !replayOnly}
     <section class="media__part" aria-labelledby="live-heading">
       <div class="media__head"><h3 id="live-heading">Live view</h3><StatusBadge size="sm" label={liveLabel} prefix="Live view" /></div>
       {#if live.kind === 'open' && liveUrl}
@@ -49,17 +60,18 @@
       {/if}
     </section>
 
+    {/if}
     <section class="media__part" aria-labelledby="replay-heading">
-      <div class="media__head"><h3 id="replay-heading">Replay</h3><StatusBadge size="sm" label={replayShown} prefix="Replay" /></div>
+      <div class="media__head"><svelte:element this={replayOnly ? 'h2' : 'h3'} id="replay-heading">Replay</svelte:element><StatusBadge size="sm" label={replayShown} prefix="Replay" /></div>
       {#if replay.kind === 'open' && replayUrl && (run.replayState === 'ready' || run.replayState === 'unknown')}
         <div class="frame">
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video controls preload="metadata" onerror={() => { replayError = 'The replay could not be loaded. It may have expired or been removed.'; }}>
+          <video bind:this={video} controls preload="metadata" onloadedmetadata={() => { ready = true; }} onerror={() => { replayError = 'The replay could not be loaded. It may have expired or been removed.'; }}>
             <source src={replayUrl} type={replayType ?? undefined} />
           </video>
         </div>
         {#if replayError}<p class="small error" role="alert">{replayError}</p>{/if}
-        <p class="small muted">{replay.expiresAt ? `Replay access expires ${relativeTo(replay.expiresAt, now)}.` : 'No expiry reported.'} <a href={replayUrl} download>Download</a></p>
+        <p class="small muted">{#if replay.expiresAt}Replay access expires {relativeTo(replay.expiresAt, now)}. {/if}<a href={replayUrl} download>Download replay</a></p>
       {:else if replay.kind === 'expired'}
         <p class="small">Replay access expired {relativeTo(replay.expiresAt, now)} ({formatTime(replay.expiresAt)}). Recorded evidence below is unaffected.</p>
       {:else if run.replayState === 'pending'}
@@ -81,7 +93,7 @@
   .media { display: grid; gap: 16px; }
   .media__part { display: grid; gap: 8px; }
   .media__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-  .frame { display: grid; place-items: center; padding: 16px; background: var(--surface-subtle); border: 1px solid var(--line-soft); }
+  .frame { display: grid; place-items: center; padding: 0; background: var(--surface-subtle); border: 1px solid var(--line-soft); }
   iframe { width: 100%; aspect-ratio: 16 / 10; border: 0; background: var(--surface-raised); }
   video { display: block; max-width: 100%; max-height: 60vh; }
 </style>

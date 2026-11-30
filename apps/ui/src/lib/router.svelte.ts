@@ -5,7 +5,7 @@
 //   /workspace?workspace=W&project=P&test=T
 //   /run/:runId
 
-export type ProjectTab = "overview" | "accounts" | "memory" | "skill-review";
+export type ProjectTab = "overview" | "accounts" | "memory" | "skill-review" | "integrations";
 export type Route =
   | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab }
   | { name: "run"; runId: string }
@@ -21,7 +21,7 @@ export function parseRoute(url: URL): Route {
     return {
       name: "workspace",
       tab: tab === "memory" && url.searchParams.get("view") === "skills" ? "skill-review"
-        : tab === "accounts" || tab === "memory" ? tab : "overview",
+        : tab === "accounts" || tab === "memory" || tab === "integrations" ? tab : "overview",
       workspaceId: id(url.searchParams.get("workspace")),
       projectId: id(url.searchParams.get("project")),
       testId: id(url.searchParams.get("test")),
@@ -51,17 +51,76 @@ export function workspaceHref(workspaceId?: string | null, projectId?: string | 
 
 export const runHref = (runId: string) => `/run/${encodeURIComponent(runId)}`;
 
+type WorkspaceRoute = Extract<Route, { name: "workspace" }>;
+type RunOrigin = { href: string; focusId: string; focusHref: string };
+
+function readRunOrigin(): RunOrigin | null {
+  const from = history.state?.qaRunOrigin;
+  if (!from || typeof from.href !== "string" || typeof from.focusId !== "string" || typeof from.focusHref !== "string") return null;
+  if (!URL.canParse(from.href, window.location.origin)) return null;
+  const url = new URL(from.href, window.location.origin);
+  return url.origin === window.location.origin && parseRoute(url).name === "workspace" ? from : null;
+}
+
 class Router {
   route = $state<Route>(parseRoute(new URL(window.location.href)));
-  constructor() {
-    window.addEventListener("popstate", () => { this.route = parseRoute(new URL(window.location.href)); });
+  runOrigin = $state<RunOrigin | null>(this.route.name === "run" ? readRunOrigin() : null);
+  get workspace(): WorkspaceRoute | null {
+    if (this.route.name === "workspace") return this.route;
+    if (this.route.name !== "run" || !this.runOrigin) return null;
+    const route = parseRoute(new URL(this.runOrigin.href, window.location.origin));
+    return route.name === "workspace" ? route : null;
   }
-  go(href: string, options: { replace?: boolean } = {}) {
+
+  constructor() {
+    window.addEventListener("popstate", () => {
+      const from = this.runOrigin;
+      this.route = parseRoute(new URL(window.location.href));
+      this.runOrigin = this.route.name === "run" ? readRunOrigin() : null;
+      if (from && this.route.name === "workspace" && from.href === window.location.pathname + window.location.search) {
+        this.restoreFocus(from);
+      }
+    });
+  }
+
+  private restoreFocus(from: RunOrigin) {
+    // On reload the Project may still be loading when the browser restores this entry.
+    const focus = () => {
+      if (this.route.name !== "workspace" || from.href !== window.location.pathname + window.location.search) return true;
+      const target = document.getElementById(from.focusId) ?? Array.from(document.querySelectorAll<HTMLAnchorElement>("main a[href]"))
+        .find(link => link.getAttribute("href") === from.focusHref);
+      if (!target) return false;
+      target.focus();
+      return true;
+    };
+    requestAnimationFrame(() => {
+      if (focus()) return;
+      const observer = new MutationObserver(() => { if (focus()) observer.disconnect(); });
+      observer.observe(document.body, { childList: true, subtree: true });
+      window.setTimeout(() => observer.disconnect(), 5000);
+    });
+  }
+
+  go(href: string, options: { replace?: boolean; opener?: HTMLElement | null; focusId?: string } = {}) {
     const url = new URL(href, window.location.href);
     if (url.origin !== window.location.origin) { window.location.assign(url.href); return; }
-    if (options.replace) window.history.replaceState(null, "", url.pathname + url.search);
-    else window.history.pushState(null, "", url.pathname + url.search);
-    this.route = parseRoute(url);
+    const route = parseRoute(url);
+    let from: RunOrigin | null = null;
+    if (route.name === "run" && this.route.name === "workspace" && !options.replace) {
+      const opener = options.opener ?? document.activeElement;
+      from = { href: window.location.pathname + window.location.search, focusId: options.focusId ?? opener?.id ?? "",
+        focusHref: opener?.closest("a")?.getAttribute("href") ?? runHref(route.runId) };
+    }
+    const state = from ? { qaRunOrigin: from } : null;
+    if (options.replace) window.history.replaceState(state, "", url.pathname + url.search);
+    else window.history.pushState(state, "", url.pathname + url.search);
+    this.runOrigin = from;
+    this.route = route;
+  }
+
+  closeRun(fallback: string) {
+    if (this.runOrigin) window.history.back();
+    else this.go(fallback, { replace: true });
   }
 }
 
@@ -75,5 +134,5 @@ export function follow(event: MouseEvent) {
   const href = anchor.getAttribute("href");
   if (!href || !href.startsWith("/") || href.startsWith("//") || href.startsWith("/v1/")) return;
   event.preventDefault();
-  router.go(href);
+  router.go(href, { opener: anchor });
 }

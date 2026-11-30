@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { api, ApiError, describeFailure, type Candidate, type Admission, type TestVersion, type Project } from '../lib/api';
   import { router, runHref } from '../lib/router.svelte';
-  let { test, project, previous }: { test: TestVersion; project: Project; previous: Candidate | null } = $props();
+  let { test, project, previous, triggerId }: { test: TestVersion; project: Project; previous: Candidate | null; triggerId?: string } = $props();
   let open = $state(false), busy = $state(false), error = $state('');
   let revision = $state(''), artifactDigest = $state(''), previewUrl = $state(''), pending = $state<Admission | null>(null);
   // Pending submissions for any revision of this Test, oldest first. Keys keep the per-revision format.
@@ -65,7 +65,7 @@
         pending = input; pendingKey = submissionKey;
       }
       const run = await api.submitRun(pending);
-      drop(submissionKey); pending = null; pendingKey = ''; router.go(runHref(run.runId));
+      drop(submissionKey); pending = null; pendingKey = ''; open = false; router.go(runHref(run.runId), { focusId: triggerId ?? `start-test-${test.id}` });
     } catch (cause) {
       error = describeFailure(cause, 'Run').detail;
       if (cause instanceof ApiError && cause.status && [400,403,404,409,422].includes(cause.status)) {
@@ -79,7 +79,7 @@
 </script>
 
 {#if !open}
-  <button class="button button--primary" onclick={() => show(previous)}>Run Test</button>
+  <button id={triggerId ?? `start-test-${test.id}`} class="button button--primary" onclick={() => show(previous)}>Run Test</button>
   {#if error}<p role="alert">{error}</p>{/if}
 {:else}
   <form onsubmit={submit} aria-label={'Run ' + test.name}>

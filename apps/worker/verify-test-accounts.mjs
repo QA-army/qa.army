@@ -33,7 +33,7 @@ const schema = await openStore({ pglite: new PGlite() });
 const stop = new AbortController();
 const resources = [];
 const originalStore = process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR;
-let work, workerError, apiserver, server, ui, chrome, temporal;
+let work, workerError, apiserver, server, ui, baseline, chrome, temporal;
 let foreignRequests = 0, posts = 0, authenticatedPages = 0;
 const reviewedHtml = "<!doctype html><html><head><title>Members</title></head><body><h1>Signed into staging</h1><p>Private orders are ready</p></body></html>";
 let servedHtml = reviewedHtml;
@@ -221,6 +221,86 @@ try {
   assert.ok(replay.width > 0 && replay.height > 0);
   if (retained) await page.screenshot({path:join(retained,"authenticated-run.png")});
 
+  // Revisit the same account-bound Run from its Project and by its durable URL.
+  const [group] = (await request("GET", project + "/test-groups", 200)).filter(group => group.testIds.includes(test.id));
+  assert.ok(group);
+  const workspaceUrl = new URL("/workspace", uiOrigin);
+  workspaceUrl.search = new URLSearchParams({workspace: workspaceId, project: projectId, test: test.id, group: group.id});
+  const directUrl = new URL("/run/" + authenticated.runId, uiOrigin).href;
+  const baselineDist = process.env.QA_ARMY_E2E_BASELINE_UI;
+  let baselineOrigin;
+  if (baselineDist && retained) {
+    baseline = await preview({root: uiRoot, configFile: join(uiRoot, "vite.config.ts"), build: {outDir: baselineDist},
+      preview: {host: "127.0.0.1", port: 0}});
+    baselineOrigin = "http://127.0.0.1:" + baseline.httpServer.address().port;
+  }
+  const navigation = {};
+  for (const [size, viewport] of Object.entries({desktop: {width: 1440, height: 900}, mobile: {width: 390, height: 844}})) {
+    await page.setViewportSize(viewport);
+    if (baselineOrigin) {
+      await page.goto(baselineOrigin + workspaceUrl.pathname + workspaceUrl.search);
+      await page.getByRole("link", {name: /Latest Run.*Passed/i}).waitFor();
+      await page.screenshot({path: join(retained, size + "-before-workspace.png")});
+      await page.goto(baselineOrigin + new URL(directUrl).pathname);
+      await page.getByRole("heading", {name: test.name, exact: true}).waitFor();
+      await page.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
+      await page.screenshot({path: join(retained, size + "-before-run.png")});
+    }
+    await page.goto(workspaceUrl.href);
+    const openerId = "workspace-view-run-" + projectId + "-" + test.id;
+    const opener = page.locator("#" + openerId);
+    await opener.waitFor();
+    assert.equal(await opener.getAttribute("href"), new URL(directUrl).pathname);
+    const selectedHref = page.url();
+    const capture = async surface => {
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (retained) await page.screenshot({path: join(retained, size + "-" + surface + ".png")});
+    };
+    await capture("workspace");
+    await page.getByRole("link", {name: "Integrations", exact: true}).click();
+    await page.reload();
+    await page.getByRole("heading", {name: "Integrations", exact: true}).waitFor();
+    await page.getByText("OpenDeviceRouter", {exact:true}).waitFor();
+    await page.getByText("stdio MCP", {exact:true}).waitFor();
+    await capture("integrations");
+    await page.goBack();
+    await opener.click();
+    const dialog = page.getByRole("dialog", {name: "Run detail", exact: true});
+    await dialog.waitFor();
+    assert.equal(page.url(), directUrl);
+    await dialog.getByRole("button", {name: "Show step in replay"}).click();
+    assert.equal(await dialog.locator("video").evaluate(v => v.currentTime), 0);
+    await dialog.evaluate(node => node.scrollTo(0,0));
+    await capture("run");
+    await page.reload();
+    await dialog.getByRole("heading", {name: test.name, exact: true}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForURL(selectedHref);
+    await page.waitForFunction(id => document.activeElement?.id === id, openerId);
+    await page.goForward();
+    await dialog.waitFor();
+    await page.goBack();
+    await page.waitForFunction(id => document.activeElement?.id === id, openerId);
+    await opener.click();
+    await dialog.getByRole("button", {name: "Close Run", exact: true}).click();
+    await page.waitForFunction(id => document.activeElement?.id === id, openerId);
+    const direct = await chrome.newPage({viewport});
+    try {
+      await direct.goto(directUrl);
+      await direct.getByRole("heading", {name: test.name, exact: true}).waitFor();
+      assert.equal(await direct.getByRole("dialog").count(), 0);
+      await direct.reload();
+      await direct.getByRole("button", {name: "Show step in replay"}).waitFor();
+      await direct.getByRole("button", {name: "Close Run", exact: true}).click();
+      await direct.locator("#" + openerId).waitFor();
+      const returned = new URL(direct.url());
+      for (const key of ["workspace", "project", "test", "group"]) assert.equal(returned.searchParams.get(key), workspaceUrl.searchParams.get(key));
+    } finally { await direct.close(); }
+    navigation[size] = {viewport, runId: authenticated.runId, groupId: group.id, testId: test.id, openerId, seekMs: 0,
+      dialogRefresh: true, backForward: true, escapeAndCloseRestoredFocus: true, directLinkReturnedToTest: true};
+  }
+  await retain("workspace-run-navigation.json", JSON.stringify(navigation, null, 2));
+
   // Even when this page still satisfies the Test, a changed target cannot inherit approval.
   servedHtml = reviewedHtml.replace("</body>", "<p>Private account screen</p></body>");
   const changed = await witness("orders", 2, "changed-response", "passed");
@@ -273,6 +353,7 @@ try {
   await work;
   await temporal?.close();
   await chrome?.close();
+  await baseline?.close();
   await ui?.close();
   for (const res of resources) await new Promise(resolve=>res.close(resolve));
   await schema.close();

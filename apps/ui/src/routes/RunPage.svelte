@@ -4,7 +4,7 @@
   import { api, describeFailure, type TestVersion, type WorkspaceView } from '../lib/api';
   import { accessStatus, cleanupLabel, evidenceLabel, formatTime, isTerminal, receiptLabel, replayLabel, runLabel, shortDigest, type Label } from '../lib/model';
   import { RunFollower, type Connection } from '../lib/run-follower.svelte';
-  import { follow, workspaceHref } from '../lib/router.svelte';
+  import { follow, router, workspaceHref } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
   import RunSteps from '../run/RunSteps.svelte';
@@ -13,7 +13,7 @@
   import RunReceipt from '../run/RunReceipt.svelte';
   import RunEvents from '../run/RunEvents.svelte';
 
-  let { runId }: { runId: string } = $props();
+  let { runId, inDialog = false }: { runId: string; inDialog?: boolean } = $props();
 
   // App keys this page by runId, so a different Run always mounts a fresh follower.
   // svelte-ignore state_referenced_locally
@@ -23,6 +23,10 @@
   let selectedEvidence = $state<string | null>(null);
   let context = $state<{ view: WorkspaceView | null; test: TestVersion | null; groupId: string | null; problem: string | null }>({ view: null, test: null, groupId: null, problem: null });
   let cancel = $state<{ state: 'idle' | 'sending' | 'sent'; error: string | null }>({ state: 'idle', error: null });
+  let media = $state<RunMedia>();
+  function closeRun() {
+    router.closeRun(workspaceHref(run?.workspaceId, run?.projectId, run?.admission.testId, 'overview', context.groupId));
+  }
   const clock = setInterval(() => { now = Date.now(); }, 5_000);
 
   onMount(() => { follower.start(); });
@@ -144,7 +148,8 @@
   }
 </script>
 
-<main id="main" class="run" aria-labelledby="run-title">
+<main id={inDialog ? 'run-main' : 'main'} class="run" class:inDialog aria-labelledby="run-title">
+  {#if !run || !location || follower.failure}<button type="button" class="button close" onclick={closeRun}>Close Run</button>{/if}
   {#if follower.failure}
     <h1 id="run-title" tabindex="-1" bind:this={heading} class="mono small">Run {runId}</h1>
     <Notice kind={follower.failure.kind} title={follower.failure.title} detail={follower.failure.detail} onRetry={() => follower.start()}>
@@ -159,19 +164,17 @@
         <li><a href={workspaceHref(run.workspaceId)} onclick={follow}>{context.view?.workspace.name ?? run.workspaceId}</a></li>
         <li><a href={workspaceHref(run.workspaceId, run.projectId)} onclick={follow}>{project?.name ?? run.projectId}</a></li>
         <li><a href={workspaceHref(run.workspaceId, run.projectId, run.admission.testId, 'overview', context.groupId)} onclick={follow}>{title}</a></li>
-        <li aria-current="page" class="mono">{run.runId}</li>
+        <li aria-current="page">Run</li>
       </ol>
     </nav>
 
     <header class="head">
       <div class="head__identity">
-        <p class="overline">Run</p>
+        <StatusBadge label={runLabel(run.state)} prefix="Run verdict" />
         <h1 id="run-title" tabindex="-1" bind:this={heading}>{title}</h1>
-        <p class="mono muted">Test revision {run.admission.testRevision} · attempt {run.attemptId} · candidate {shortDigest(run.admission.candidate.revision, 12)} · {run.admission.engine.adapter.name} {run.admission.engine.adapter.target}</p>
         {#if context.problem}<p class="small muted">{context.problem} Step URLs come from the Run record only.</p>{/if}
       </div>
       <div class="head__actions">
-        <StatusBadge label={runLabel(run.state)} prefix="Run verdict" />
         <span role="status" aria-live="polite"><StatusBadge size="sm" label={connectionLabel(follower.connection)} prefix="Updates" /></span>
         {#if !terminal}
           <button class="button button--danger" type="button" onclick={requestCancel} disabled={cancel.state === 'sending' || cancelRequested}>
@@ -179,6 +182,7 @@
           </button>
         {/if}
         <button class="button button--quiet" type="button" onclick={() => follower.refresh()}>Refresh</button>
+        <button class="button" type="button" onclick={closeRun}>Close Run</button>
       </div>
     </header>
     {#if cancel.error}<p class="banner banner--error" role="alert">{cancel.error}</p>{/if}
@@ -198,11 +202,11 @@
     >
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="pane pane--media" class:replay-first={terminal && run.replayState === 'ready' && run.replay && !run.live} id="run-media" role="region" aria-label="Live View and replay" tabindex="0">
-        <RunMedia {run} {now} />
+        <RunMedia bind:this={media} {run} {now} />
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="pane pane--left" id="run-left" role="region" aria-label="Transcript, summary and receipt" tabindex="0">
-        <RunSteps {run} test={context.test} origin={project?.origin ?? null} {selectedEvidence} onSelectEvidence={(id) => { selectedEvidence = id; scrollToEvidence(); }} />
+        <RunSteps {run} onSeek={media?.playable() ? (ms) => media?.seek(ms) : undefined} test={context.test} origin={project?.origin ?? null} {selectedEvidence} onSelectEvidence={(id) => { selectedEvidence = id; scrollToEvidence(); }} />
         <section class="panel" aria-labelledby="summary-heading">
           <div class="panel__head"><h2 id="summary-heading">Summary</h2></div>
           <dl class="readiness" aria-label="Run readiness">
@@ -227,6 +231,11 @@
                 {/if}
               </dd></div>
             {/if}
+            <div><dt>Run</dt><dd class="mono">{run.runId}</dd></div>
+            <div><dt>Attempt</dt><dd class="mono">{run.attemptId}</dd></div>
+            <div><dt>Candidate</dt><dd class="mono">{shortDigest(run.admission.candidate.revision, 12)}</dd></div>
+            <div><dt>Test revision</dt><dd>{run.admission.testRevision}</dd></div>
+            <div><dt>Adapter</dt><dd>{run.admission.engine.adapter.name} {run.admission.engine.adapter.target}</dd></div>
             <div><dt>Preview</dt><dd class="mono">{run.admission.candidate.previewUrl}</dd></div>
           </dl>
         </section>
@@ -284,6 +293,8 @@
 <style>
   /* Desktop workbench fills the viewport under the 53px app bar; the layout takes the remaining height. */
   .run { display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; height: calc(100dvh - 53px); padding: 16px 24px; }
+  .close { align-self: flex-end; }
+  @media (min-width: 901px) { .run.inDialog { height: 100%; } }
   .run > :global(*) { flex: none; }
   .small { font-size: 13px; }
   .crumbs ol { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
@@ -292,7 +303,7 @@
   .crumbs a:hover { color: var(--ink); }
   .crumbs [aria-current] { color: var(--ink); font-size: 12px; }
   .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-  .head__identity { display: grid; gap: 2px; min-width: 0; }
+  .head__identity { display: grid; justify-items: start; gap: 2px; min-width: 0; }
   .head__identity h1 { font-size: 22px; overflow-wrap: anywhere; }
   .head__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .banner { padding: 10px 14px; background: var(--progress-surface); color: var(--progress-ink); font-size: 14px; }
@@ -345,6 +356,10 @@
     /* Compact: page flow in DOM order (media, transcript, summary and receipt, evidence and diagnostics). */
     .run { height: auto; padding: 12px 16px 48px; }
     .head { align-items: start; }
+    .crumbs { font-size: 12px; }
+    .crumbs ol { gap: 2px 4px; }
+    .crumbs li:first-child, .crumbs li:last-child { display: none; }
+    .crumbs li:nth-child(2)::before { content: none; }
     .run > .layout { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: none; gap: 16px; min-height: 0; }
     .pane { grid-area: auto; overflow: visible; scrollbar-gutter: auto; }
     .divider { display: none; }

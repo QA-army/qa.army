@@ -4,8 +4,9 @@
   import { isTerminal, pathWithin, stepLabel } from '../lib/model';
   import StatusBadge from '../components/StatusBadge.svelte';
 
-  let { run, test, origin, selectedEvidence, onSelectEvidence }: {
+  let { run, test, origin, selectedEvidence, onSelectEvidence, onSeek }: {
     run: Run; test: TestVersion | null; origin: string | null;
+    onSeek?: (ms: number) => void;
     selectedEvidence: string | null; onSelectEvidence: (id: string) => void;
   } = $props();
 
@@ -51,6 +52,9 @@
             </div>
           </div>
           <div class="step__evidence">
+            {#if onSeek && step.replayStartMs !== undefined}
+              <button class="button chip" onclick={() => onSeek?.(step.replayStartMs!)}>Show step in replay</button>
+            {/if}
             <span class="overline">Evidence</span>
             {#if step.evidenceIds.length === 0}
               <span class="muted small">None recorded for this step.</span>

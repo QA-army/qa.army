@@ -60,8 +60,13 @@ try {
   console.log("Verified real Chromium replay", decoded.width, "x", decoded.height, video.bytes.length, "bytes.");
   await verifyInterruptedScratch({ run, project, test });
   run.admission.candidate.previewUrl = origin + "/build/a/";
-  const bound = await executeRun({ run, project, test: { ...test, steps: [{ ...first, url: origin + "/items" }] } });
+  const bound = await executeRun({ run, project, test: { ...test, steps: [
+    { ...first, url: origin + "/items" }, { ...first, id: "details", url: origin + "/details" }
+  ] } });
   assert.equal(bound.state, "passed", JSON.stringify(bound.steps));
+  assert.ok(bound.steps[0].replayStartMs >= 0);
+  assert.ok(bound.steps[1].replayStartMs > bound.steps[0].replayStartMs);
+  assert.equal(bound.replayState, "ready");
   assert.ok(seen.includes("/build/a/items"));
   assert.ok(!seen.includes("/items"));
   assert.ok(bound.evidence.find(file => file.descriptor.kind === "transcript").bytes.toString().includes(origin + "/build/a/items"));

@@ -182,8 +182,9 @@ try {
   if (out) await page.screenshot({path:join(out,"project-memory.png"),fullPage:true});
   await page.getByRole("link",{name:"Supplied to Run "+first.runId}).click();
   await page.reload();
-  await page.getByText(baseFact,{exact:false}).waitFor();
-  assert.equal(await page.getByText(correctedFact,{exact:true}).count(),0);
+  const detail = page.getByRole("dialog", {name:"Run detail"});
+  await detail.getByText(baseFact,{exact:false}).waitFor();
+  assert.equal(await detail.getByText(correctedFact,{exact:true}).count(),0);
   if (out) await page.screenshot({path:join(out,"original-run.png"),fullPage:true});
   assert.deepEqual((await api("GET",runPath(first.runId))).suppliedMemory,first.suppliedMemory);
   temporal = await Connection.connect({address});

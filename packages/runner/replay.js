@@ -11,22 +11,24 @@ const ebml = Buffer.from("1a45dfa3", "hex");
 const webmType = Buffer.from("4282847765626d", "hex");
 
 export async function startReplay(session, enabled) {
-  if (!enabled) return async () => undefined;
+  const unavailable = { position: () => undefined, finish: async () => undefined };
+  if (!enabled) return unavailable;
   const app = session.fixtures.app;
   try { await app.startRecording({ name: "replay" }); }
-  catch { return async () => undefined; }
+  catch { return unavailable; }
 
   let expired = false, stopped;
   const started = performance.now();
   const stop = () => stopped ??= app.stopRecording().catch(() => []);
   const timer = setTimeout(() => { expired = true; void stop(); }, maxMs);
   timer.unref();
-  return async function finish(retain) {
+  async function finish(retain) {
     clearTimeout(timer);
     const segments = await stop();
     if (!retain || expired || performance.now() - started > maxMs || segments.length !== 1 || !segments[0].path) return;
     return readBoundedReplay(join(session.artifactsDir, "recordings"), segments[0].path);
-  };
+  }
+  return { finish, position: () => expired ? undefined : Math.floor(performance.now() - started) };
 }
 
 export async function readBoundedReplay(directory, filePath) {

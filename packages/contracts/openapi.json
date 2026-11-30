@@ -2202,6 +2202,11 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
             }
+          },
+          "replayStartMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Offset from the start of this attempt’s recording when the step began. Omitted when no recording position was observed."
           }
         }
       },

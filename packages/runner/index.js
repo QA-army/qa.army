@@ -61,7 +61,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       const files = [];
       let status = "skipped";
       let observed;
-      let observedUrl, approvedDocumentSha256;
+      let observedUrl, approvedDocumentSha256, replayStartMs;
       if (signal?.aborted) state = "cancelled";
       if (state === "passed") {
         try {
@@ -74,6 +74,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           }
           const result = await browser.observe(instruction);
           signal?.throwIfAborted();
+          replayStartMs = result.replayStartMs;
           observedUrl = new URL(result.observedUrl);
           approvedDocumentSha256 = result.approvedDocumentSha256;
           if (result.screenshot) files.push(evidenceFile(run, instruction, sequence, "screenshot", result.screenshot));
@@ -97,7 +98,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
         files.push(evidenceFile(run, instruction, sequence, "transcript", Buffer.from(transcript, "utf8")));
       }
       const step = validateContract("Step", { id: instruction.id, sequence, label: instruction.label,
-        expected: instruction.expectedText, status, ...(observed ? { observed } : {}), evidenceIds: files.map(f => f.descriptor.id) });
+        expected: instruction.expectedText, status, ...(replayStartMs !== undefined ? { replayStartMs } : {}), ...(observed ? { observed } : {}), evidenceIds: files.map(f => f.descriptor.id) });
       steps.push(step);
       evidence.push(...files);
       await onStep?.({ step, evidence: files });
