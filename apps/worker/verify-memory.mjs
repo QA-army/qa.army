@@ -18,6 +18,7 @@ import { createApiServer } from "@qa-army/api";
 import { openStore } from "@qa-army/api/store";
 import { runWorker } from "./service.js";
 
+const skills = process.argv.includes("--skills");
 const out = process.env.QA_ARMY_MEMORY_OUT;
 if (out) await mkdir(out, { recursive: true });
 const workspaceId = "memory-workshop", projectId = "catalog", testId = "catalog-availability";
@@ -26,7 +27,7 @@ const fixture = await readFile(new URL("../../docs/quickstart/sample-app/index.h
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", cwd: fileURLToPath(new URL("../..", import.meta.url)) }).trim();
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 const sourceText = "All checks passed";
-const baseFact = "The checklist shows the completion result.";
+const baseFact = skills ? "Read the <output> label before comparing the result." : "The checklist shows the completion result.";
 const correctedFact = "The checklist displays All checks passed when it is complete.";
 const target = createServer((_req, res) => {
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }); res.end(fixture);
@@ -94,34 +95,64 @@ try {
   await page.goto(new URL("/workspace?workspace=" + workspaceId + "&project=" + projectId, uiBase).href);
   const tab = page.getByRole("tab",{name:"Memory",exact:true}).or(page.getByRole("button",{name:"Memory",exact:true})).or(page.getByRole("link",{name:"Memory",exact:true}));
   await tab.click();
-  await page.getByLabel("Proposed fact").fill(baseFact);
-  await page.getByLabel("Source Test").selectOption(testId + "/1");
-  await page.getByLabel("Source Run").selectOption(sourceRun.runId);
-  await page.getByRole("button",{name:"Propose fact"}).click();
-  await page.getByText("Proposal saved for review.",{exact:true}).waitFor();
+  const eligible = () => api("GET", projectPath + "/memory/eligible-skills");
+  if (skills) {
+    const request = { id: "checklist-skill", runId: sourceRun.runId, text: baseFact };
+    const intake = projectPath + "/memory/skill-proposals";
+    await api("POST", intake, { ...request, state: "approved" }, 422);
+    await api("POST", intake.replace("/projects/catalog/", "/projects/other/"), request, 404);
+    const submitted = await api("POST", intake, request);
+    assert.deepEqual(await api("POST", intake, request), submitted);
+    const direct = { ...submitted, id: "unreviewed-skill", state: "approved" };
+    await api("PUT", projectPath + "/memory/unreviewed-skill/versions/1", direct, 409);
+    await api("POST", intake,{ ...request, text: "Different generated content with the same proposal ID" },409);
+    assert.equal(submitted.kind, "hermes_skill");
+    assert.equal(submitted.state, "proposed");
+    assert.deepEqual(await eligible(), []);
+    await page.getByRole("link", {name:"Skill review", exact:true}).click();
+    await page.reload();
+    await page.getByText(baseFact, {exact:true}).waitFor();
+    assert.equal(await page.locator(".skill-text output").count(), 0);
+    await page.getByText("Source Test " + testId + " · revision 1", {exact:true}).click();
+    await page.getByRole("link", {name:"Source Run " + sourceRun.runId}).waitFor();
+  } else {
+    await page.getByLabel("Proposed fact").fill(baseFact);
+    await page.getByLabel("Source Test").selectOption(testId + "/1");
+    await page.getByLabel("Source Run").selectOption(sourceRun.runId);
+    await page.getByRole("button",{name:"Propose fact"}).click();
+    await page.getByText("Proposal saved for review.",{exact:true}).waitFor();
+  }
   const [proposal] = await api("GET", projectPath + "/memory");
-  assert.deepEqual(proposal.provenance, {testId,testRevision:1,runId:sourceRun.runId});
+  assert.deepEqual(proposal.provenance, {testId,testRevision:1,runId:sourceRun.runId, ...(skills ? {attemptId:sourceRun.attemptId} : {})});
   const versions = projectPath + "/memory/" + proposal.id + "/versions/";
   await api("PUT",versions + "2",{ ...proposal, revision: 2, state: "approved", text: "Changed during approval" },422);
   await api("PUT",versions + "3",{ ...proposal, revision: 3 },409);
   const candidateTest = { ...test, id: "review-control", memoryRevisions: [{id:proposal.id,revision:1}] };
   await api("PUT", projectPath + "/tests/review-control/versions/1", candidateTest);
   await api("POST", projectPath + "/runs", {...admission(candidateTest,"unapproved"),testId:"review-control"},409);
-  const badSource = { ...proposal, id: "provenance-control", provenance: { testId:"review-control",testRevision:1,runId:sourceRun.runId } };
+  const badSource = { ...proposal, id: "provenance-control", provenance: { ...proposal.provenance, testId:"review-control",testRevision:1,runId:sourceRun.runId } };
   await api("PUT",projectPath + "/memory/provenance-control/versions/1",badSource,422);
   await page.getByRole("button",{name:"Approve revision"}).click();
   await page.getByText("Revision approved.",{exact:true}).waitFor();
-  await page.getByLabel("Test for approved facts").selectOption(testId);
+  if (skills) {
+    const [approved] = await eligible();
+    assert.deepEqual([approved.id, approved.revision, approved.text], [proposal.id, 2, baseFact]);
+    await api("PUT", versions + "3",{...approved, revision:3, text:"Unreviewed change"},409);
+    await api("PUT", versions + "3",{...approved, revision:3, kind:undefined, state:"proposed"},409);
+  }
+  await page.getByLabel(skills ? "Test for approved skills" : "Test for approved facts").selectOption(testId);
   await page.getByRole("button",{name:"Pin approved revision 2 to Test"}).click();
   await page.getByText(/Saved Check catalog revision 2/).waitFor();
   const testVersion = async (n) => (await api("GET",projectPath+"/tests")).find((t) => t.id===testId && t.revision===n);
   const original = await testVersion(2);
   const first = await finish(admission(original,"first-supply"));
   assert.equal(first.suppliedMemory[0].text,baseFact);
-  await page.getByRole("button",{name:"Correct fact"}).click();
-  await page.getByLabel("Corrected fact").fill(correctedFact);
+  if (skills) assert.deepEqual(first.suppliedMemory, await eligible());
+  await page.getByRole("button",{name:skills ? "Correct skill" : "Correct fact"}).click();
+  await page.getByLabel(skills ? "Corrected skill" : "Corrected fact").fill(correctedFact);
   await page.getByRole("button",{name:"Submit correction"}).click();
   await page.getByText("Correction saved for review.",{exact:true}).waitFor();
+  if (skills) assert.deepEqual(await eligible(), first.suppliedMemory);
   await page.getByRole("button",{name:"Approve revision"}).click();
   await page.getByText("Revision approved.",{exact:true}).waitFor();
   await api("POST",projectPath+"/runs",admission(original,"stale-pin"),409);
@@ -130,8 +161,13 @@ try {
   const current = await testVersion(3);
   const second = await finish(admission(current,"second-supply"));
   assert.equal(second.suppliedMemory[0].text,correctedFact);
-  await page.getByRole("button",{name:"Archive fact"}).click();
+  if (skills) assert.deepEqual(await eligible(), second.suppliedMemory);
+  await page.getByRole("button",{name:skills ? "Archive skill" : "Archive fact"}).click();
   await page.getByText("Archived for future Runs.",{exact:true}).waitFor();
+  if (skills) {
+    assert.deepEqual(await eligible(), []);
+    await api("PUT", versions + "6", {...proposal, revision:6},409);
+  }
   await api("POST",projectPath+"/runs",admission(current,"archived-pin"),409);
   await page.getByText("Revision history (5)",{exact:true}).click();
   await page.getByRole("link",{name:"Supplied to Run "+first.runId}).waitFor();
@@ -143,7 +179,7 @@ try {
   assert.equal(await page.getByText(correctedFact,{exact:true}).count(),0);
   if (out) await page.screenshot({path:join(out,"original-run.png"),fullPage:true});
   assert.deepEqual((await api("GET",runPath(first.runId))).suppliedMemory,first.suppliedMemory);
-  const evidence = {status:"passed",candidateRevision:revision,store:"PGlite",workflow:"qaRun",taskQueue,sourceRunId:sourceRun.runId,
+  const evidence = {status:"passed", kind: proposal.kind ?? "fact", provenance: proposal.provenance,candidateRevision:revision,store:"PGlite",workflow:"qaRun",taskQueue,sourceRunId:sourceRun.runId,
     projectId,workspaceId,testId,memoryId:proposal.id,original:{runId:first.runId,attemptId:first.attemptId,pin:first.admission.memoryRevisions,state:first.state},
     corrected:{runId:second.runId,attemptId:second.attemptId,pin:second.admission.memoryRevisions,state:second.state},
     explicitlyDenied:["modified approval","stale revision write","unrelated source Run","unapproved revision","superseded pin","archived pin"],assertions:["two real browser Runs received distinct approved revisions","refresh preserved original Run after archival","Test and Run provenance resolved in Project scope"]};

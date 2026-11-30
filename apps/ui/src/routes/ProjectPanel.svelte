@@ -38,7 +38,7 @@
   });
   const testNames = $derived(new Map(tests.state === 'ready' ? tests.value.map((test) => [`${test.id}@${test.revision}`, test.name] as const) : []));
   const memoryOrder = { approved: 0, proposed: 1, superseded: 2, archived: 3 } as const;
-  const vocabulary = $derived(memory.state === 'ready' ? [...memory.value].sort((a, b) => (memoryOrder[a.state] ?? 3) - (memoryOrder[b.state] ?? 3) || a.id.localeCompare(b.id) || b.revision - a.revision) : []);
+  const vocabulary = $derived(memory.state === 'ready' ? memory.value.filter((entry) => !entry.kind).sort((a, b) => (memoryOrder[a.state] ?? 3) - (memoryOrder[b.state] ?? 3) || a.id.localeCompare(b.id) || b.revision - a.revision) : []);
   const memoryLabel = (state: Memory['state']) => state === 'approved' ? { text: 'Approved', tone: 'success' as const }
     : state === 'proposed' ? { text: 'Proposed · not approved', tone: 'warning' as const }
     : { text: state === 'archived' ? 'Archived' : 'Superseded', tone: 'neutral' as const };
@@ -57,14 +57,14 @@
   <nav class="project-tabs" aria-label="Project pages">
     {#each [['overview', 'Overview'], ['accounts', 'Test Accounts'], ['memory', 'Memory']] as [key, label]}
       <a href={workspaceHref(project.workspaceId, project.id, null, key as ProjectTab)} onclick={follow}
-        aria-current={tab === key ? 'page' : undefined}>{label}</a>
+        aria-current={(tab === 'skill-review' ? 'memory' : tab) === key ? 'page' : undefined}>{label}</a>
     {/each}
   </nav>
 
   {#if tab === 'accounts'}
     <TestAccountsPanel {project} onSavedTest={loadTests} />
-  {:else if tab === 'memory'}
-    <MemoryPanel {project} />
+  {:else if tab === 'memory' || tab === 'skill-review'}
+    {#key tab}<MemoryPanel {project} reviewSkills={tab === 'skill-review'} />{/key}
   {:else}
   <section class="panel" aria-labelledby="vocabulary-heading">
     <div class="panel__head">

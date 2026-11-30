@@ -85,6 +85,14 @@ const versions = {
   Memory: { table: "qa_memory", idParam: "memoryId" },
 };
 
+// Shared by the planner projection and the transactional Run admission check.
+const eligibleMemory = `m.document->>'state'='approved'
+  AND NOT EXISTS (
+    SELECT 1 FROM qa_memory newer WHERE newer.workspace_id=m.workspace_id
+      AND newer.project_id=m.project_id AND newer.id=m.id AND newer.revision>m.revision
+      AND newer.document->>'state' IN ('approved','archived','superseded')
+  )`;
+
 async function validateMemoryWrite(db, p, body) {
   const scope = scopeOf(p);
   // Admission takes the matching shared lock so archiving and new admissions have a stable order.
@@ -99,6 +107,18 @@ async function validateMemoryWrite(db, p, body) {
   const head = await first(db, "SELECT document FROM qa_memory WHERE " + belongs + " AND id=$3 ORDER BY revision DESC LIMIT 1", keys);
   if (body.revision !== (head?.document.revision ?? 0) + 1) throw conflict("Memory changed. Reload its latest revision.");
   if (head?.document.state === "archived") throw conflict("This Memory has been archived.");
+  if (head && head.document.kind !== body.kind) throw conflict("A Memory revision cannot change its kind.");
+  if (body.kind === "hermes_skill") {
+    if (!body.text.trim() || [...body.text].length > 16384 || !body.provenance?.runId || !body.provenance.attemptId) {
+      throw invalid("A skill needs bounded text and its generating Run and attempt.");
+    }
+    if (head && (!isDeepStrictEqual(body.provenance, head.document.provenance) ||
+        !isDeepStrictEqual(body.sources, head.document.sources))) throw conflict("A skill retains its generating evidence.");
+    if ((!head && body.state !== "proposed") || body.state === "superseded" ||
+        (body.state === "approved" && head?.document.state !== "proposed")) {
+      throw conflict("Submit the skill for review before approval.");
+    }
+  }
   if (body.state === "archived" || (body.state === "approved" && head?.document.state === "proposed")) {
     if (!head || body.text !== head.document.text || !isDeepStrictEqual(body.sources, head.document.sources) ||
         !isDeepStrictEqual(body.provenance, head.document.provenance)) {
@@ -113,6 +133,7 @@ async function validateMemoryWrite(db, p, body) {
     if (source.runId) {
       const row = await getRun(db, { ...p, runId: source.runId });
       const admission = row.snapshot.admission;
+      if (source.attemptId && source.attemptId !== row.snapshot.attemptId) throw invalid("The source Run and attempt must match.");
       if (admission.testId !== source.testId || admission.testRevision !== source.testRevision) {
         throw invalid("The source Run and Test revision must match.");
       }
@@ -193,12 +214,7 @@ async function admit(db, p, body, engines) {
       FROM qa_memory m
       JOIN jsonb_to_recordset($3::jsonb) AS pin(id text, revision bigint)
         ON m.id=pin.id AND m.revision=pin.revision
-      WHERE m.workspace_id=$1 AND m.project_id=$2 AND m.document->>'state'='approved'
-        AND NOT EXISTS (
-          SELECT 1 FROM qa_memory newer WHERE newer.workspace_id=m.workspace_id
-            AND newer.project_id=m.project_id AND newer.id=m.id AND newer.revision>m.revision
-            AND newer.document->>'state' IN ('approved','archived','superseded')
-        )
+      WHERE m.workspace_id=$1 AND m.project_id=$2 AND ${eligibleMemory}
     `, [...scope, JSON.stringify(test.memoryRevisions)]);
     if (row.approved !== test.memoryRevisions.length) throw conflict("Every Memory pin must resolve to the current approved revision in this Project.");
   }
@@ -305,6 +321,19 @@ export function operations(store, workspaceId, env) {
       });
     },
     saveTestVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "TestVersion")),
+    proposeSkill: (p, { id, text, runId }) => store.transaction(async (tx) => {
+      const { snapshot } = await getRun(tx, { ...p, runId });
+      const { testId, testRevision } = snapshot.admission;
+      return saveVersion(tx, { ...p, memoryId: id, revision: 1 }, {
+        ...p, id, revision: 1, state: "proposed", kind: "hermes_skill", text, sources: [],
+        provenance: { testId, testRevision, runId, attemptId: snapshot.attemptId },
+      }, "Memory");
+    }),
+    async listEligibleSkills(p) {
+      await project(store, p);
+      return documents(store, `SELECT m.document FROM qa_memory m WHERE m.workspace_id=$1 AND m.project_id=$2
+        AND m.document->>'kind'='hermes_skill' AND ${eligibleMemory} ORDER BY m.id`, scopeOf(p));
+    },
     saveMemoryVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "Memory")),
     listTests: (p) => listVersions("qa_tests", p),
     listMemory: (p) => listVersions("qa_memory", p),
