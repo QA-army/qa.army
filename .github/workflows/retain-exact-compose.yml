@@ -1,0 +1,31 @@
+name: Retain the verified Compose transport
+on:
+  push:
+    branches: [codex/retain-mit4-60055aba]
+permissions:
+  actions: read
+jobs:
+  retain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify the original archive and its contained transport
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir verified
+          cd verified
+          gh api repos/QA-army/qa.army/actions/artifacts/15340875530 --jq '{id,name,digest,size_in_bytes,expires_at,workflow_run}' > original.json
+          gh api repos/QA-army/qa.army/actions/artifacts/15340875530/zip > original-15340875530.zip
+          test "$(stat -c %s original-15340875530.zip)" = 745570438
+          echo 'df1b252676841f14551126922f098abfb15defe76ad6f35108851e08329bee88  original-15340875530.zip' | sha256sum -c -
+          unzip -p original-15340875530.zip qa-army-compose-linux-amd64.tar.zst | sha256sum | grep -Fx '5bcff47afb14752d0a1b8a14dfd9910f137b8ce174360cc2f4cd97b8a0e78802  -'
+      - name: Retain the original bytes for the release receiver
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: original-mit-4-60055aba-transport
+          path: verified/
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
