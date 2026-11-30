@@ -4,7 +4,7 @@ on:
     branches: [codex/qualify-public-compose-d3beb07]
 permissions: {}
 env:
-  CANDIDATE_SHA: 4a1c503def47f3af9a097549fe389c05ee7e5bdc
+  CANDIDATE_SHA: c2191522a44c284e47f803721b067fe99ff5e5e0
 jobs:
   qualify:
     runs-on: ubuntu-24.04
@@ -41,7 +41,7 @@ jobs:
       - name: Store the public Linux transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa-army-transport-4a1c503d-linux-amd64
+          name: qa-army-transport-c2191522-linux-amd64
           path: transport/
           compression-level: 0
           retention-days: 1
@@ -50,7 +50,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: compose-evidence-4a1c503d-linux-amd64
+          name: compose-evidence-c2191522-linux-amd64
           path: proof/
           retention-days: 3
           if-no-files-found: warn
@@ -62,7 +62,7 @@ jobs:
       - name: Download only the transport artifact onto this fresh runner
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qa-army-transport-4a1c503d-linux-amd64
+          name: qa-army-transport-c2191522-linux-amd64
           path: transport
       - name: Verify archive, load images, and exercise the customer journey with image pulls disabled
         env:
@@ -131,7 +131,7 @@ jobs:
       - name: Retain synthetic journey summaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: project-tabs-4a1c503d-linux-amd64
+          name: project-tabs-c2191522-linux-amd64
           path: tab-receipts/
           retention-days: 3
           if-no-files-found: error
@@ -192,7 +192,7 @@ jobs:
       - name: Retain Run and cleanup records
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: odr-worker-recovery-4a1c503d
+          name: odr-worker-recovery-c2191522
           path: proof
           if-no-files-found: error
           retention-days: 3
