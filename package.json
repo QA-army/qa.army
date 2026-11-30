@@ -28,6 +28,11 @@
     "build:ui": "npm run build --workspace @qa-army/ui",
     "verify:test-accounts": "node apps/worker/verify-test-accounts.mjs",
     "pr:test": "node apps/cli/pr-diff.mjs",
-    "verify:pr-diff": "node apps/cli/verify-pr-diff.mjs"
+    "verify:pr-diff": "node apps/cli/verify-pr-diff.mjs",
+    "mcp:local": "node apps/cli/local-mcp.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
   }
 }

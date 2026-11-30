@@ -1,0 +1,14 @@
+# Agent-prepared descriptors are written by the host, read-only to the API.
+services:
+  api:
+    user: "${QA_ARMY_PR_UID:?Set your local UID}:${QA_ARMY_PR_GID:?Set your local GID}"
+    environment:
+      QA_ARMY_PR_LOOPBACK_PROXY_IP: ${QA_ARMY_PR_LOOPBACK_PROXY_IP:-}
+      QA_ARMY_PR_CONTEXT_DIR: /var/lib/qa-army/pr-context
+    volumes:
+      - type: bind
+        source: ${QA_ARMY_PR_CONTEXT_DIR:?Set QA_ARMY_PR_CONTEXT_DIR to your private local directory}
+        target: /var/lib/qa-army/pr-context
+        read_only: true
+        bind:
+          create_host_path: false

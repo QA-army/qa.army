@@ -343,6 +343,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/pr-diff-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["admitPreparedPrDiff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -583,6 +599,51 @@ export interface components {
             id: string;
             runId: string;
             text: string;
+        };
+        PrDiffContext: {
+            pr: string;
+            diffDigest: string;
+            changedFileCount: number;
+            uncoveredFileCount: number;
+            workspaceId: string;
+            projectId: string;
+            candidate: components["schemas"]["Candidate"];
+            testPins: {
+                id: string;
+                revision: number;
+            }[];
+            facts: {
+                id: string;
+                revision: number;
+            }[];
+            skills: {
+                id: string;
+                revision: number;
+            }[];
+        };
+        PreparedDiff: {
+            deliveryId: string;
+        };
+        PrDiffAdmission: {
+            pr: string;
+            diffDigest: string;
+            changedFileCount: number;
+            uncoveredFileCount: number;
+            revision: string;
+            artifactDigest: string;
+            skillRevisions?: {
+                id: string;
+                revision: number;
+            }[];
+            runs: {
+                /** @enum {string} */
+                kind: "regression" | "dynamic";
+                testId: string;
+                testRevision: number;
+                runId: string;
+                attemptId: string;
+                runPath: string;
+            }[];
         };
     };
     responses: never;
@@ -1448,6 +1509,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Memory"][];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admitPreparedPrDiff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreparedDiff"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrDiffAdmission"];
                 };
             };
             /** @description Request failed */
