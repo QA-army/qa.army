@@ -132,8 +132,11 @@ async function main() {
     // Reopen an admitted delivery using its frozen Test. Never form a new plan with a retired pin.
     const keys = [...saved.map(test => runKey("regression", test)), runKey("dynamic", dynamicPin)];
     const previous = await Promise.all(keys.map(key => request("GET", base + "/runs?idempotencyKey=" + key)));
-    if (!previous.every((rows, index) => rows.some(run => run.admission.idempotencyKey === keys[index]))) {
-      throw new Error("Memory changed. Refresh the pinned coverage for a new admission.");
+    const admitted = previous.flatMap((rows, index) => rows.filter(run => run.admission.idempotencyKey === keys[index]));
+    if (admitted.length !== keys.length) {
+      const existing = admitted.map(run => base + "/runs/" + run.runId);
+      const recovery = existing.length ? " Already admitted: " + existing.join(", ") : "";
+      throw new Error("Memory changed. Refresh the pinned coverage for a new admission." + recovery);
     }
     dynamic = await readTest(dynamicPin);
   } else {
