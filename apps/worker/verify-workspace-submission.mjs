@@ -170,7 +170,10 @@ try {
   await secondRow.getByLabel("Artifact SHA-256",{exact:true}).fill(hash(changedHtml));
   await secondRow.getByRole("button",{name:"Start Run",exact:true}).click();
   await page.waitForURL("**/run/*");await page.locator(".step--failed").waitFor();
-  const redId=page.url().split("/").at(-1), redReport=await call(scope+"/runs/"+redId);
+  // The Run page shows the failed step before the Run finalizes its evidence and receipt.
+  const redId=page.url().split("/").at(-1);
+  let redReport=await call(scope+"/runs/"+redId);
+  for(let i=0;i<150&&["queued","running"].includes(redReport.state);i++){await new Promise(r=>setTimeout(r,200));redReport=await call(scope+"/runs/"+redId);}
   assert.equal(redReport.admission.testId,second.id);assert.equal(redReport.state,"failed");
   await page.getByRole("navigation",{name:"Breadcrumb"}).getByRole("link",{name:"Stockroom heading"}).click();
   assert.equal(new URL(page.url()).searchParams.get("group"),group.id);
