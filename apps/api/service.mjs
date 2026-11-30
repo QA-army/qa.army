@@ -253,6 +253,13 @@ export function operations(store, workspaceId, env) {
   const engines = getConfiguredAdapters(env).map((adapter) => validateContract("Engine", {
     name: "temporal", version: "1.24.0", adapter,
   }));
+  async function listEligible(p, skills) {
+    await project(store, p);
+    const kind = skills ? "m.document->>'kind'='hermes_skill'" : "m.document->>'kind' IS NULL";
+    return documents(store, `SELECT m.document FROM qa_memory m WHERE m.workspace_id=$1 AND m.project_id=$2
+      AND ($3::text IS NULL OR m.id=$3) AND ${kind} AND ${eligibleMemory} ORDER BY m.id`, [...scopeOf(p), p.id ?? null]);
+  }
+
   async function listVersions(table, p) {
     await project(store, p);
     return documents(store, "SELECT document FROM " + table + " WHERE " + belongs + " ORDER BY id,revision DESC", scopeOf(p));
@@ -329,17 +336,20 @@ export function operations(store, workspaceId, env) {
         provenance: { testId, testRevision, runId, attemptId: snapshot.attemptId },
       }, "Memory");
     }),
-    async listEligibleSkills(p) {
-      await project(store, p);
-      return documents(store, `SELECT m.document FROM qa_memory m WHERE m.workspace_id=$1 AND m.project_id=$2
-        AND m.document->>'kind'='hermes_skill' AND ${eligibleMemory} ORDER BY m.id`, scopeOf(p));
+    listEligibleSkills: (p) => listEligible(p, true),
+    listEligibleFacts: (p) => listEligible(p, false),
+    async getTestVersion(p) {
+      const row = await first(store, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4",
+        [...scopeOf(p), p.testId, p.revision]);
+      if (!row) throw notFound();
+      return row.document;
     },
     saveMemoryVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "Memory")),
     listTests: (p) => listVersions("qa_tests", p),
     listMemory: (p) => listVersions("qa_memory", p),
     async listRuns(p) {
       await project(store, p);
-      return (await store.query("SELECT snapshot FROM qa_runs WHERE " + belongs + " ORDER BY snapshot->>'createdAt' DESC,run_id", scopeOf(p))).rows.map((r) => r.snapshot);
+      return (await store.query("SELECT snapshot FROM qa_runs WHERE " + belongs + " AND ($3::text IS NULL OR idempotency_key=$3) ORDER BY snapshot->>'createdAt' DESC,run_id", [...scopeOf(p), p.idempotencyKey ?? null])).rows.map((r) => r.snapshot);
     },
     admitRun: (p, body) => store.transaction((tx) => admit(tx, p, body, engines)),
     getRun: async (p) => (await getRun(store, p)).snapshot,

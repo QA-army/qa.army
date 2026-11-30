@@ -135,6 +135,12 @@ try {
   await page.getByRole("button",{name:"Approve revision"}).click();
   await page.getByText("Revision approved.",{exact:true}).waitFor();
   if (skills) {
+    const other = "/v1/workspaces/" + workspaceId + "/projects/other";
+    await api("PUT", other, {id:"other", workspaceId, name:"Second Project", origin:targetOrigin});
+    assert.deepEqual(await api("GET", other + "/memory/eligible-skills"), []);
+    assert.deepEqual(await api("GET", other + "/memory"), []);
+    await api("GET", other + "/runs/" + sourceRun.runId, undefined, 404);
+    await api("GET", projectPath.replace(workspaceId, "other-workspace") + "/memory/eligible-skills", undefined, 404);
     const [approved] = await eligible();
     assert.deepEqual([approved.id, approved.revision, approved.text], [proposal.id, 2, baseFact]);
     await api("PUT", versions + "3",{...approved, revision:3, text:"Unreviewed change"},409);
