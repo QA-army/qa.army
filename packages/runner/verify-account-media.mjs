@@ -112,7 +112,7 @@ export async function verifyAccountMedia(exampleRun, exampleTest, exampleProject
       const result = await runAsMember(allow);
       assert.equal(result.state, "passed", "Protected content was genuinely observed even when media was withheld.");
       assert.equal(result.replayState, "unavailable");
-      assert.deepEqual(result.evidence.map(file => file.descriptor.kind), ["transcript"]);
+      assert.deepEqual(result.evidence.filter(file => file.descriptor.id !== "local-browser-lease").map(file => file.descriptor.kind), ["transcript"]);
       const text = result.evidence[0].bytes.toString("utf8");
       for (const secret of [username, password, session]) assert.equal(text.includes(secret), false);
     }

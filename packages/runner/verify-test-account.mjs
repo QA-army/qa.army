@@ -64,7 +64,7 @@ export async function verifyTestAccount(exampleRun, exampleTest, exampleProject)
     assert.equal(success.state, "passed", success.steps[0]?.observed);
     assert.equal(success.cleanupState, "complete");
     assert.equal(success.replayState, "unavailable");
-    assert.deepEqual(success.evidence.map(file => file.descriptor.kind), ["transcript"]);
+    assert.deepEqual(success.evidence.filter(file => file.descriptor.id !== "local-browser-lease").map(file => file.descriptor.kind), ["transcript"]);
     const transcript = success.evidence[0].bytes.toString("utf8");
     assert.match(transcript, /Expected text was visible/);
     assert.match(transcript, /pixels, replay and URL are withheld/);

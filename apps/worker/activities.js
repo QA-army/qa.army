@@ -4,7 +4,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveLocalCredentials } from "./test-account-secret.js";
 import { Context } from "@temporalio/activity";
-import { executeRun, getAdapter, reapAttemptScratch } from "@qa-army/runner";
+import { executeRun, getAdapter, reapAttemptScratch, recoverInterruptedBrowser } from "@qa-army/runner";
 import { recordOutcome, persistStep, finalizeAttempt, startAttempt } from "./state.js";
 
 function supports(engine) {
@@ -83,7 +83,8 @@ export function makeActivities(store, { runner = executeRun, localModel } = {}) 
     },
     async finalizeAttempt(ref) {
       try {
-        const cleanupUnconfirmed = await finalizeAttempt(store, ref);
+        const recovered = await recoverInterruptedBrowser(ref);
+        const cleanupUnconfirmed = await finalizeAttempt(store, ref, recovered);
         if (cleanupUnconfirmed) await reapAttemptScratch(ref);
       } catch { throw new Error("Attempt finalization could not be recorded."); }
     },

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
 
+import { recoverBrowser } from "./local-chromium.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -69,12 +70,30 @@ async function removeOwned(root, key, ref, nonce) {
   const marker = await ownerAt(original ? path : retiring, ref);
   if (nonce !== undefined && marker.nonce !== nonce) return { status: "unverified" };
   if (nonce === undefined && mayBeAlive(marker.pid)) return { status: "active" };
+  // A browser profile and its durable ODR locator stay recoverable until the
+  // exact browser process group is gone. Reconcile before moving the profile.
+  if ((await recoverBrowser(original ? path : retiring, ref)).state === "unverified") return { status: "unverified" };
   if (original) await rename(path, retiring);
   // Recheck the moved inode/token before removal. A later recovery can
   // resume a crash after rename using this deterministic retiring path.
   if ((await ownerAt(retiring, ref)).nonce !== marker.nonce) return { status: "unverified" };
   await rm(retiring, { recursive: true });
   return { status: "removed" };
+}
+
+// Return closure evidence before the worker commits its terminal receipt. The
+// locator survives until the database transaction succeeds, so retries re-read
+// the same reservation even if reconciliation already closed the browser.
+export async function recoverInterruptedBrowser(ref) {
+  try {
+    const root = await rootDirectory(false);
+    if (!root) return;
+    const dir = join(root, "attempt-" + keyFor(ref));
+    const marker = await ownerAt(dir, ref);
+    if (mayBeAlive(marker.pid)) return;
+    const result = await recoverBrowser(dir, ref);
+    if (result.state === "closed") return result;
+  } catch { /* An absent, active or unverifiable lease cannot supply closure evidence. */ }
 }
 
 export async function reapAttemptScratch(ref) {

@@ -8,6 +8,10 @@ import { executeRun } from "@qa-army/runner";
 const result = await executeRun({ run, test, project, signal, onStep });
 ```
 
+Web attempts on macOS and Linux (including local Docker) acquire a free, attempt-scoped Chromium reservation through OpenDeviceRouter. The e2e adapter attaches to that browser over loopback and applies the Test’s existing origin and evidence policy. A completed session includes a `local-browser-lease.txt` lifecycle receipt. Its closure and local cost can be checked offline with the other Run evidence. OpenDeviceRouter reads the browser process identity for health checks. The e2e adapter owns screenshots and replay.
+
+After worker loss, the replacement checks the recorded reservation, Run, attempt and browser process group before retiring the profile. A recovered closure appears in the interrupted Run’s evidence. The Test retains its interrupted outcome.
+
 Pass a stored Run, its pinned Test revision and the owning Project. Each Test step and the candidate URL must belong to the Project origin. A candidate URL ending in a slash with no query or fragment is a route base. For example, a saved `/items` step on a `/build/a/` candidate visits `/build/a/items`. A candidate with a document path or query permits only that exact saved URL. Each assertion checks the final browser URL and records its origin, path and full-URL digest. The deployment owner supplies the binding between that URL, its revision and the deployed artifact.
 
 Browser traffic uses GET/HEAD on the Project origin. Document navigation stays in the admitted candidate scope. HTTP document redirects and non-success document responses fail the step. This adapter reads public or local pages in a fresh session.

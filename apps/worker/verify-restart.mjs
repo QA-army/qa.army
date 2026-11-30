@@ -200,6 +200,19 @@ async function verify() {
           const response = await fetch(apiOrigin + runPath + "/evidence/" + item.id);
           assert.ok(response.ok); files.set(item.file, new Uint8Array(await response.arrayBuffer()));
         }
+        if (path !== "/malformed") {
+          const lease = JSON.parse(Buffer.from(files.get("local-browser-lease.txt")).toString());
+          if (checked) {
+            assert.equal(lease.schema, "odr.receipt/v1");
+            assert.equal(lease.route.provider, "local-chromium");
+            assert.equal(lease.closure.status, "verified");
+            assert.equal(lease.health.screenshots_ok, 0);
+          } else {
+            assert.equal(lease.provider, "local-chromium");
+            assert.equal(lease.state, "closed");
+            assert.equal(lease.closure, "verified:driver");
+          }
+        }
         const video = receipt.evidence.find((item) => item.kind === "video" && !item.stepId);
         if (video) {
           assert.equal(after.replayState, "ready");
