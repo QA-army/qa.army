@@ -25,6 +25,7 @@ export QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/accounts" QA_ARMY_MEMORY_OUT="$QA_PRO
 QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/workspace" npm run verify:workspace-submit
 npm run verify:test-accounts
 node apps/worker/verify-memory.mjs
+QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/seek" node apps/worker/verify-replay-seek.mjs
 QA_ARMY_MEMORY_OUT="$QA_PROOF/skills" node apps/worker/verify-memory.mjs --skills
 QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/pr-diff" node apps/cli/verify-pr-diff.mjs
 python3 - <<'PY'

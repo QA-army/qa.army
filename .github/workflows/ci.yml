@@ -218,6 +218,7 @@ jobs:
           cp "$RUNNER_TEMP/skills/journey.json" "$GITHUB_WORKSPACE/tab-receipts/skills.json"
           cp "$RUNNER_TEMP/local-network.json" "$GITHUB_WORKSPACE/tab-receipts/local-network.json"
           cp "$RUNNER_TEMP/pr-diff/pr-diff.json" "$GITHUB_WORKSPACE/tab-receipts/pr-diff.json"
+          cp -R "$RUNNER_TEMP/seek" "$GITHUB_WORKSPACE/tab-receipts/replay-seek"
       - name: Retain journey summaries
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
