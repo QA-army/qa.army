@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 QA.army
+#
+# Required CI for every pull request and for main. Each job tests the exact candidate commit
+# (the PR head, not GitHub's merge preview) from a fresh public clone. The acceptance harness
+# comes from the workflow's own revision. `required` is the single check to require on main.
+# The `qa-army-candidate-<sha>-linux-amd64` artifact is the exact build the QA.army App
+# receiver serves for the genuine QA.army check (.github/qualification/README.md).
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  packages:
+    name: Package checks and durable worker restart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - name: Fresh public clone of the exact candidate
+        run: |
+          set -euo pipefail
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: npm ci and the local package origins
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          for pkg in apps/api apps/worker apps/ui packages/contracts packages/receipt packages/runner; do
+            test "$(realpath "node_modules/@qa-army/${pkg##*/}")" = "$PWD/$pkg"
+          done
+          git diff --exit-code HEAD
+      - name: Contracts, receipt, API, runner and UI
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm exec -- playwright install --with-deps --only-shell chromium
+          npm run verify:contracts
+          npm run verify:receipt
+          npm run test:api
+          npm run verify:runner
+          npm run check:ui
+          npm run build:ui
+          git diff --exit-code HEAD
+      - name: Browser playback and worker interruption and restart on real Temporal
+        working-directory: candidate
+        env:
+          QA_ARMY_E2E_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+          TEMPORAL_ADDRESS: 127.0.0.1:7233
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tools" "$GITHUB_WORKSPACE/proof"
+          curl -fsSL https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/tools/temporal.tar.gz"
+          echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $RUNNER_TEMP/tools/temporal.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tools/temporal.tar.gz" -C "$RUNNER_TEMP/tools" temporal
+          "$RUNNER_TEMP/tools/temporal" server start-dev --ip 127.0.0.1 --port 7233 --headless > "$RUNNER_TEMP/temporal.log" 2>&1 &
+          daemon=$!
+          trap 'kill "$daemon" || true' EXIT
+          for i in {1..60}; do if "$RUNNER_TEMP/tools/temporal" operator cluster health >/dev/null 2>&1; then break; fi; sleep 1; done
+          "$RUNNER_TEMP/tools/temporal" operator cluster health
+          QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof" node apps/worker/verify-restart.mjs
+          git diff --exit-code HEAD
+      - name: Retain Run and cleanup records
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: worker-restart-${{ env.CANDIDATE_SHA }}
+          path: proof
+          if-no-files-found: warn
+          retention-days: 7
+
+  install:
+    name: Self-host install, first Run, restart and offline receipt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      bundle_sha256: ${{ steps.transport.outputs.bundle_sha256 }}
+    steps:
+      - name: Fresh public clone of the exact candidate and the acceptance harness
+        run: |
+          set -euo pipefail
+          git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git init --quiet acceptance
+          git -C acceptance fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C acceptance checkout --quiet --detach FETCH_HEAD
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: npm ci
+        working-directory: candidate
+        run: npm ci --no-audit --no-fund
+      - name: docker compose up --build --wait, first Run, tamper checks, restart and reopen
+        working-directory: candidate
+        env:
+          QA_ARMY_PROOF: ${{ github.workspace }}/proof
+          QA_ARMY_HARNESS: ${{ github.workspace }}/acceptance/.github/qualification
+        run: bash "$QA_ARMY_HARNESS/verify.sh"
+      - name: Export the exact six-image build and public source
+        id: transport
+        working-directory: candidate
+        run: python3 ../acceptance/.github/qualification/export-bundle.py "$GITHUB_WORKSPACE/transport" "$GITHUB_WORKSPACE/proof" "$GITHUB_WORKSPACE/acceptance/.github/qualification"
+      - name: Store the candidate build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-army-candidate-${{ env.CANDIDATE_SHA }}-linux-amd64
+          path: transport/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Store Run evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: install-evidence-${{ env.CANDIDATE_SHA }}
+          path: proof/
+          retention-days: 7
+          if-no-files-found: warn
+
+  receive:
+    name: Load the exact build offline and repeat the journey
+    needs: install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download only the candidate build onto this fresh runner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: qa-army-candidate-${{ env.CANDIDATE_SHA }}-linux-amd64
+          path: transport
+      - name: Verify the archive, load images and run with image pulls disabled
+        env:
+          EXPECTED_SHA256: ${{ needs.install.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          cd transport
+          sha256sum --check SHA256SUMS
+          test "$EXPECTED_SHA256" = "$(sha256sum qa-army-compose-linux-amd64.tar.zst | cut -d' ' -f1)"
+          test "$(jq -er .source_revision runtime-manifest.json)" = "$CANDIDATE_SHA"
+          mkdir "$RUNNER_TEMP/receiver"
+          tar --zstd -xf qa-army-compose-linux-amd64.tar.zst -C "$RUNNER_TEMP/receiver"
+          cd "$RUNNER_TEMP/receiver"
+          bash verify-offline.sh "$GITHUB_WORKSPACE/receiver-proof"
+      - name: Store receiver evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-evidence-${{ env.CANDIDATE_SHA }}
+          path: receiver-proof/
+          retention-days: 7
+          if-no-files-found: warn
+
+  project-tabs:
+    name: Test Accounts and versioned Memory journeys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fresh public clone of the exact candidate
+        run: |
+          set -euo pipefail
+          git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Scoped Test Accounts, approved pixels and versioned Memory
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm exec -- playwright install --with-deps --only-shell chromium
+          npm run build:ui
+          printf '%s\n' '{"services":{"temporal":{"ports":["127.0.0.1::7233"]}}}' > "$RUNNER_TEMP/temporal-port.json"
+          export COMPOSE_FILE="$PWD/compose.yaml:$RUNNER_TEMP/temporal-port.json"
+          trap 'docker compose down --volumes --remove-orphans' EXIT
+          docker compose up -d --wait temporal
+          docker compose run --rm --no-deps temporal-namespace
+          TEMPORAL_ADDRESS="$(docker compose port temporal 7233)"
+          export TEMPORAL_ADDRESS QA_ARMY_E2E_TEMPORAL_ADDRESS="$TEMPORAL_ADDRESS"
+          export QA_ARMY_E2E_ARTIFACT_DIR="$RUNNER_TEMP/accounts" QA_ARMY_MEMORY_OUT="$RUNNER_TEMP/memory"
+          npm run verify:test-accounts
+          node apps/worker/verify-memory.mjs
+          mkdir "$GITHUB_WORKSPACE/tab-receipts"
+          cp "$QA_ARMY_E2E_ARTIFACT_DIR/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
+          cp "$QA_ARMY_MEMORY_OUT/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
+      - name: Retain journey summaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: project-tabs-${{ env.CANDIDATE_SHA }}
+          path: tab-receipts/
+          retention-days: 7
+          if-no-files-found: warn
+
+  required:
+    name: required
+    if: always()
+    needs: [packages, install, receive, project-tabs]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job passed on the exact candidate
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$CANDIDATE_SHA $RESULTS"
+          test "$(jq -r 'map(select(. != "success")) | length' <<< "$RESULTS")" = 0
