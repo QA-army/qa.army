@@ -8,7 +8,7 @@ proof="$GITHUB_WORKSPACE/proof"
 job="$RUNNER_TEMP/agent-job"
 helper="$GITHUB_WORKSPACE/helper/.github/qualification"
 umask 022
-mkdir -p "$proof" "$job/contexts" "$job/git/bin" "$job/git/lib"
+mkdir -p "$proof" "$job/contexts" "$job/git/bin" "$job/git/lib" "$job/git/native"
 chmod 700 "$job/contexts"
 
 python3 load-offline.py
@@ -63,12 +63,12 @@ cp "$job/build.json" "$job/job.json" "$proof/"
 # A developer supplies Git with their coding agent. Stage that read-only executable
 # and its linked libraries for the client without downloading another image or package.
 gitbin="$(command -v git)"
-cp "$gitbin" "$job/git/bin/git-host"
+cp "$gitbin" "$job/git/native/git"
 ldd "$gitbin" | awk '/=> \// {print $3} /^\s*\// {print $1}' | while read -r lib; do cp -L "$lib" "$job/git/lib/"; done
 cp -L /lib64/ld-linux-x86-64.so.2 "$job/git/lib/"
 cat > "$job/git/bin/git" <<'GIT'
 #!/bin/sh
-exec /tools/lib/ld-linux-x86-64.so.2 --library-path /tools/lib /tools/bin/git-host "$@"
+exec /tools/lib/ld-linux-x86-64.so.2 --library-path /tools/lib /tools/native/git "$@"
 GIT
 chmod +x "$job/git/bin/git"
 agent_client() {
