@@ -1,0 +1,49 @@
+name: Installed local coding-agent journey
+on:
+  push:
+    branches: [codex/verify-installed-agent-c2191522]
+permissions:
+  actions: read
+env:
+  CANDIDATE_SHA: c2191522a44c284e47f803721b067fe99ff5e5e0
+  BASE_SHA: 60055aba635d87588a9ad0561e8453213eb70596
+jobs:
+  installed-agent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Read the exact source and its independent acceptance helper
+        run: |
+          set -euo pipefail
+          git init -q helper
+          git -C helper fetch -q --depth=1 https://github.com/QA-army/qa.army.git "$GITHUB_SHA"
+          git -C helper checkout -q --detach FETCH_HEAD
+          git init -q product
+          for ref in "$BASE_SHA" "$CANDIDATE_SHA"; do
+            git -C product fetch -q --depth=1 https://github.com/QA-army/qa.army.git "$ref"
+          done
+          git -C product checkout -q --detach "$CANDIDATE_SHA"
+      - name: Download the existing release candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 15345211100
+          run-id: 46347618519
+          github-token: ${{ github.token }}
+          path: transport
+      - name: Use the installed CLI, API and stdio MCP on a pinned Workspace diff
+        run: |
+          set -euo pipefail
+          file="$(find transport -name qa-army-compose-linux-amd64.tar.zst -type f -print -quit)"
+          echo "121844c932f79906d4a68393fabb2c53975e71a69805a39fe063e247cde4b742  $file" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/install"
+          tar --zstd -xf "$file" -C "$RUNNER_TEMP/install"
+          cd "$RUNNER_TEMP/install"
+          bash "$GITHUB_WORKSPACE/helper/.github/qualification/product-diff.sh"
+      - name: Retain scoped observations and offline receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: installed-product-diff
+          path: proof/
+          if-no-files-found: warn
+          retention-days: 3
