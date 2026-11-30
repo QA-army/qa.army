@@ -4,7 +4,7 @@ on:
     branches: [codex/qualify-public-compose-d3beb07]
 permissions: {}
 env:
-  CANDIDATE_SHA: c2191522a44c284e47f803721b067fe99ff5e5e0
+  CANDIDATE_SHA: 5b227571dbf78e155605f7d2581d4a81e0e1da7d
 jobs:
   qualify:
     runs-on: ubuntu-24.04
@@ -41,7 +41,7 @@ jobs:
       - name: Store the public Linux transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa-army-transport-c2191522-linux-amd64
+          name: qa-army-transport-5b227571-linux-amd64
           path: transport/
           compression-level: 0
           retention-days: 1
@@ -50,7 +50,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: compose-evidence-c2191522-linux-amd64
+          name: compose-evidence-5b227571-linux-amd64
           path: proof/
           retention-days: 3
           if-no-files-found: warn
@@ -62,7 +62,7 @@ jobs:
       - name: Download only the transport artifact onto this fresh runner
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qa-army-transport-c2191522-linux-amd64
+          name: qa-army-transport-5b227571-linux-amd64
           path: transport
       - name: Verify archive, load images, and exercise the customer journey with image pulls disabled
         env:
@@ -106,6 +106,11 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/local-browser"
           npm exec -- playwright install --with-deps --only-shell chromium
           npm run build:ui
+          git init --quiet "$RUNNER_TEMP/ui-baseline"
+          git -C "$RUNNER_TEMP/ui-baseline" fetch --quiet --depth 1 https://github.com/QA-army/qa.army.git c2191522a44c284e47f803721b067fe99ff5e5e0
+          git -C "$RUNNER_TEMP/ui-baseline" checkout --quiet --detach FETCH_HEAD
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/ui-baseline/node_modules"
+          (cd "$RUNNER_TEMP/ui-baseline" && npm run build:ui)
           tools_dir="$RUNNER_TEMP/local-tools"
           clean_home="$RUNNER_TEMP/local-home"
           mkdir -p "$tools_dir" "$clean_home" "$RUNNER_TEMP/local-browser"
@@ -123,6 +128,8 @@ jobs:
           mkdir "$GITHUB_WORKSPACE/tab-receipts"
           cp "$RUNNER_TEMP/workspace/journey.json" "$GITHUB_WORKSPACE/tab-receipts/workspace.json"
           cp "$RUNNER_TEMP/workspace/groups.json" "$GITHUB_WORKSPACE/tab-receipts/groups.json"
+          cp "$RUNNER_TEMP/accounts/workspace-run-navigation.json" "$GITHUB_WORKSPACE/tab-receipts/"
+          cp "$RUNNER_TEMP/accounts/"{desktop,mobile}-*.png "$GITHUB_WORKSPACE/tab-receipts/"
           cp "$RUNNER_TEMP/accounts/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
           cp "$RUNNER_TEMP/memory/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
           cp "$RUNNER_TEMP/skills/journey.json" "$GITHUB_WORKSPACE/tab-receipts/skills.json"
@@ -131,7 +138,7 @@ jobs:
       - name: Retain synthetic journey summaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: project-tabs-c2191522-linux-amd64
+          name: project-tabs-5b227571-linux-amd64
           path: tab-receipts/
           retention-days: 3
           if-no-files-found: error
@@ -192,7 +199,7 @@ jobs:
       - name: Retain Run and cleanup records
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: odr-worker-recovery-c2191522
+          name: odr-worker-recovery-5b227571
           path: proof
           if-no-files-found: error
           retention-days: 3

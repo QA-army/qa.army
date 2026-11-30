@@ -32,15 +32,15 @@ try {
   await page.getByRole('heading', { name: 'Local workspace' }).waitFor();
   const pages = page.getByRole('navigation', { name: 'Project pages' });
   await pages.waitFor();
-  assert.deepEqual(await pages.getByRole('link').allTextContents(), ['Overview', 'Test Accounts', 'Memory']);
+  assert.deepEqual(await pages.getByRole('link').allTextContents(), ['All Projects', 'Flows', 'Test Accounts', 'Memory', 'Integrations']);
   await pages.getByRole('link', { name: 'Test Accounts' }).click();
   await page.getByRole('heading', { name: 'Test Accounts', exact: true }).waitFor();
   await pages.getByRole('link', { name: 'Memory' }).click();
   await page.getByText('Approved · revision 1', { exact: true }).waitFor();
-  await pages.getByRole('link', { name: 'Overview' }).click();
+  await pages.getByRole('link', { name: 'Flows' }).click();
   await page.getByRole('heading', { name: 'Test Groups' }).waitFor();
-  await page.getByRole('link', { name: 'Runs of this Test' }).click();
-  await page.getByRole('table', { name: 'Runs, newest first' }).locator(`a[href="/run/${runId}"]`).click();
+  await page.getByRole('link', { name: /Latest Run.*Passed/i }).click();
+  assert.equal(new URL(page.url()).pathname, '/run/' + runId);
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
   const divider = page.getByRole('separator', { name: 'Resize transcript column and media column' });
   assert.equal(await divider.getAttribute('aria-valuenow'), '45');
@@ -64,7 +64,7 @@ try {
   await page.screenshot({ path: `/proof/${stage}.png`, fullPage: true });
   await page.reload();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
-  assert.match(await page.locator('main').innerText(), /1 passed/);
+  assert.match(await page.getByRole('dialog', {name:'Run detail'}).innerText(), /1 passed/);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('region', { name: 'Live View and replay', exact: true }).locator('video').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
