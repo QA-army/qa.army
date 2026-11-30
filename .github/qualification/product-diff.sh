@@ -90,7 +90,7 @@ test "${#receipts[@]}" -eq 2
 for receipt in "${receipts[@]}"; do
   path="${receipt#"$proof/"}"
   dir="${path%/receipt.json}"
-  docker run --rm --pull never --network none -v "$proof:/proof:ro" "$runtime" node packages/receipt/cli.js \
+  docker run --rm --pull never --network none --user "$QA_ARMY_PR_UID:$QA_ARMY_PR_GID" -v "$proof:/proof:ro" "$runtime" node packages/receipt/cli.js \
     --receipt "/proof/$path" --evidence "/proof/$dir/evidence" --revision "$CANDIDATE_SHA" --artifact-digest "$artifact" > "$proof/$dir/offline.json"
   jq -e '.integrity=="verified" and .artifacts==4' "$proof/$dir/offline.json" >/dev/null
 done
