@@ -122,7 +122,10 @@ try {
     const reply=await fetch(scope+"/runs/"+run.runId+"/evidence/"+e.id);
     assert.ok(reply.ok);const bytes=Buffer.from(await reply.arrayBuffer());files.set(e.file,bytes);await retain(e.file,bytes);
   }
-  assert.deepEqual(receipt.evidence.map(e=>e.kind).sort(),["screenshot","transcript","video"]);
+  const lease = JSON.parse(files.get("local-browser-lease.txt"));
+  assert.equal(lease.route.provider, "local-chromium");
+  assert.equal(lease.closure.status, "verified");
+  assert.deepEqual(receipt.evidence.filter(e => e.id !== "local-browser-lease").map(e=>e.kind).sort(),["screenshot","transcript","video"]);
   assert.equal(verifyReceiptBytes(receipt,{revision,artifactDigest:hash(html),previewUrl:target+"/"},files).integrity,"verified");
   const events=await call(scope+"/runs/"+run.runId+"/events");
   if(keep)await page.screenshot({path:join(keep,"passed.png")});
