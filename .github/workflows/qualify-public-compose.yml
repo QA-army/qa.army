@@ -135,7 +135,15 @@ jobs:
           cp "$RUNNER_TEMP/skills/journey.json" "$GITHUB_WORKSPACE/tab-receipts/skills.json"
           cp "$RUNNER_TEMP/local-network.json" "$GITHUB_WORKSPACE/tab-receipts/local-network.json"
           cp "$RUNNER_TEMP/pr-diff/pr-diff.json" "$GITHUB_WORKSPACE/tab-receipts/pr-diff.json"
+      - name: Preserve completed viewport evidence if a later journey fails
+        if: failure()
+        run: |
+          mkdir -p tab-receipts
+          for f in "$RUNNER_TEMP/accounts/"{desktop,mobile}-*.png "$RUNNER_TEMP/accounts/workspace-run-navigation.json"; do
+            if test -f "$f"; then cp "$f" tab-receipts/; fi
+          done
       - name: Retain synthetic journey summaries
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: project-tabs-5b227571-linux-amd64

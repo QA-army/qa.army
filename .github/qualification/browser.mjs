@@ -41,7 +41,8 @@ try {
   await page.getByRole('heading', { name: 'Test Groups' }).waitFor();
   await page.getByRole('link', { name: /Latest Run.*Passed/i }).click();
   assert.equal(new URL(page.url()).pathname, '/run/' + runId);
-  await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
+  const detail = page.getByRole('dialog', {name: 'Run detail'});
+  await detail.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
   const divider = page.getByRole('separator', { name: 'Resize transcript column and media column' });
   assert.equal(await divider.getAttribute('aria-valuenow'), '45');
   await divider.press('ArrowRight');
@@ -63,8 +64,8 @@ try {
   assert.deepEqual(decoded, [800, 450]);
   await page.screenshot({ path: `/proof/${stage}.png`, fullPage: true });
   await page.reload();
-  await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
-  assert.match(await page.getByRole('dialog', {name:'Run detail'}).innerText(), /1 passed/);
+  await detail.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
+  assert.match(await detail.innerText(), /1 passed/);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('region', { name: 'Live View and replay', exact: true }).locator('video').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
