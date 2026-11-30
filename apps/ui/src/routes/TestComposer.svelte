@@ -1,10 +1,11 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
   import { api, ApiError, describeFailure, type Project, type TestVersion, type TestAccount } from '../lib/api';
-  let { project, onSaved }: { project: Project; onSaved: (test: TestVersion) => Promise<void> } = $props();
+  let { project, groupId, onSaved }: { project: Project; groupId: string | null; onSaved: (test: TestVersion, groupId: string | null) => Promise<void> } = $props();
   let open = $state(false), busy = $state(false);
   let name = $state(''), pageUrl = $state(''), expected = $state(''), accountId = $state('');
   let accounts = $state<TestAccount[]>([]), error = $state(''), accountError = $state('');
+  let chosenGroup: string | null = null;
   let draft = $state<TestVersion | null>(null);
   const digest = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
     (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -21,6 +22,7 @@
     busy = true; error = '';
     try {
       if (!draft) {
+        chosenGroup = groupId;
         const url = new URL(pageUrl, project.origin);
         if (url.origin !== project.origin || url.username || url.password) throw new Error('Choose a page on the Project origin.');
         const text = expected.trim();
@@ -32,7 +34,7 @@
           ...(accountId ? { testAccountId: accountId } : {}) };
       }
       const saved = await api.saveTestRevision(draft);
-      await onSaved(saved);
+      await onSaved(saved, chosenGroup);
       open = false; draft = null; name = ''; pageUrl = ''; expected = ''; accountId = '';
     } catch (cause) {
       if (cause instanceof ApiError && cause.status && [400,403,404,422].includes(cause.status)) draft = null;

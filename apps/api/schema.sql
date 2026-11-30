@@ -70,3 +70,33 @@ CREATE TABLE IF NOT EXISTS qa_test_accounts (
   PRIMARY KEY (workspace_id, project_id, id),
   FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
 );
+-- Group membership follows a saved Test across its immutable revisions.
+CREATE TABLE IF NOT EXISTS qa_test_groups (
+  workspace_id text NOT NULL,
+  project_id text NOT NULL,
+  id text NOT NULL,
+  name text NOT NULL,
+  description text,
+  is_default boolean NOT NULL DEFAULT false,
+  PRIMARY KEY(workspace_id, project_id, id),
+  FOREIGN KEY(workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS qa_one_default_group ON qa_test_groups(workspace_id, project_id) WHERE is_default;
+CREATE TABLE IF NOT EXISTS qa_test_group_memberships (
+  workspace_id text NOT NULL,
+  project_id text NOT NULL,
+  test_id text NOT NULL,
+  group_id text NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, test_id),
+  FOREIGN KEY(workspace_id, project_id, group_id) REFERENCES qa_test_groups(workspace_id, project_id, id)
+);
+-- Upgrade an existing store without changing Test revisions, Run snapshots or receipts.
+INSERT INTO qa_test_groups(workspace_id,project_id,id,name,is_default)
+SELECT workspace_id,id,'tgr_' || replace(gen_random_uuid()::text,'-',''),'Default',true FROM qa_projects p
+WHERE NOT EXISTS(SELECT 1 FROM qa_test_groups g WHERE g.workspace_id=p.workspace_id AND g.project_id=p.id AND g.is_default)
+ON CONFLICT DO NOTHING;
+INSERT INTO qa_test_group_memberships(workspace_id,project_id,test_id,group_id)
+SELECT DISTINCT t.workspace_id,t.project_id,t.id,g.id FROM qa_tests t
+JOIN qa_test_groups g ON g.workspace_id=t.workspace_id AND g.project_id=t.project_id AND g.is_default
+WHERE NOT EXISTS(SELECT 1 FROM qa_test_group_memberships m WHERE m.workspace_id=t.workspace_id AND m.project_id=t.project_id AND m.test_id=t.id)
+ON CONFLICT DO NOTHING;
