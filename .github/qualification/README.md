@@ -5,9 +5,9 @@
 | Job | What it proves |
 | :-- | :-- |
 | `packages` | `npm ci` resolves each `@qa-army/*` package to its workspace. The contract, receipt, API, runner and UI checks pass. A real Temporal dev server and PostgreSQL survive a worker interruption and restart. |
-| `install` | [`verify.sh`](verify.sh) follows [docs/verification.md](../../docs/verification.md): `docker compose up -d --build --wait`, a first Run through the public API, then offline receipt verification. A wrong digest, a wrong revision, a changed transcript and a changed screenshot must all be refused. [`browser.mjs`](browser.mjs) opens the Run page, decodes a replay frame, and checks the screenshot and the receipt check in the browser. After `docker compose restart` the same Run reopens and its receipt is byte-identical. After `down` and `up`, the earlier Run is still listed and a second Run verifies. |
+| `install` | [`verify.sh`](verify.sh) follows [docs/verification.md](../../docs/verification.md): `docker compose up -d --build --wait`, a first Run through the public API, then offline receipt verification. A wrong digest, a wrong revision, a changed transcript and a changed screenshot must all be refused. [`browser.mjs`](browser.mjs) opens the Run page, decodes a replay frame, and checks the screenshot and the receipt check in the browser. After `docker compose restart` the same Run reopens and its receipt is byte-identical. The local coding-agent overlay then submits a PR diff over stdio MCP, CLI and HTTP. After `down` and `up`, the earlier Run is still listed and a second Run verifies. |
 | `receive` | A fresh runner downloads only the exported build. It checks the SHA-256, loads the six images, pulls nothing, and repeats the journey with a screenshot tamper check. |
-| `project-tabs` | Scoped Test Accounts with approved post-login pixels, and versioned Project Memory. |
+| `project-tabs` | With loopback-only networking and no inherited credentials: Workspace Test submission and Test Groups, scoped Test Accounts with approved post-login pixels, versioned Project Memory, skill review, and a local PR diff through the CLI. |
 
 Update `browser.mjs` in the same pull request as any Workspace or Run page change it exercises.
 

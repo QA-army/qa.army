@@ -174,7 +174,7 @@ jobs:
           if-no-files-found: warn
 
   project-tabs:
-    name: Test Accounts and versioned Memory journeys
+    name: Workspace, Test Accounts, Memory and local PR journeys
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -188,26 +188,44 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: Scoped Test Accounts, approved pixels and versioned Memory
+      - name: Workspace, Test Accounts, Memory, skill review and local PR diff with loopback-only networking
         working-directory: candidate
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/local-browser"
           npm exec -- playwright install --with-deps --only-shell chromium
           npm run build:ui
-          printf '%s\n' '{"services":{"temporal":{"ports":["127.0.0.1::7233"]}}}' > "$RUNNER_TEMP/temporal-port.json"
-          export COMPOSE_FILE="$PWD/compose.yaml:$RUNNER_TEMP/temporal-port.json"
-          trap 'docker compose down --volumes --remove-orphans' EXIT
-          docker compose up -d --wait temporal
-          docker compose run --rm --no-deps temporal-namespace
-          TEMPORAL_ADDRESS="$(docker compose port temporal 7233)"
-          export TEMPORAL_ADDRESS QA_ARMY_E2E_TEMPORAL_ADDRESS="$TEMPORAL_ADDRESS"
-          export QA_ARMY_E2E_ARTIFACT_DIR="$RUNNER_TEMP/accounts" QA_ARMY_MEMORY_OUT="$RUNNER_TEMP/memory"
-          npm run verify:test-accounts
-          node apps/worker/verify-memory.mjs
+          # Approved-pixel baseline for the Test Accounts journey.
+          git init --quiet "$RUNNER_TEMP/ui-baseline"
+          git -C "$RUNNER_TEMP/ui-baseline" fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" c2191522a44c284e47f803721b067fe99ff5e5e0
+          git -C "$RUNNER_TEMP/ui-baseline" checkout --quiet --detach FETCH_HEAD
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/ui-baseline/node_modules"
+          (cd "$RUNNER_TEMP/ui-baseline" && npm run build:ui)
+          tools_dir="$RUNNER_TEMP/local-tools"
+          clean_home="$RUNNER_TEMP/local-home"
+          mkdir -p "$tools_dir" "$clean_home" "$RUNNER_TEMP/local-browser"
+          curl --fail --silent --show-error --location https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$tools_dir/temporal.tar.gz"
+          echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $tools_dir/temporal.tar.gz" | sha256sum -c -
+          tar -xzf "$tools_dir/temporal.tar.gz" -C "$tools_dir" temporal
+          git init --quiet "$GITHUB_WORKSPACE/acceptance"
+          git -C "$GITHUB_WORKSPACE/acceptance" fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C "$GITHUB_WORKSPACE/acceptance" checkout --quiet --detach FETCH_HEAD
+          # Network access is limited to loopback for Temporal, the browser and every client.
+          sudo unshare --net bash -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env -i HOME="$3" PATH="$4" PLAYWRIGHT_BROWSERS_PATH="$5" QA_PROOF="$6" bash "$7"
+          ' -- "$(id -u)" "$(id -g)" "$clean_home" "$tools_dir:$(dirname "$(command -v node)"):/usr/bin:/bin:/usr/sbin:/sbin" "$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP" "$GITHUB_WORKSPACE/acceptance/.github/qualification/verify-loopback.sh"
           mkdir "$GITHUB_WORKSPACE/tab-receipts"
-          cp "$QA_ARMY_E2E_ARTIFACT_DIR/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
-          cp "$QA_ARMY_MEMORY_OUT/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
+          cp "$RUNNER_TEMP/workspace/journey.json" "$GITHUB_WORKSPACE/tab-receipts/workspace.json"
+          cp "$RUNNER_TEMP/workspace/groups.json" "$GITHUB_WORKSPACE/tab-receipts/groups.json"
+          cp "$RUNNER_TEMP/accounts/workspace-run-navigation.json" "$GITHUB_WORKSPACE/tab-receipts/"
+          cp "$RUNNER_TEMP/accounts/"{desktop,mobile}-*.png "$GITHUB_WORKSPACE/tab-receipts/"
+          cp "$RUNNER_TEMP/accounts/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
+          cp "$RUNNER_TEMP/memory/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
+          cp "$RUNNER_TEMP/skills/journey.json" "$GITHUB_WORKSPACE/tab-receipts/skills.json"
+          cp "$RUNNER_TEMP/local-network.json" "$GITHUB_WORKSPACE/tab-receipts/local-network.json"
+          cp "$RUNNER_TEMP/pr-diff/pr-diff.json" "$GITHUB_WORKSPACE/tab-receipts/pr-diff.json"
       - name: Retain journey summaries
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
