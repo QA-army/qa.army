@@ -54,7 +54,7 @@
           {@const step = stepFor(shot.stepId)}
           <li>
             <button type="button" class="shot" aria-pressed={selectedEvidence === shot.id} onclick={() => onSelectEvidence(shot.id)}>
-              <img src={evidencePath(run, shot.id)} alt={step ? `Step ${step.sequence} capture: ${step.label}` : `Capture ${index + 1}`} loading="lazy" />
+              <img src={evidencePath(run, shot.id)} alt={step ? `Step ${step.sequence} capture: ${step.label}` : `Capture ${index + 1}`} />
               <span>{step ? `Step ${step.sequence}` : `Capture ${index + 1}`}</span>
             </button>
           </li>
