@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 QA.army
+//
+// Compose healthcheck for the worker container. Healthy only when:
+//   1. Temporal reports a recent workflow poller AND a recent activity poller from this
+//      container (identity "<pid>@<hostname>") on the configured task queue, and
+//   2. every QA_ARMY_LOOPBACK_FORWARDS listener accepts on 127.0.0.1, and each port in
+//      QA_ARMY_WORKER_READY_RELAYS (default 8081, the bundled sample app) relays an HTTP
+//      response end to end.
+// `docker compose up --wait` therefore returns only after a Run can be executed.
+
+import { connect } from "node:net";
+import { hostname } from "node:os";
+import { Connection } from "@temporalio/client";
+
+const address = process.env.TEMPORAL_ADDRESS ?? "temporal:7233";
+const namespace = process.env.TEMPORAL_NAMESPACE ?? "default";
+const taskQueue = process.env.TEMPORAL_TASK_QUEUE ?? "qa-army-runs";
+const freshMs = 30_000;
+const suffix = "@" + hostname();
+
+function fail(reason) {
+  console.error("worker not ready: " + reason);
+  process.exit(1);
+}
+
+async function pollers(connection, taskQueueType) {
+  const response = await connection.workflowService.describeTaskQueue({
+    namespace, taskQueue: { name: taskQueue }, taskQueueType,
+  });
+  const now = Date.now();
+  return (response.pollers ?? []).filter(p => {
+    const seconds = Number(p.lastAccessTime?.seconds ?? 0);
+    return typeof p.identity === "string" && p.identity.endsWith(suffix) && now - seconds * 1000 < freshMs;
+  });
+}
+
+function tcp(port, probe) {
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error("timeout on 127.0.0.1:" + port)); }, 2000);
+    socket.once("error", error => { clearTimeout(timer); reject(error); });
+    socket.once("connect", () => {
+      if (!probe) { clearTimeout(timer); socket.end(); resolve(); return; }
+      socket.write("HEAD / HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nConnection: close\r\n\r\n");
+      socket.once("data", chunk => {
+        clearTimeout(timer); socket.destroy();
+        if (/^HTTP\/1\.[01] \d{3}/.test(chunk.toString("latin1"))) resolve();
+        else reject(new Error("no HTTP response through 127.0.0.1:" + port));
+      });
+      socket.once("end", () => { clearTimeout(timer); reject(new Error("relay closed 127.0.0.1:" + port)); });
+    });
+  });
+}
+
+const forwards = (process.env.QA_ARMY_LOOPBACK_FORWARDS ?? "").split(",").map(s => s.trim()).filter(Boolean)
+  .map(entry => Number(/^(\d{1,5})=/.exec(entry)?.[1]));
+const relays = new Set((process.env.QA_ARMY_WORKER_READY_RELAYS ?? "8081").split(",").map(s => Number(s.trim())).filter(Boolean));
+
+let connection;
+try {
+  connection = await Connection.connect({ address, connectTimeout: 2000 });
+  // TaskQueueType 1 = workflow, 2 = activity.
+  if (!(await pollers(connection, 1)).length) fail("no workflow poller from this container on " + taskQueue);
+  if (!(await pollers(connection, 2)).length) fail("no activity poller from this container on " + taskQueue);
+  for (const port of forwards) await tcp(port, relays.has(port));
+} catch (error) {
+  fail(error?.message ?? String(error));
+} finally {
+  await connection?.close().catch(() => {});
+}
