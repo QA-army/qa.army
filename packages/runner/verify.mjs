@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeRun, getAdapter } from "./index.js";
 import { getConfiguredAdapters, readLocalModel } from "./registry.js";
+import { verifyTestAccount } from "./verify-test-account.mjs";
 import { verifyInterruptedScratch } from "./verify-interruption.mjs";
 import { verifyPlayback } from "./verify-playback.mjs";
 import { deviceProviders, withDeviceSession } from "./devices.js";
@@ -35,6 +36,7 @@ const fixture = createServer((req, res) => {
 const origin = await listen(fixture);
 const ledger = await mkdtemp(join(tmpdir(), "qa-army-route-"));
 try {
+  await verifyTestAccount(run, test, project);
   project.origin = origin;
   run.admission.candidate.previewUrl = origin;
   run.admission.engine.adapter = getAdapter("e2e", "web");

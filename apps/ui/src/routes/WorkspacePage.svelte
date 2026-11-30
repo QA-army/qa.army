@@ -2,11 +2,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, describeFailure, type Workspace, type WorkspaceView } from '../lib/api';
-  import { follow, router, workspaceHref } from '../lib/router.svelte';
+  import { follow, router, workspaceHref, type ProjectTab } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import ProjectPanel from './ProjectPanel.svelte';
 
-  let { workspaceId, projectId, testId }: { workspaceId: string | null; projectId: string | null; testId: string | null } = $props();
+  let { workspaceId, projectId, testId, tab }: { workspaceId: string | null; projectId: string | null; testId: string | null; tab: ProjectTab } = $props();
 
   type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'failed'; failure: ReturnType<typeof describeFailure> };
   let workspaces = $state<Load<Workspace[]>>({ state: 'loading' });
@@ -99,7 +99,7 @@
         </nav>
         <div class="detail">
           {#if project}
-            {#key project.id}<ProjectPanel {project} {testId} />{/key}
+            {#key project.id}<ProjectPanel {project} {testId} {tab} />{/key}
           {:else if projectId}
             <Notice kind="missing" title="That Project is not in this Workspace." detail={`No Project with id ${projectId} is visible to you here. Choose one from the list.`} />
           {:else if view.value.projects.length > 0}

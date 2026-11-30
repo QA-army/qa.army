@@ -68,6 +68,17 @@ function matchScope(body, params, names) {
   }
 }
 
+async function account(db, p, id) {
+  const row = await first(db, "SELECT document,revoked FROM qa_test_accounts WHERE " + belongs + " AND id=$3",
+    [...scopeOf(p), id]);
+  if (!row) throw notFound();
+  return { ...row.document, revoked: row.revoked };
+}
+
+async function requireActiveAccount(db, p, id) {
+  if ((await account(db, p, id)).revoked) throw conflict("This Test Account has been revoked.");
+}
+
 const projectScope = { workspaceId: "workspaceId", projectId: "projectId" };
 const versions = {
   TestVersion: { table: "qa_tests", idParam: "testId" },
@@ -81,6 +92,7 @@ async function saveVersion(db, p, body, type) {
   if (type === "TestVersion") {
     if (new Set(body.steps.map((s) => s.id)).size !== body.steps.length) throw invalid("Each Test step needs a unique ID.");
     if (new Set(body.memoryRevisions.map((m) => m.id)).size !== body.memoryRevisions.length) throw invalid("Pin one revision per Memory ID.");
+    if (body.testAccountId) await requireActiveAccount(db, p, body.testAccountId);
     for (const step of body.steps) {
       sameOrigin(origin, step.url);
       sameOrigin(origin, step.source.url);
@@ -121,6 +133,14 @@ async function admit(db, p, body, engines) {
   const record = await first(db, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4", [...scope, body.testId, body.testRevision]);
   if (!record) throw notFound();
   const test = record.document;
+  if (body.testAccountId && body.testAccountId !== test.testAccountId) {
+    throw conflict("Admission must match the account bound to the saved Test revision.");
+  }
+  if (test.testAccountId) {
+    if (body.engine.adapter.name !== "e2e") throw invalid("Test Accounts require the deterministic Web e2e adapter.");
+    await requireActiveAccount(db, p, test.testAccountId);
+    body = { ...body, testAccountId: test.testAccountId };
+  }
   try {
     const candidate = candidateScope(body.candidate.previewUrl, origin);
     for (const step of test.steps) candidate.target(step.url);
@@ -181,6 +201,35 @@ export function operations(store, workspaceId, env) {
   }
   return {
     listEngines: () => engines,
+    async listTestAccounts(p) {
+      await project(store, p);
+      const { rows } = await store.query("SELECT document,revoked FROM qa_test_accounts WHERE " + belongs +
+        " ORDER BY document->>'name',id", scopeOf(p));
+      return rows.map(row => ({ ...row.document, revoked: row.revoked }));
+    },
+    async putTestAccount(p, body) {
+      matchScope(body, p, { ...projectScope, id: "accountId" });
+      return store.transaction(async db => {
+        const { origin } = await project(db, p);
+        const login = parsedUrl(body.loginUrl);
+        const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(login.hostname);
+        if (login.origin !== origin || login.search || login.hash || (login.protocol !== "https:" && !loopback) ||
+          body.allowedOrigins.length !== 1 || body.allowedOrigins[0] !== origin) {
+          throw invalid("The login URL and approved origin must match the registered Project. HTTPS is required outside loopback.");
+        }
+        await db.query("INSERT INTO qa_test_accounts(workspace_id,project_id,id,document) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+          [...scopeOf(p), p.accountId, JSON.stringify(body)]);
+        const { revoked, ...stored } = await account(db, p, p.accountId);
+        if (!isDeepStrictEqual(stored, body)) throw conflict("This ID already identifies different immutable account metadata.");
+        return { ...stored, revoked };
+      });
+    },
+    async revokeTestAccount(p) {
+      const row = await first(store, "UPDATE qa_test_accounts SET revoked=true WHERE " + belongs + " AND id=$3 RETURNING document",
+        [...scopeOf(p), p.accountId]);
+      if (!row) throw notFound();
+      return { ...row.document, revoked: true };
+    },
     async getHealth() {
       await store.query("SELECT 1");
       return { status: "ok" };

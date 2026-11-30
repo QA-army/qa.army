@@ -61,7 +61,12 @@ export async function startAttempt(store, ref) {
     run.state = "running";
     await append(tx, run, "started");
     await save(tx, run);
-    return { run, test, project };
+    if (!test.testAccountId) return { run, test, project };
+    const { rows: accounts } = await tx.query(
+      "SELECT document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
+      [...args, test.testAccountId]);
+    const row = accounts[0];
+    return { run, test, project, testAccount: row && !row.revoked ? row.document : undefined };
   });
 }
 

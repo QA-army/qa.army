@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 QA.army
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { Client, Connection } from "@temporalio/client";
+import { chromium } from "playwright";
+import { preview } from "vite";
+import { createApiServer } from "../api/http.mjs";
+import { openStore } from "../api/store.mjs";
+import { verifyReceiptBytes } from "@qa-army/receipt";
+import { runWorker } from "./service.js";
+
+const address = process.env.QA_ARMY_E2E_TEMPORAL_ADDRESS;
+if (!/^127\.0\.0\.1:\d+$/.test(address ?? "")) throw new Error("Set a loopback QA_ARMY_E2E_TEMPORAL_ADDRESS.");
+const fixtureRoot = await mkdtemp(join(tmpdir(), "qa-account-"));
+const retained = process.env.QA_ARMY_E2E_ARTIFACT_DIR;
+if (retained) await mkdir(retained, { recursive: true, mode: 0o700 });
+const username = "user-" + randomUUID();
+const password = "secret-" + randomUUID();
+const session = randomUUID();
+const protectedValues = [username, password, session];
+const safe = value => !protectedValues.some(s => String(value).includes(s));
+const schema = await openStore({ pglite: new PGlite() });
+const stop = new AbortController();
+const resources = [];
+const originalStore = process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR;
+let work, workerError, apiserver, server, ui, chrome, temporal;
+let foreignRequests = 0, posts = 0, authenticatedPages = 0;
+const turn = randomUUID();
+const digest = text => createHash("sha256").update(text).digest("hex");
+async function serve(server) {
+  resources.push(server);
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  return "http://127.0.0.1:" + server.address().port;
+}
+async function request(method, url, expected, value) {
+  const res = await fetch(url, { method, ...(value === undefined ? {} : {
+    headers: { "content-type": "application/json" }, body: JSON.stringify(value),
+  }) });
+  const text = await res.text();
+  assert.ok(safe(text), "Credentials in API response");
+  assert.equal(res.status, expected, method + " " + new URL(url).pathname + " " + res.status);
+  return JSON.parse(text);
+}
+async function waitFor(read, timeout = 60000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (workerError) throw workerError;
+    const result = await read();
+    if (result) return result;
+    await delay(150);
+  }
+  throw new Error("Timed out waiting for account witness.");
+}
+async function retain(name, bytes) {
+  if (retained) await writeFile(join(retained,name),bytes,{mode:0o600});
+}
+try {
+  process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR = fixtureRoot;
+  const foreign = await serve(createServer((_req, res) => { foreignRequests++; res.writeHead(418).end(); }));
+  let target;
+  server = createServer(async (req,res) => {
+    res.setHeader("content-type","text/html");
+    if (req.url === "/signin" || req.url === "/wrong-signin") {
+      const action = req.url === "/signin" ? "/session" : foreign + "/session";
+      res.end('<form action="'+action+'" method="POST"><label>Username<input name="username"></label><label>Password<input type="password" name="password"></label><button type="submit">Sign in</button></form>');
+    } else if (req.url === "/session" && req.method === "POST") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const fields = new URLSearchParams(body);
+      if (fields.get("username") !== username || fields.get("password") !== password) return res.writeHead(401).end();
+      posts++;
+      res.writeHead(303, { location:"/protected", "set-cookie":"qa_session="+session+"; HttpOnly; SameSite=Strict; Path=/" }).end();
+    } else if (req.url === "/protected" && req.headers.cookie === "qa_session="+session) {
+      authenticatedPages++;
+      res.end("<h1>Signed into staging</h1><p>Private orders are ready</p>");
+    } else res.writeHead(req.url === "/protected" ? 401 : 404).end();
+  });
+  target = await serve(server);
+  const workspaceId = "accounts-"+turn, projectId = "staging";
+  apiserver = createApiServer({ store:schema, workspaceId });
+  const api = await serve(apiserver);
+  process.env.QA_ARMY_API_URL = api;
+  const uiRoot = fileURLToPath(new URL("../ui", import.meta.url));
+  ui = await preview({root:uiRoot, configFile:join(uiRoot,"vite.config.ts"), preview:{host:"127.0.0.1",port:0}});
+  const uiOrigin = "http://127.0.0.1:"+ui.httpServer.address().port;
+  const ws = api+"/v1/workspaces/"+workspaceId, project = ws+"/projects/"+projectId;
+  await request("PUT",ws,200,{id:workspaceId,name:"Local QA"});
+  await request("PUT",project,200,{id:projectId,workspaceId,name:"Staging catalog",origin:target});
+  const src = {url:target+"/protected",excerpt:"Private orders are ready",digest:digest("protected order fixture"),observedAt:new Date().toISOString()};
+  const test = { id:"orders", workspaceId,projectId,revision:1,name:"See staging orders",contextDigest:digest(JSON.stringify(src)),memoryRevisions:[],
+    steps:[{id:"see-orders",label:"Check protected orders",url:src.url,expectedText:src.excerpt,source:src}] };
+  await request("PUT",project+"/tests/orders/versions/1",200,test);
+  chrome = await chromium.launch();
+  const page = await chrome.newPage({viewport:{width:1200,height:850}});
+  await page.goto(uiOrigin+"/workspace?workspace="+workspaceId+"&project="+projectId);
+  await page.getByRole("link",{name:"Test Accounts",exact:true}).click();
+  await page.getByLabel("Account name").fill("Staging shopper");
+  await page.getByLabel("Login URL").fill(target+"/signin");
+  await page.getByLabel("Signed-in confirmation text").fill("Signed into staging");
+  await page.getByRole("button",{name:"Save account",exact:true}).click();
+  await page.getByText("Staging shopper",{exact:true}).first().waitFor();
+  const [account] = await request("GET",project+"/test-accounts",200);
+  assert.match(account.id,/^tac_[a-f0-9]{32}$/);
+  await writeFile(join(fixtureRoot,account.id+".json"),JSON.stringify({workspaceId,projectId,loginOrigin:target,username,password}),{mode:0o600});
+  await page.getByLabel("Saved Test",{exact:true}).selectOption("orders");
+  await page.getByLabel("Test Account",{exact:true}).selectOption(account.id);
+  await page.getByRole("button",{name:"Save Test revision"}).click();
+  await page.getByText("Saved Test revision 2 with the selected account.").waitFor();
+  await page.reload();
+  await page.getByText("Staging shopper",{exact:true}).first().waitFor();
+  if (retained) await page.screenshot({path:join(retained,"test-accounts.png")});
+  const engine = (await request("GET",api+"/v1/engines",200)).find(e=>e.adapter.name==="e2e");
+  const candidate = {revision:digest("account example revision").slice(0,40),artifactDigest:digest("account example artifact"),previewUrl:target+"/"};
+  const taskQueue = "test-accounts-"+turn;
+  work = runWorker({store:schema,address,taskQueue,signal:stop.signal}).catch(error => { workerError=error; });
+  temporal = await Connection.connect({address});
+  const client = new Client({connection:temporal});
+  async function witness(testId, testRevision, key, verdict) {
+    const admission = {workspaceId,projectId,testId,testRevision,contextDigest:test.contextDigest,memoryRevisions:[],candidate,engine,spend:{unit:"run",units:0,reservationId:key},idempotencyKey:key};
+    const run = await request("POST",project+"/runs",202,admission);
+    const url = project+"/runs/"+run.runId;
+    await waitFor(async () => {
+      const state = await request("GET",url,200);
+      return ["passed","failed","error","cancelled"].includes(state.state);
+    });
+    const receipt = await request("GET",url+"/receipt",200);
+    assert.equal(receipt.verdict,verdict,JSON.stringify(receipt.steps.map(s=>({status:s.status,observed:s.observed}))));
+    const files = new Map();
+    for (const item of receipt.evidence) {
+      const media = await fetch(url+"/evidence/"+item.id);
+      assert.equal(media.status,200);
+      const bytes=Buffer.from(await media.arrayBuffer());
+      assert.ok(protectedValues.every(v=>!bytes.includes(Buffer.from(v))),"Credentials in retained evidence");
+      assert.equal(item.kind,"transcript");
+      files.set(item.file,bytes);
+      await retain(verdict+"-"+item.file,bytes);
+    }
+    const integrity=verifyReceiptBytes(receipt,candidate,files);
+    assert.equal(integrity.integrity,"verified");
+    assert.equal(receipt.cleanup,"complete");
+    const workflowId="qa-army/"+run.runId+"/"+run.attemptId;
+    const workflow=client.workflow.getHandle(workflowId);
+    await workflow.result();
+    const history=await workflow.fetchHistory();
+    assert.ok(safe(JSON.stringify(history)),"Credentials in workflow history");
+    await retain(verdict+"-receipt.json",JSON.stringify(receipt,null,2));
+    return {url,runId:run.runId,workflowId,verdict,steps:receipt.steps.map(s=>s.status),accountId:receipt.admission.testAccountId,evidence:receipt.evidence.map(e=>e.kind),integrity,cleanup:receipt.cleanup};
+  }
+  const authenticated = await witness("orders",2,"account-authenticated","passed");
+  assert.equal(authenticated.accountId,account.id); assert.equal(posts,1); assert.ok(authenticatedPages>0);
+  await page.goto(uiOrigin+"/run/"+authenticated.runId);
+  await page.getByText("Check protected orders",{exact:true}).first().waitFor();
+  if (retained) await page.screenshot({path:join(retained,"authenticated-run.png")});
+  const {revoked,...metadata}=account;
+  const rejectedId="tac_"+randomUUID().replaceAll("-","");
+  const foreignInput={...metadata,id:rejectedId,loginUrl:foreign+"/signin",allowedOrigins:[foreign]};
+  await request("PUT",project+"/test-accounts/"+rejectedId,422,foreignInput);
+  const wrong={...metadata,id:rejectedId,name:"Mismatched form",loginUrl:target+"/wrong-signin"};
+  await request("PUT",project+"/test-accounts/"+rejectedId,200,wrong);
+  await request("PUT",project+"/tests/orders/versions/3",200,{...test,revision:3,testAccountId:rejectedId});
+  const refused=await witness("orders",3,"account-wrong-origin","error");
+  assert.equal(posts,1); assert.equal(foreignRequests,0);
+  const rejected=await request("GET",refused.url,200);
+  assert.match(rejected.steps[0].observed,/outside the approved/i);
+  const revokedAccount=await request("DELETE",project+"/test-accounts/"+account.id,200);
+  assert.equal(revokedAccount.revoked,true);
+  await request("PUT",project+"/tests/orders/versions/4",409,{...test,revision:4,testAccountId:account.id});
+  await request("POST",project+"/runs",409,{
+    workspaceId,projectId,testId:"orders",testRevision:2,contextDigest:test.contextDigest,memoryRevisions:[],
+    candidate,engine,spend:{unit:"run",units:0,reservationId:"revoked"},idempotencyKey:"new-after-revocation",
+  });
+  const result={authenticated,refused,authenticatedPosts:posts,authenticatedPageReads:authenticatedPages,offOriginRequests:foreignRequests,
+    forbiddenRegistrationStatus:422,revokedAdmissionRefused:true,scope:workspaceId,customerPath:"Workspace → Test Accounts → new Test revision → API admission → Temporal → e2e → Run page",
+    capturedAt:new Date().toISOString()};
+  await retain("witness.json",JSON.stringify(result,null,2)+"\n");
+  assert.ok(safe(JSON.stringify(result)));
+  console.log(JSON.stringify(result));
+} finally {
+  stop.abort();
+  await work;
+  await temporal?.close();
+  await chrome?.close();
+  await ui?.close();
+  for (const res of resources) await new Promise(resolve=>res.close(resolve));
+  await schema.close();
+  if (originalStore === undefined) delete process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR;
+  else process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR = originalStore;
+  await rm(fixtureRoot,{recursive:true,force:true});
+}

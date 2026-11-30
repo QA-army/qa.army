@@ -25,6 +25,7 @@
     "start:worker": "npm start --workspace @qa-army/worker",
     "quickstart": "node docs/quickstart/first-run.mjs",
     "check:ui": "npm run check --workspace @qa-army/ui",
-    "build:ui": "npm run build --workspace @qa-army/ui"
+    "build:ui": "npm run build --workspace @qa-army/ui",
+    "verify:test-accounts": "node apps/worker/verify-test-accounts.mjs"
   }
 }

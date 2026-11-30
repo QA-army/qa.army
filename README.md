@@ -6,7 +6,9 @@ Built by [Perirun](https://perirun.com) · Cloud platform: [www.qa.army](https:/
 
 > **Status (`v0.1` pre-release):** The local API, durable Temporal worker, OpenAPI contracts, e2e and Midscene Web adapters, offline receipt verifier and web UI run together with Docker Compose. Follow the quickstart below. [Verified at this revision](#verified-at-this-revision) lists exactly what has been proven. Looking for hosted cloud Runs today? Install [`QA-army/cli`](https://github.com/QA-army/cli) and [`QA-army/skills`](https://github.com/QA-army/skills) (`10` saved Tests and `100` one-time Cloud Runs free, no credit card).
 
-This repository runs QA.army on one machine with Docker Compose. You save a grounded Test and run it in a real browser. Each Run records its expected and observed result, a screenshot, a replay video and a receipt, and you can verify the receipt offline.
+This repository runs QA.army on one machine with Docker Compose. You save a grounded Test and run it in a real browser. Ordinary Web Runs record their expected and observed results, a screenshot, a replay video and an offline-verifiable receipt.
+
+Project [Test Accounts](docs/test-accounts.md) let a saved Test reference a staging account by name and resolve its password from the local worker secret store. Account-bound Runs retain redacted assertion transcripts.
 
 ## Prerequisites
 

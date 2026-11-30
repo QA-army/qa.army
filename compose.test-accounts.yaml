@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Mount a developer-managed credential export only in the worker.
+services:
+  worker:
+    environment:
+      QA_ARMY_TEST_ACCOUNT_SECRETS_DIR: /run/qa-army/test-accounts
+    volumes:
+      - type: bind
+        source: ${QA_ARMY_TEST_ACCOUNT_SECRETS_DIR:?Set the absolute path to the local credential export}
+        target: /run/qa-army/test-accounts
+        read_only: true
+        bind:
+          create_host_path: false

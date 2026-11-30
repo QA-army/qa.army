@@ -3,12 +3,13 @@
   import { onMount } from 'svelte';
   import { api, describeFailure, type Memory, type Project, type TestVersion } from '../lib/api';
   import { formatTime, pathWithin, shortDigest } from '../lib/model';
-  import { follow, workspaceHref } from '../lib/router.svelte';
+  import { follow, workspaceHref, type ProjectTab } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
   import RunsList from './RunsList.svelte';
+  import TestAccountsPanel from './TestAccountsPanel.svelte';
 
-  let { project, testId }: { project: Project; testId: string | null } = $props();
+  let { project, testId, tab }: { project: Project; testId: string | null; tab: ProjectTab } = $props();
 
   type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'failed'; failure: ReturnType<typeof describeFailure> };
   let tests = $state<Load<TestVersion[]>>({ state: 'loading' });
@@ -52,6 +53,16 @@
     <p class="mono muted">{project.origin}</p>
   </header>
 
+  <nav class="project-tabs" aria-label="Project pages">
+    {#each [['overview', 'Overview'], ['accounts', 'Test Accounts'], ['memory', 'Memory']] as [key, label]}
+      <a href={workspaceHref(project.workspaceId, project.id, null, key as ProjectTab)} onclick={follow}
+        aria-current={tab === key ? 'page' : undefined}>{label}</a>
+    {/each}
+  </nav>
+
+  {#if tab === 'accounts'}
+    <TestAccountsPanel {project} onSavedTest={loadTests} />
+  {:else}
   <section class="panel" aria-labelledby="vocabulary-heading">
     <div class="panel__head">
       <h3 id="vocabulary-heading">Observed vocabulary</h3>
@@ -89,6 +100,7 @@
     </div>
   </section>
 
+  {#if tab === 'overview'}
   <section class="panel" aria-labelledby="tests-heading">
     <div class="panel__head">
       <h3 id="tests-heading">Saved Tests</h3>
@@ -141,9 +153,14 @@
   </section>
 
   <RunsList workspaceId={project.workspaceId} projectId={project.id} {testId} testName={selectedTest?.name ?? null} {testNames} />
+  {/if}
+  {/if}
 </section>
 
 <style>
+  .project-tabs { display:flex; flex-wrap:wrap; gap:1rem; border-bottom:1px solid var(--line); }
+  .project-tabs a { padding:.65rem 0; color:var(--muted); text-decoration:none; }
+  .project-tabs a[aria-current] { color:var(--ink); border-bottom:2px solid currentColor; }
   .project { display: grid; gap: 16px; }
   .project__head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 16px; }
   .project__head h2 { font-size: 22px; line-height: 1.2; }

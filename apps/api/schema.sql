@@ -60,3 +60,13 @@ CREATE TABLE IF NOT EXISTS qa_evidence (
   bytes bytea NOT NULL,
   PRIMARY KEY(run_id, evidence_id)
 );
+-- The worker alone resolves password material. Account metadata and origin are immutable.
+CREATE TABLE IF NOT EXISTS qa_test_accounts (
+  workspace_id text NOT NULL,
+  project_id text NOT NULL,
+  id text NOT NULL,
+  document jsonb NOT NULL,
+  revoked boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (workspace_id, project_id, id),
+  FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
+);
