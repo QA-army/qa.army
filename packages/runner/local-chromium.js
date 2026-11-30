@@ -27,11 +27,19 @@ async function persist(root, data) {
   await rename(next, file);
 }
 
-async function localEndpoint(profile) {
-  const data = await readFile(join(profile, "DevToolsActivePort"), "utf8");
-  const match = /^(\d{1,5})\n(\/devtools\/browser\/[A-Fa-f0-9-]{36})\s*$/.exec(data);
-  if (!match || +match[1] < 1 || +match[1] > 65535) throw new Error("Local browser endpoint unavailable.");
-  return "ws://127.0.0.1:" + match[1] + match[2];
+// Chromium writes DevToolsActivePort after the browser is already reachable by the
+// launcher, so a read right after launch can race it. Wait briefly for a complete file.
+async function localEndpoint(profile, waitMs = 10000) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    let data;
+    try { data = await readFile(join(profile, "DevToolsActivePort"), "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    const match = data && /^(\d{1,5})\n(\/devtools\/browser\/[A-Fa-f0-9-]{36})\s*$/.exec(data);
+    if (match && +match[1] >= 1 && +match[1] <= 65535) return "ws://127.0.0.1:" + match[1] + match[2];
+    if (Date.now() >= deadline) throw new Error("Local browser endpoint unavailable.");
+    await delay(50);
+  }
 }
 
 async function processGroup(pid) {
@@ -135,7 +143,7 @@ function host(root, ref) {
         // a stored PID; prove the reservation and profile over CDP first.
         let client;
         try {
-          client = await chromium.connectOverCDP(await localEndpoint(profile), { timeout: 1500, noDefaults: true });
+          client = await chromium.connectOverCDP(await localEndpoint(profile, 0), { timeout: 1500, noDefaults: true });
           const group = await identity(client, id);
           if (marker.group !== undefined && marker.group !== group) return false;
           if (!marker.group) {
