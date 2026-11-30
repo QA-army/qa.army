@@ -92,17 +92,28 @@ function host(root, ref) {
   return {
     home: join(root, "odr"), ...ref,
     async start(id) {
-      if (!["linux", "darwin"].includes(process.platform)) throw new Error("Local Chromium requires macOS or Linux (including Docker).");
-      await persist(root, { reservation: id });
-      context = await chromium.launchPersistentContext(profile, {
-        headless: true, chromiumSandbox: process.platform !== "linux", timeout: 20000,
-        args: ["--enable-automation", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", ownerFlag(id)],
-        handleSIGINT: false, handleSIGTERM: false,
-      });
-      const group = await identity(context.browser(), id);
-      await persist(root, { reservation: id, group });
-      endpoint = await localEndpoint(profile);
-      liveId = id;
+      let stage = "platform";
+      try {
+        if (!["linux", "darwin"].includes(process.platform)) throw new Error("Local Chromium requires macOS or Linux (including Docker).");
+        stage = "reserve";
+        await persist(root, { reservation: id });
+        stage = "launch";
+        context = await chromium.launchPersistentContext(profile, {
+          headless: true, chromiumSandbox: process.platform !== "linux", timeout: 20000,
+          args: ["--enable-automation", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", ownerFlag(id)],
+          handleSIGINT: false, handleSIGTERM: false,
+        });
+        stage = "identity";
+        const group = await identity(context.browser(), id);
+        await persist(root, { reservation: id, group });
+        stage = "endpoint";
+        endpoint = await localEndpoint(profile);
+        liveId = id;
+      } catch (error) {
+        // OpenDeviceRouter reports only that acquisition failed; keep the redacted local cause.
+        console.error(JSON.stringify({ event: "browser_start_error", runId: ref.runId, attemptId: ref.attemptId, stage, reason: failureReason(error) }));
+        throw error;
+      }
     },
     async alive(id) {
       if (id !== liveId || !context?.browser().isConnected()) return false;
