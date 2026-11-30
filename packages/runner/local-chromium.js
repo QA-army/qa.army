@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { openLocalChromium, recoverLocalChromium } from "opendevicerouter";
+import { failureReason } from "./failure-reason.js";
 
 const exec = promisify(execFile);
 const ownerFlag = id => "--odr-local-reservation=" + id;
@@ -175,7 +176,13 @@ export function localBrowserProvider(root, ref, signal, onLeaseClosed) {
       request.signal.throwIfAborted();
       if (allocation) throw new Error("Attempt already requested a local browser.");
       allocation = acquireBrowser(root, ref);
-      const session = await allocation;
+      let session;
+      try { session = await allocation; }
+      catch (error) {
+        // e2e wraps provider failures; keep the redacted local cause in the worker log.
+        console.error(JSON.stringify({ event: "browser_lease_error", runId: ref.runId, attemptId: ref.attemptId, reason: failureReason(error) }));
+        throw error;
+      }
       return { id: session.id, cdpEndpoint: session.handle().cdpEndpoint };
     },
     async release(lease) {
