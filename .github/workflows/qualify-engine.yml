@@ -1,0 +1,85 @@
+name: Qualify the MIT engine and durable worker
+on:
+  push:
+    branches: [codex/qualify-oss-engine]
+permissions: {}
+env:
+  ENGINE_SHA: 7e0a9520ccc6425072ae568aa41fff0de65f9041
+  PACKAGING_SHA: 60055aba635d87588a9ad0561e8453213eb70596
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - name: Fetch the engine and the separate install manifests
+        run: |
+          set -euo pipefail
+          git init -q candidate
+          git -C candidate fetch -q --depth=1 https://github.com/QA-army/qa.army.git "$ENGINE_SHA" "$PACKAGING_SHA"
+          git -C candidate checkout -q --detach "$ENGINE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$ENGINE_SHA"
+          mkdir -p release/manifests/apps/ui
+          cd candidate
+          git archive --format=tar.gz "$ENGINE_SHA" > ../release/engine-source.tar.gz
+          for file in package.json package-lock.json apps/ui/package.json; do
+            git show "$PACKAGING_SHA:$file" > "../release/manifests/$file"
+          done
+          for pkg in apps/api apps/worker packages/contracts packages/receipt packages/runner; do
+            git show "$PACKAGING_SHA:$pkg/package.json" | cmp - "$pkg/package.json"
+          done
+          cp -R ../release/manifests/. .
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Resolve pinned dependencies and check each QA.army package origin
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          for pkg in apps/api apps/worker packages/contracts packages/receipt packages/runner; do
+            test "$(realpath "node_modules/@qa-army/${pkg##*/}")" = "$PWD/$pkg"
+          done
+          git diff --exit-code HEAD
+          npm exec -- playwright install --with-deps --only-shell chromium
+          npm run verify:contracts
+          npm run verify:receipt
+          npm run test:api
+      - name: Exercise actual browser playback and worker interruption and restart
+        working-directory: candidate
+        env:
+          QA_ARMY_E2E_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+          TEMPORAL_ADDRESS: 127.0.0.1:7233
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/engine-tools" "$GITHUB_WORKSPACE/proof"
+          curl -fsSL https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/engine-tools/temporal.tar.gz"
+          echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $RUNNER_TEMP/engine-tools/temporal.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/engine-tools/temporal.tar.gz" -C "$RUNNER_TEMP/engine-tools" temporal
+          "$RUNNER_TEMP/engine-tools/temporal" server start-dev --ip 127.0.0.1 --port 7233 --headless > "$RUNNER_TEMP/temporal.log" 2>&1 &
+          daemon=$!
+          trap 'kill "$daemon" || true' EXIT
+          for i in {1..60}; do if "$RUNNER_TEMP/engine-tools/temporal" operator cluster health >/dev/null 2>&1; then break; fi; sleep 1; done
+          "$RUNNER_TEMP/engine-tools/temporal" operator cluster health
+          export QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof"
+          node apps/worker/verify-restart.mjs
+          git diff --exit-code HEAD
+          cd ../release
+          echo "$ENGINE_SHA" > SOURCE
+          echo "$PACKAGING_SHA" > INSTALL_MANIFEST_SOURCE
+          sha256sum engine-source.tar.gz manifests/package*.json manifests/apps/ui/package.json > SHA256SUMS
+      - name: Retain exact engine source, install manifests and verified Run records
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mit-engine-7e0a9520
+          path: |
+            release
+            proof
+          if-no-files-found: error
+          retention-days: 3
