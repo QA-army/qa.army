@@ -260,7 +260,7 @@ For example, after the quickstart, a coverage file can select its first Test and
 }
 ```
 
-A rule can also include a `skills` array of approved Project skill pins in the same `{id, revision}` format. Review a proposal in **Memory → Skill review** before adding its approved revision. The Soldier reads the selected skill as planning data and records its version on the dynamic Run. The browser assertion comes from the selected fact’s observed source. Redelivering an already admitted plan reopens its Runs after archival. A new candidate needs eligible pins.
+A rule can also include a `skills` array of approved Project skill pins in the same `{id, revision}` format. Review a proposal in **Memory → Skill review** before adding its approved revision. The local planner reads the selected skill as planning data and records its version on the dynamic Run. The browser assertion comes from the selected fact’s observed source. Redelivering an already admitted plan reopens its Runs after archival. A new candidate needs eligible pins.
 
 Supply a build record with the canonical `revision` (full Git SHA), `artifactDigest` (SHA-256), `previewUrl` on the approved Project origin, and `diffDigest` (SHA-256 of the exact patch bytes). Bind these to the artifact actually served by the preview. Keep the build record and coverage file outside the candidate's control.
 
@@ -271,3 +271,58 @@ npm run --silent pr:test -- --pr 'owner/repository#42' \
 ```
 
 The API defaults to `http://127.0.0.1:4400`. Set `QA_ARMY_API` for another loopback port. Each result includes the Run and attempt IDs and its canonical Run path. The command reports admission; follow each Run to its receipt to obtain the browser verdict. A retry on the same PR, candidate, diff and coverage reuses admitted Runs, including after a partial submission while the selected revisions remain eligible. If eligibility changes after a partial submission, the command reports the admitted Run paths and stops. A new head or a verified change to the diff produces fresh Runs.
+
+### Test this diff from your coding agent
+
+Point your agent's stdio MCP client at `apps/cli/local-mcp.mjs` in this QA.army OSS checkout after `npm ci`. The agent reads the developer-configured Git checkout, selects saved Tests and approved Project Memory, and submits to the loopback QA.army API. The ordinary local Temporal worker runs the browser. Your editor or coding agent can use its existing model.
+
+Keep the job, build record, coverage file, and context directory outside the PR checkout's control. The build record and coverage file use the formats above. A build record must be refreshed for a different candidate. If a path has no specific rule, an optional top-level `unmatched` object in the trusted coverage file can select approved `memory` pins to create a dynamic Test for those paths. Its assertions still come from the approved sources. Without a fallback, a completely unmatched diff stops for coverage review.
+
+For a host-process API, create a private directory and set `QA_ARMY_PR_CONTEXT_DIR` to its absolute path in the API's environment. For a Compose API, start the ordinary stack first, then enable its read-only context mount. On Linux Docker, the proxy IP below is the exact local bridge gateway for the published loopback API port.
+
+```sh
+export QA_ARMY_PR_CONTEXT_DIR="$HOME/.local/share/qa-army/pr-context"
+mkdir -p -m 700 "$QA_ARMY_PR_CONTEXT_DIR"
+export QA_ARMY_PR_UID="$(id -u)" QA_ARMY_PR_GID="$(id -g)"
+export QA_ARMY_PR_LOOPBACK_PROXY_IP="$(docker inspect "$(docker compose ps -q api)" --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}')"
+docker compose -f compose.yaml -f compose.pr-agent.yaml up -d --wait api
+```
+
+Create a local job JSON. Set the absolute paths, repository-relative PR identity, and full base commit for your Project. The build record supplies the exact head and patch digest.
+
+```json
+{
+  "repository": "/absolute/path/to/app",
+  "pr": "team/app#7",
+  "baseRevision": "0123456789abcdef0123456789abcdef01234567",
+  "candidate": "/absolute/path/to/trusted/build.json",
+  "coverage": "/absolute/path/to/trusted/coverage.json",
+  "contextDirectory": "/absolute/path/to/private/pr-context"
+}
+```
+
+Add this entry to your MCP client's local configuration and ask it to **test this diff**. Set `QA_ARMY_API` to the local API port. The server exposes `inspect_current_diff`, `test_current_diff`, and `read_diff_run`. Inspection returns the selected approved Memory text to your coding agent, so choose the revisions you intend the agent to see. Test Accounts are opaque IDs. Use the Run path and receipt for the browser verdict.
+
+```json
+{
+  "mcpServers": {
+    "qa-army-oss": {
+      "command": "node",
+      "args": ["/absolute/path/to/qa.army/apps/cli/local-mcp.mjs"],
+      "env": {
+        "QA_ARMY_PR_JOB": "/absolute/path/to/trusted/job.json",
+        "QA_ARMY_API": "http://127.0.0.1:4400"
+      }
+    }
+  }
+}
+```
+
+For direct HTTP, prepare the same diff with the CLI. The command writes only the PR identity, immutable candidate, patch digest, counts and selected revision IDs to the private directory. The API accepts the resulting content digest and checks eligibility again before admission.
+
+```sh
+node apps/cli/pr-diff.mjs --pr team/app#7 --diff changes.patch \
+  --candidate build.json --coverage coverage.json --prepare "$QA_ARMY_PR_CONTEXT_DIR" > prepared.json
+jq '{deliveryId}' prepared.json | curl --fail-with-body -sS -H 'Content-Type: application/json' \
+  --data-binary @- "http://127.0.0.1:4400/v1/workspaces/$(jq -r .workspaceId prepared.json)/projects/$(jq -r .projectId prepared.json)/pr-diff-runs"
+```

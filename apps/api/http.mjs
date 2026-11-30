@@ -112,6 +112,16 @@ export function createApiServer({ store, workspaceId, publicOrigin, env = proces
         res.setHeader("allow", Object.keys(route.methods).map((m) => m.toUpperCase()).join(", "));
         throw new Problem(405, "method_not_allowed", "Method is unavailable at this path.");
       }
+      if (op.operationId === "admitPreparedPrDiff") {
+        const host=new URL("http://"+req.headers.host).hostname;
+        const peer=req.socket.remoteAddress?.replace(/^::ffff:/,"");
+        const bridge=env.QA_ARMY_PR_LOOPBACK_PROXY_IP;
+        const approvedBridge=bridge && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)/.test(bridge) && bridge===peer;
+        if ((!approvedBridge && peer!=="127.0.0.1" && peer!=="::1") || origin && !["127.0.0.1","[::1]","localhost"].includes(origin.hostname) ||
+            !["127.0.0.1","[::1]","localhost"].includes(host)) {
+          throw new Problem(403,"origin_denied","Prepared diffs require the loopback API.");
+        }
+      }
       const p = readParams(route, url.pathname.match(route.pattern), op, url.searchParams);
       if (workspaceId && p.workspaceId && workspaceId !== p.workspaceId) throw new Problem(404, "not_found", "The scoped resource does not exist.");
       let body;

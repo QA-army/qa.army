@@ -5,6 +5,9 @@ import { isDeepStrictEqual } from "node:util";
 import { candidateScope, getConfiguredAdapters } from "@qa-army/runner/registry";
 import { validateContract } from "@qa-army/contracts";
 
+import { readPrContext } from "./pr-context.mjs";
+import { admitPrCoverage } from "./pr-coverage.mjs";
+
 export class Problem extends Error {
   constructor(status, code, message) {
     super(message);
@@ -264,7 +267,28 @@ export function operations(store, workspaceId, env) {
     await project(store, p);
     return documents(store, "SELECT document FROM " + table + " WHERE " + belongs + " ORDER BY id,revision DESC", scopeOf(p));
   }
-  return {
+  const actions = {
+    async admitPreparedPrDiff(p,{deliveryId}) {
+      let context;
+      try { context=await readPrContext(env.QA_ARMY_PR_CONTEXT_DIR,deliveryId); }
+      catch { throw notFound(); }
+      if(context.workspaceId!==p.workspaceId || context.projectId!==p.projectId) throw notFound();
+      try {
+        return await admitPrCoverage(context,{
+          readTest: pin=>actions.getTestVersion({...p,testId:pin.id,revision:pin.revision}),
+          facts: id=>actions.listEligibleFacts({...p,id}), skills:id=>actions.listEligibleSkills({...p,id}),
+          engines: actions.listEngines, byKey: key=>actions.listRuns({...p,idempotencyKey:key}),
+          saveTest: test=>actions.saveTestVersion({...p,testId:test.id,revision:test.revision},test),
+          admit: input=>actions.admitRun(p,validateContract("Admission",input)),
+        });
+      } catch(error) {
+        if(error instanceof Problem && !error.partialAdmission?.runs?.length) throw error;
+        // The planner's recovery report contains only canonical Run paths.
+        const paths=error.partialAdmission?.runs.map(run=>run.runPath) ?? [];
+        const prior=error.message.match(/Already admitted: ((?:\/v1\/[A-Za-z0-9_./-]+(?:, )?)+)$/)?.[1];
+        throw conflict("Prepared diff admission is ineligible."+(paths.length||prior?" Already admitted: "+(prior??paths.join(", ")):""));
+      }
+    },
     listEngines: () => engines,
     async listTestAccounts(p) {
       await project(store, p);
@@ -391,4 +415,5 @@ export function operations(store, workspaceId, env) {
       return { workspaceId: row.workspace_id, projectId: row.project_id, runId: p.runId };
     },
   };
+  return actions;
 }
