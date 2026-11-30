@@ -320,9 +320,14 @@ export interface components {
             projectId: string;
             revision: number;
             /** @enum {string} */
-            state: "proposed" | "approved" | "superseded";
+            state: "proposed" | "approved" | "superseded" | "archived";
             text: string;
             sources: components["schemas"]["ContextSource"][];
+            provenance?: {
+                testId: string;
+                testRevision: number;
+                runId?: string;
+            };
         };
         Adapter: {
             name: string;
@@ -440,6 +445,8 @@ export interface components {
             live?: components["schemas"]["Access"];
             replay?: components["schemas"]["Access"];
             lastSequence: number;
+            /** @description Exact immutable Memory documents supplied when this worker claimed the Run. Older Runs may omit this record. */
+            suppliedMemory?: components["schemas"]["Memory"][];
         };
         RunEvent: {
             workspaceId: string;
