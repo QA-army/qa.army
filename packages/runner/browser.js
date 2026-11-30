@@ -6,6 +6,7 @@ import { expect } from "e2e";
 import { openHost } from "e2e/runner";
 import { approvedUrl, readLocalModel, RunnerError } from "./registry.js";
 import { createAttemptScratch, reapAttemptScratch } from "./scratch.js";
+import { captureApprovedObservation, mediaApproval } from "./approved-observation.js";
 import { signInWithTestAccount } from "./test-account.js";
 import { startReplay } from "./replay.js";
 
@@ -46,7 +47,7 @@ async function restrictNetwork(context, origin, scope) {
   };
 }
 
-export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, recordReplay, testAccount, resolveCredentials }, cleanup) {
+export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, recordReplay, test, testAccount, resolveCredentials }, cleanup) {
   const modelConfig = adapter === "midscene" ? localModelConfig(localModel) : undefined;
   const ref = { runId, attemptId };
   let scratch;
@@ -69,11 +70,15 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   const { browser, screen } = session.fixtures;
   const finishReplay = await startReplay(session, recordReplay && !testAccount);
   cleanup.push(() => finishReplay(false));
-  let checkIdentityOnStep = false;
+  let checkIdentityOnStep = false, approval, approvedReplay;
   if (testAccount) {
     await browser.goto(testAccount.loginUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
     const page = surface.page();
-    const landing = await signInWithTestAccount({ page, origin, scope, account: testAccount, resolveCredentials, signal, assertNetwork });
+    const landing = await signInWithTestAccount({ page, origin, scope, account: testAccount, resolveCredentials: async () => {
+      const values = await resolveCredentials();
+      approval = mediaApproval(values, test);
+      return values;
+    }, signal, assertNetwork });
     if (landing) {
       await page.goto(landing, { waitUntil: "domcontentloaded", timeout: 15000 });
       assertNetwork();
@@ -88,7 +93,10 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   let model;
   async function observe(step) {
     const target = scope.target(step.url);
-    await browser.goto(target, { waitUntil: "domcontentloaded", timeout: 15000 });
+    const navigation = { waitUntil: "domcontentloaded", timeout: 15000 };
+    let response;
+    if (approval) response = await surface.page().goto(target, navigation);
+    else await browser.goto(target, navigation);
     assertNetwork();
     const page = surface.page();
     const assertTarget = () => {
@@ -122,9 +130,12 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
       }
     }
     assertTarget();
-    const screenshot = testAccount ? undefined : await page.screenshot({ timeout: 5000 });
+    const approved = matches && approval ? await captureApprovedObservation({ page, response, url: target, approval,
+      account: testAccount, step, scratchPath: scratch.path, recordReplay, signal }) : undefined;
+    approvedReplay = approved?.replay;
+    const screenshot = testAccount ? approved?.screenshot : await page.screenshot({ timeout: 5000 });
     assertTarget();
-    return { matches, screenshot, observedUrl: page.url() };
+    return { matches, screenshot, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined };
   }
-  return { observe, finishReplay };
+  return { observe, finishReplay: retain => approvedReplay && retain ? approvedReplay : finishReplay(retain) };
 }

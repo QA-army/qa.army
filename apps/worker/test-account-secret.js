@@ -28,7 +28,7 @@ export async function resolveLocalCredentials(store, account) {
         typeof value.username !== "string" || !value.username || value.username.length > 320 ||
         typeof value.password !== "string" || !value.password || value.password.length > 1024 ||
         /[\u0000\r\n]/.test(value.username + value.password)) throw new Error();
-    return { username: value.username, password: value.password };
+    return { username: value.username, password: value.password, approvedObservation: value.approvedObservation };
   } catch {
     throw new Error("Test Account secret is unavailable or does not match its scope.");
   } finally {

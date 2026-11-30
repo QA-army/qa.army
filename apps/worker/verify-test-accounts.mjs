@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -33,6 +34,8 @@ const resources = [];
 const originalStore = process.env.QA_ARMY_TEST_ACCOUNT_SECRETS_DIR;
 let work, workerError, apiserver, server, ui, chrome, temporal;
 let foreignRequests = 0, posts = 0, authenticatedPages = 0;
+const reviewedHtml = "<!doctype html><html><head><title>Members</title></head><body><h1>Signed into staging</h1><p>Private orders are ready</p></body></html>";
+let servedHtml = reviewedHtml;
 const turn = randomUUID();
 const digest = text => createHash("sha256").update(text).digest("hex");
 async function serve(server) {
@@ -80,7 +83,8 @@ try {
       res.writeHead(303, { location:"/protected", "set-cookie":"qa_session="+session+"; HttpOnly; SameSite=Strict; Path=/" }).end();
     } else if (req.url === "/protected" && req.headers.cookie === "qa_session="+session) {
       authenticatedPages++;
-      res.end("<h1>Signed into staging</h1><p>Private orders are ready</p>");
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(servedHtml);
     } else res.writeHead(req.url === "/protected" ? 401 : 404).end();
   });
   target = await serve(server);
@@ -109,7 +113,12 @@ try {
   await page.getByText("Staging shopper",{exact:true}).first().waitFor();
   const [account] = await request("GET",project+"/test-accounts",200);
   assert.match(account.id,/^tac_[a-f0-9]{32}$/);
-  await writeFile(join(fixtureRoot,account.id+".json"),JSON.stringify({workspaceId,projectId,loginOrigin:target,username,password}),{mode:0o600});
+  const secretPath = join(fixtureRoot, account.id + ".json");
+  async function exportCredentials(html) {
+    const approvedObservation = {testId: "orders", testRevision: 2, stepId: "see-orders", documentSha256: digest(html)};
+    await writeFile(secretPath, JSON.stringify({workspaceId, projectId, loginOrigin: target, username, password, approvedObservation}), {mode: 0o600});
+  }
+  await exportCredentials(reviewedHtml);
   await page.getByLabel("Saved Test",{exact:true}).selectOption("orders");
   await page.getByLabel("Test Account",{exact:true}).selectOption(account.id);
   await page.getByRole("button",{name:"Save Test revision"}).click();
@@ -123,7 +132,7 @@ try {
   work = runWorker({store:schema,address,taskQueue,signal:stop.signal}).catch(error => { workerError=error; });
   temporal = await Connection.connect({address});
   const client = new Client({connection:temporal});
-  async function witness(testId, testRevision, key, verdict) {
+  async function witness(testId, testRevision, key, verdict, expectedMedia = ["transcript"]) {
     const admission = {workspaceId,projectId,testId,testRevision,contextDigest:test.contextDigest,memoryRevisions:[],candidate,engine,spend:{unit:"run",units:0,reservationId:key},idempotencyKey:key};
     const run = await request("POST",project+"/runs",202,admission);
     const url = project+"/runs/"+run.runId;
@@ -133,32 +142,69 @@ try {
     });
     const receipt = await request("GET",url+"/receipt",200);
     assert.equal(receipt.verdict,verdict,JSON.stringify(receipt.steps.map(s=>({status:s.status,observed:s.observed}))));
+    assert.deepEqual(receipt.evidence.map(item => item.kind).sort(), [...expectedMedia].sort());
     const files = new Map();
     for (const item of receipt.evidence) {
       const media = await fetch(url+"/evidence/"+item.id);
       assert.equal(media.status,200);
       const bytes=Buffer.from(await media.arrayBuffer());
       assert.ok(protectedValues.every(v=>!bytes.includes(Buffer.from(v))),"Credentials in retained evidence");
-      assert.equal(item.kind,"transcript");
       files.set(item.file,bytes);
-      await retain(verdict+"-"+item.file,bytes);
+      await retain(key+"-"+item.file,bytes);
     }
     const integrity=verifyReceiptBytes(receipt,candidate,files);
     assert.equal(integrity.integrity,"verified");
+    const firstFile = receipt.evidence[0].file;
+    const modified = new Map(files);
+    const modifiedBytes = Buffer.from(files.get(firstFile));
+    modifiedBytes[0] ^= 1;
+    modified.set(firstFile, modifiedBytes);
+    assert.throws(() => verifyReceiptBytes(receipt, candidate, modified), /Hash or size mismatch/);
     assert.equal(receipt.cleanup,"complete");
     const workflowId="qa-army/"+run.runId+"/"+run.attemptId;
     const workflow=client.workflow.getHandle(workflowId);
     await workflow.result();
     const history=await workflow.fetchHistory();
     assert.ok(safe(JSON.stringify(history)),"Credentials in workflow history");
-    await retain(verdict+"-receipt.json",JSON.stringify(receipt,null,2));
-    return {url,runId:run.runId,workflowId,verdict,steps:receipt.steps.map(s=>s.status),accountId:receipt.admission.testAccountId,evidence:receipt.evidence.map(e=>e.kind),integrity,cleanup:receipt.cleanup};
+    await retain(key+"-receipt.json",JSON.stringify(receipt,null,2));
+    return {url,runId:run.runId,workflowId,verdict,steps:receipt.steps.map(s=>s.status),accountId:receipt.admission.testAccountId,evidence:receipt.evidence.map(e=>e.kind),integrity,tamperingRejected:true,cleanup:receipt.cleanup};
   }
-  const authenticated = await witness("orders",2,"account-authenticated","passed");
+  const authenticated = await witness("orders",2,"account-authenticated","passed", ["screenshot", "transcript", "video"]);
   assert.equal(authenticated.accountId,account.id); assert.equal(posts,1); assert.ok(authenticatedPages>0);
   await page.goto(uiOrigin+"/run/"+authenticated.runId);
   await page.getByText("Check protected orders",{exact:true}).first().waitFor();
+  const photo = page.getByRole("img", {name: /Screenshot for step/});
+  await photo.waitFor({state: "visible"});
+  await photo.evaluate(image => image.decode());
+  const screenshot = await photo.evaluate(image => ({width: image.naturalWidth, height: image.naturalHeight}));
+  assert.ok(screenshot.width > 0 && screenshot.height > 0);
+  const video = page.locator("#run-media video");
+  await video.waitFor({state: "visible"});
+  const replay = await video.evaluate(async video => {
+    video.muted = true;
+    const presented = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Replay presented no frame")), 10000);
+      video.requestVideoFrameCallback(() => { clearTimeout(timeout); resolve(); });
+    });
+    await video.play();
+    await presented;
+    const result = {width: video.videoWidth, height: video.videoHeight};
+    video.pause();
+    return result;
+  });
+  assert.ok(replay.width > 0 && replay.height > 0);
   if (retained) await page.screenshot({path:join(retained,"authenticated-run.png")});
+
+  // Even when this page still satisfies the Test, a changed target cannot inherit approval.
+  servedHtml = reviewedHtml.replace("</body>", "<p>Private account screen</p></body>");
+  const changed = await witness("orders", 2, "changed-response", "passed");
+
+  // An exact digest alone cannot approve a form or credential-bearing body for recording.
+  servedHtml = reviewedHtml.replace("</body>", "<form><label>Account<input value='" + username + "'></label></form></body>");
+  await exportCredentials(servedHtml);
+  const sensitive = await witness("orders", 2, "sensitive-form", "passed");
+  servedHtml = reviewedHtml;
+  await exportCredentials(reviewedHtml);
   const {revoked,...metadata}=account;
   const rejectedId="tac_"+randomUUID().replaceAll("-","");
   const foreignInput={...metadata,id:rejectedId,loginUrl:foreign+"/signin",allowedOrigins:[foreign]};
@@ -167,7 +213,7 @@ try {
   await request("PUT",project+"/test-accounts/"+rejectedId,200,wrong);
   await request("PUT",project+"/tests/orders/versions/3",200,{...test,revision:3,testAccountId:rejectedId});
   const refused=await witness("orders",3,"account-wrong-origin","error");
-  assert.equal(posts,1); assert.equal(foreignRequests,0);
+  assert.equal(posts,3); assert.equal(foreignRequests,0);
   const rejected=await request("GET",refused.url,200);
   assert.match(rejected.steps[0].observed,/outside the approved/i);
   const revokedAccount=await request("DELETE",project+"/test-accounts/"+account.id,200);
@@ -177,7 +223,8 @@ try {
     workspaceId,projectId,testId:"orders",testRevision:2,contextDigest:test.contextDigest,memoryRevisions:[],
     candidate,engine,spend:{unit:"run",units:0,reservationId:"revoked"},idempotencyKey:"new-after-revocation",
   });
-  const result={authenticated,refused,authenticatedPosts:posts,authenticatedPageReads:authenticatedPages,offOriginRequests:foreignRequests,
+  const sourceRevision=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8", cwd:fileURLToPath(new URL("../..", import.meta.url))}).trim();
+  const result={sourceRevision,authenticated,refused,changedResponse:changed,sensitiveForm:sensitive,screenshot,replay,authenticatedPosts:posts,authenticatedPageReads:authenticatedPages,offOriginRequests:foreignRequests,
     forbiddenRegistrationStatus:422,revokedAdmissionRefused:true,scope:workspaceId,customerPath:"Workspace → Test Accounts → new Test revision → API admission → Temporal → e2e → Run page",
     capturedAt:new Date().toISOString()};
   await retain("witness.json",JSON.stringify(result,null,2)+"\n");

@@ -59,20 +59,21 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       const files = [];
       let status = "skipped";
       let observed;
-      let observedUrl;
+      let observedUrl, approvedDocumentSha256;
       if (signal?.aborted) state = "cancelled";
       if (state === "passed") {
         try {
           if (!browser) {
             const selection = validateSelection(run, test, project);
             checkTestAccount(test, testAccount, project, run.admission.engine.adapter.name, selection.scope);
-            browser = await openBrowserAttempt({ ...selection, signal, localModel, testAccount, resolveCredentials,
+            browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials,
               recordReplay: recordReplay && run.admission.engine.adapter.capabilities.includes("replay"),
               adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId }, cleanup);
           }
           const result = await browser.observe(instruction);
           signal?.throwIfAborted();
           observedUrl = new URL(result.observedUrl);
+          approvedDocumentSha256 = result.approvedDocumentSha256;
           if (result.screenshot) files.push(evidenceFile(run, instruction, sequence, "screenshot", result.screenshot));
           status = result.matches ? "passed" : "failed";
           observed = result.matches ? "Expected text was visible." : "Expected text was not visible.";
@@ -84,7 +85,9 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
             ? error.message : "Browser, model, or evidence collection failed.";
         }
         const transcript = test.testAccountId ? [
-          observed, "Protected observation. Account-bound page pixels, replay and URL are withheld.",
+          observed, approvedDocumentSha256
+            ? "Protected observation. Only the approved post-login assertion was captured. HTML SHA-256 " + approvedDocumentSha256 + ". Login pixels and URL are withheld."
+            : "Protected observation. Account-bound page pixels, replay and URL are withheld.",
         ].join("\n") : observedUrl ? [
           observed, "Observed URL (query and fragment withheld): " + observedUrl.origin + observedUrl.pathname,
           "Full observed URL SHA-256: " + createHash("sha256").update(observedUrl.href).digest("hex")
