@@ -1,11 +1,13 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, describeFailure, type Memory, type Project, type TestVersion } from '../lib/api';
-  import { formatTime, pathWithin, shortDigest } from '../lib/model';
-  import { follow, workspaceHref, type ProjectTab } from '../lib/router.svelte';
+  import { api, describeFailure, type Memory, type Project, type Run, type TestVersion } from '../lib/api';
+  import { formatTime, pathWithin, runLabel, shortDigest } from '../lib/model';
+  import { follow, router, runHref, workspaceHref, type ProjectTab } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
+  import TestComposer from './TestComposer.svelte';
+  import TestRunForm from './TestRunForm.svelte';
   import RunsList from './RunsList.svelte';
   import TestAccountsPanel from './TestAccountsPanel.svelte';
   import MemoryPanel from './MemoryPanel.svelte';
@@ -16,6 +18,11 @@
   let tests = $state<Load<TestVersion[]>>({ state: 'loading' });
   let memory = $state<Load<Memory[]>>({ state: 'loading' });
 
+  let runs = $state<Run[] | null | undefined>(undefined);
+  const sortedRuns = $derived(runs ? [...runs].sort((a,b) => b.createdAt.localeCompare(a.createdAt) || b.runId.localeCompare(a.runId)) : []);
+  async function afterSave(test: TestVersion) {
+    await loadTests(); router.go(workspaceHref(project.workspaceId, project.id, test.id));
+  }
   async function loadTests() {
     tests = { state: 'loading' };
     try { tests = { state: 'ready', value: await api.listTests(project.workspaceId, project.id) }; }
@@ -109,17 +116,19 @@
       {#if tests.state === 'ready'}<span class="overline">{latest.length}</span>{/if}
     </div>
     <div class="panel__body">
+      <TestComposer {project} onSaved={afterSave} />
       {#if tests.state === 'loading'}
         <Notice kind="loading" title="Loading saved Tests…" />
       {:else if tests.state === 'failed'}
         <Notice kind={tests.failure.kind} title={tests.failure.title} detail={tests.failure.detail} onRetry={loadTests} />
       {:else if latest.length === 0}
-        <Notice kind="empty" title="No saved Tests in this Project yet." detail="Save an immutable Test version through the local API or CLI, then refresh." />
+        <Notice kind="empty" title="No saved Tests in this Project yet." detail="Choose New Test to save your first check." />
       {:else}
         <ul class="tests">
           {#each latest as versions (versions[0]?.id)}
             {@const test = versions[0]!}
             {@const selected = test.id === testId}
+            {@const last = sortedRuns.find(run => run.admission.testId === test.id)}
             <li class="test" class:test--selected={selected}>
               <div class="test__head">
                 <div>
@@ -128,6 +137,10 @@
                 </div>
                 <a class="button" href={selected ? workspaceHref(project.workspaceId, project.id) : workspaceHref(project.workspaceId, project.id, test.id)} onclick={follow}>{selected ? 'Show all Runs' : 'Runs of this Test'}</a>
               </div>
+              {#if last}
+                <a href={runHref(last.runId)} onclick={follow}><StatusBadge size="sm" prefix={'Latest Run · r' + last.admission.testRevision} label={runLabel(last.state)} /></a>
+              {:else if runs !== undefined}<span class="muted small">{runs ? 'No Runs yet' : 'Latest Run unavailable'}</span>{/if}
+              {#key test.revision}<TestRunForm {test} {project} previous={sortedRuns[0]?.admission.candidate ?? null} />{/key}
               <p class="test__verifies">
                 Verifies {test.steps.length === 1 ? 'that' : `${test.steps.length} steps:`}
                 {#each test.steps as step, index (step.id)}{index > 0 ? '; ' : ''}<span class="mono">{pathWithin(step.url, project.origin)}</span> shows “{step.expectedText}”{/each}.
@@ -154,7 +167,7 @@
     </div>
   </section>
 
-  <RunsList workspaceId={project.workspaceId} projectId={project.id} {testId} testName={selectedTest?.name ?? null} {testNames} />
+  <RunsList workspaceId={project.workspaceId} projectId={project.id} {testId} testName={selectedTest?.name ?? null} {testNames} onRuns={rows => { runs = rows; }} />
   {/if}
 </section>
 

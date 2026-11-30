@@ -16,6 +16,8 @@ export type TestAccountInput = Schemas["TestAccountInput"];
 export type TestVersion = Schemas["TestVersion"];
 export type Memory = Schemas["Memory"];
 export type Run = Schemas["Run"];
+export type Admission = Schemas["Admission"];
+export type Candidate = Schemas["Candidate"];
 export type RunEvent = Schemas["RunEvent"];
 export type Receipt = Schemas["Receipt"];
 export type Evidence = Schemas["Evidence"];
@@ -121,6 +123,11 @@ export const api = {
   listMemory: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/memory", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/memory`, {}, signal),
+  listEngines: () => request<Ok<"/v1/engines", "get">>("/v1/engines"),
+  submitRun: (admission: Admission) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "post">>(
+      `/v1/workspaces/${seg(admission.workspaceId)}/projects/${seg(admission.projectId)}/runs`,
+      { method: "POST", body: JSON.stringify(admission) }),
   listRuns: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs`, {}, signal),
