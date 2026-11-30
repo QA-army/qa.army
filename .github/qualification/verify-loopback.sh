@@ -22,6 +22,7 @@ for _ in $(seq 1 90); do
 done
 temporal operator cluster health
 export QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/accounts" QA_ARMY_MEMORY_OUT="$QA_PROOF/memory"
+QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/workspace" npm run verify:workspace-submit
 npm run verify:test-accounts
 node apps/worker/verify-memory.mjs
 QA_ARMY_MEMORY_OUT="$QA_PROOF/skills" node apps/worker/verify-memory.mjs --skills

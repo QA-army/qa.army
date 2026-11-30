@@ -4,7 +4,7 @@ on:
     branches: [codex/qualify-public-compose-d3beb07]
 permissions: {}
 env:
-  CANDIDATE_SHA: 0f6456b952b55f5acfddc2d9b7b8872c65b143cb
+  CANDIDATE_SHA: 1729cc9c64a33437b5e16d7ac7399f05496ec2ca
 jobs:
   qualify:
     runs-on: ubuntu-24.04
@@ -41,7 +41,7 @@ jobs:
       - name: Store the public Linux transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa-army-transport-0f6456b9-linux-amd64
+          name: qa-army-transport-1729cc9c-linux-amd64
           path: transport/
           compression-level: 0
           retention-days: 1
@@ -50,7 +50,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: compose-evidence-0f6456b9-linux-amd64
+          name: compose-evidence-1729cc9c-linux-amd64
           path: proof/
           retention-days: 3
           if-no-files-found: warn
@@ -62,7 +62,7 @@ jobs:
       - name: Download only the transport artifact onto this fresh runner
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qa-army-transport-0f6456b9-linux-amd64
+          name: qa-army-transport-1729cc9c-linux-amd64
           path: transport
       - name: Verify archive, load images, and exercise the customer journey with image pulls disabled
         env:
@@ -121,6 +121,8 @@ jobs:
             exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env -i HOME="$3" PATH="$4" PLAYWRIGHT_BROWSERS_PATH="$5" QA_PROOF="$6" bash "$7"
           ' -- "$(id -u)" "$(id -g)" "$clean_home" "$tools_dir:$(dirname "$(command -v node)"):/usr/bin:/bin:/usr/sbin:/sbin" "$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP" "$GITHUB_WORKSPACE/proof-scripts/.github/qualification/verify-loopback.sh"
           mkdir "$GITHUB_WORKSPACE/tab-receipts"
+          cp "$RUNNER_TEMP/workspace/journey.json" "$GITHUB_WORKSPACE/tab-receipts/workspace.json"
+          cp "$RUNNER_TEMP/workspace/groups.json" "$GITHUB_WORKSPACE/tab-receipts/groups.json"
           cp "$RUNNER_TEMP/accounts/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
           cp "$RUNNER_TEMP/memory/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
           cp "$RUNNER_TEMP/skills/journey.json" "$GITHUB_WORKSPACE/tab-receipts/skills.json"
@@ -129,7 +131,7 @@ jobs:
       - name: Retain synthetic journey summaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: project-tabs-0f6456b9-linux-amd64
+          name: project-tabs-1729cc9c-linux-amd64
           path: tab-receipts/
           retention-days: 3
           if-no-files-found: error
