@@ -164,7 +164,23 @@ async function saveVersion(db, p, body, type) {
   await db.query("INSERT INTO " + table + "(workspace_id,project_id,id,revision,document) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [...keys, JSON.stringify(body)]);
   const { document } = await first(db, "SELECT document FROM " + table + " WHERE " + belongs + " AND id=$3 AND revision=$4", keys);
   if (!isDeepStrictEqual(body, document)) throw conflict("This revision already identifies different immutable content.");
+  if (type === "TestVersion") {
+    await db.query(`INSERT INTO qa_test_group_memberships(workspace_id,project_id,test_id,group_id)
+      SELECT workspace_id,project_id,$3,id FROM qa_test_groups WHERE ` + belongs +
+      " AND is_default ON CONFLICT(workspace_id,project_id,test_id) DO NOTHING", [...scopeOf(p), body.id]);
+  }
   return document;
+}
+
+async function readGroups(db, p, id = null) {
+  const { rows } = await db.query(`SELECT g.id,g.name,g.description,g.is_default,
+      COALESCE(array_agg(m.test_id ORDER BY m.test_id) FILTER (WHERE m.test_id IS NOT NULL), ARRAY[]::text[]) AS tests
+    FROM qa_test_groups g LEFT JOIN qa_test_group_memberships m
+      ON m.workspace_id=g.workspace_id AND m.project_id=g.project_id AND m.group_id=g.id
+    WHERE g.workspace_id=$1 AND g.project_id=$2 AND ($3::text IS NULL OR g.id=$3)
+    GROUP BY g.workspace_id,g.project_id,g.id ORDER BY g.is_default DESC,g.name,g.id`, [...scopeOf(p), id]);
+  return rows.map(row => ({ id: row.id, workspaceId: p.workspaceId, projectId: p.projectId, name: row.name,
+    ...(row.description ? { description: row.description } : {}), isDefault: row.is_default, testIds: row.tests }));
 }
 
 async function admit(db, p, body, engines) {
@@ -291,6 +307,29 @@ export function operations(store, workspaceId, env) {
       }
     },
     listEngines: () => engines,
+    async listTestGroups(p) { await project(store, p); return readGroups(store, p); },
+    putTestGroup: (p, body) => store.transaction(async db => {
+      await project(db,p);
+      const name = body.name.trim(), description = body.description?.trim() || null;
+      if (!name) throw invalid("A Test Group name is required.");
+      await db.query("INSERT INTO qa_test_groups(workspace_id,project_id,id,name,description) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+        [...scopeOf(p), p.groupId, name, description]);
+      const [group] = await readGroups(db, p, p.groupId);
+      if (!group || group.name !== name || (group.description ?? null) !== description) throw conflict("This Test Group ID identifies different content.");
+      return group;
+    }),
+    assignTestGroup: (p, body) => store.transaction(async db => {
+      const scope = scopeOf(p);
+      const group = await first(db, "SELECT id FROM qa_test_groups WHERE " + belongs + " AND id=$3", [...scope, body.groupId]);
+      if (!group) throw notFound();
+      const current = await first(db, "SELECT group_id FROM qa_test_group_memberships WHERE " + belongs + " AND test_id=$3 FOR UPDATE", [...scope,p.testId]);
+      if (!current) throw notFound();
+      if (current.group_id !== body.groupId) {
+        if (body.previousGroupId !== current.group_id) throw conflict("The Test moved to another group. Refresh before moving it.");
+        await db.query("UPDATE qa_test_group_memberships SET group_id=$4 WHERE " + belongs + " AND test_id=$3", [...scope,p.testId,body.groupId]);
+      }
+      return body;
+    }),
     async listTestAccounts(p) {
       await project(store, p);
       const { rows } = await store.query("SELECT document,revoked FROM qa_test_accounts WHERE " + belongs +
@@ -349,6 +388,8 @@ export function operations(store, workspaceId, env) {
         if (!ws) throw notFound();
         const row = await first(db, "INSERT INTO qa_projects(workspace_id,id,document) VALUES($1,$2,$3) ON CONFLICT(workspace_id,id) DO UPDATE SET document=excluded.document WHERE qa_projects.document->>'origin'=excluded.document->>'origin' RETURNING document", [...scopeOf(p), JSON.stringify(document)]);
         if (!row) throw conflict("A registered Project origin is immutable.");
+        await db.query(`INSERT INTO qa_test_groups(workspace_id,project_id,id,name,is_default)
+          VALUES($1,$2,$3,'Default',true) ON CONFLICT DO NOTHING`, [...scopeOf(p), "tgr_" + randomUUID().replaceAll("-","")]);
         return row.document;
       });
     },

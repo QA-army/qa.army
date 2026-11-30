@@ -4,7 +4,7 @@ The self-hosted web UI for a local QA.army deployment. It is a Svelte 5 and Vite
 
 ## Pages
 
-- `/workspace` lists Workspaces and Projects. A Project shows its observed vocabulary with sources, each saved Test with the text every step expects and where that text was observed, and its Runs.
+- `/workspace` lists Workspaces and Projects. A Project shows its observed vocabulary with sources, each saved Test with the text every step expects and where that text was observed, and its Runs. Select a Project Test Group or create one with **New group**. **All Tests** shows the full Project. Each row lets you move its Test to another group. Choose **New Test** to save a named assertion with its observed page text and an optional Test Account. Choose **Run Test**, confirm the Git revision, artifact SHA-256 and preview URL from your build record, then select **Start Run**. A retry after a lost response reopens the same Run. The latest Run verdict links to its evidence on each Test.
 - `/run/:runId` resolves the Run's authorized location with `GET /v1/runs/{runId}/location` and then reads the scoped Run. It follows `getRunEvents` with the exclusive `after` cursor, reads the snapshot again after a reconnect and deduplicates events by attempt and sequence. A reload or deep link restores the same Run.
 
 Verdict, evidence, replay, live view, receipt and cleanup each have their own state. A passed Run can still have its replay finalizing or evidence unavailable. Loading, empty, unavailable, not-found and access-denied responses render distinctly, so a failed read never looks like an empty list or a successful Run.

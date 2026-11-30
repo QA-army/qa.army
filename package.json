@@ -26,6 +26,7 @@
     "quickstart": "node docs/quickstart/first-run.mjs",
     "check:ui": "npm run check --workspace @qa-army/ui",
     "build:ui": "npm run build --workspace @qa-army/ui",
+    "verify:workspace-submit": "node apps/worker/verify-workspace-submission.mjs",
     "verify:test-accounts": "node apps/worker/verify-test-accounts.mjs",
     "pr:test": "node apps/cli/pr-diff.mjs",
     "verify:pr-diff": "node apps/cli/verify-pr-diff.mjs",

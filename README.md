@@ -80,6 +80,10 @@ Step 1 passed: expected "All checks passed" observed "Expected text was visible.
 Run passed in 1.0s · evidence ready · replay ready · receipt available
 ```
 
+### Save and run a Test in the Workspace
+
+Open a Project in the Workspace and select a Test Group. Use **New Test** to save an assertion grounded in an observation of your target. Choose **Run Test**, enter the matching build revision, artifact digest and preview URL, then select **Start Run**. Each Test in the group shows its latest Run result. Open that Run to inspect what passed or failed.
+
 ## Inspect the Run
 
 Open the printed `/run/<runId>` link. The Run page shows:
