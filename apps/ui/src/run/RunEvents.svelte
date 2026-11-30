@@ -6,10 +6,10 @@
   const attempts = $derived(new Set(events.map((event) => event.attemptId)).size);
 </script>
 
-<details class="panel events">
-  <summary class="panel__head"><h2>Event log</h2><span class="overline">{events.length} event{events.length === 1 ? '' : 's'} · cursor {events.at(-1)?.sequence ?? 0} of {lastSequence}</span></summary>
+<div class="events">
+  <p class="events__head overline">{events.length} event{events.length === 1 ? '' : 's'} · cursor {events.at(-1)?.sequence ?? 0} of {lastSequence}</p>
   {#if events.length === 0}
-    <p class="panel__body muted">No events received yet.</p>
+    <p class="events__empty muted">No events received yet.</p>
   {:else}
     <div class="scroll">
       <table>
@@ -30,14 +30,11 @@
       </table>
     </div>
   {/if}
-</details>
+</div>
 
 <style>
-  .events summary { cursor: pointer; list-style: none; }
-  .events summary::-webkit-details-marker { display: none; }
-  .events summary h2::before { content: '▸ '; color: var(--muted); }
-  .events[open] summary h2::before { content: '▾ '; }
-  .events:not([open]) summary { border-bottom: 0; }
+  .events__head { padding: 10px 16px 6px; }
+  .events__empty { padding: 0 16px 16px; font-size: 13px; }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { position: sticky; top: 0; padding: 6px 12px; background: var(--surface-subtle); color: var(--muted); font: 500 11px / 1.4 var(--font-mono); letter-spacing: 0.08em; text-align: left; text-transform: uppercase; }

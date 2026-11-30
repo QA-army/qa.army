@@ -11,11 +11,10 @@ const ebml = Buffer.from("1a45dfa3", "hex");
 const webmType = Buffer.from("4282847765626d", "hex");
 
 export async function startReplay(session, enabled) {
-  const unavailable = { position: () => undefined, finish: async () => undefined };
-  if (!enabled) return unavailable;
+  if (!enabled) return async () => undefined;
   const app = session.fixtures.app;
   try { await app.startRecording({ name: "replay" }); }
-  catch { return unavailable; }
+  catch { return async () => undefined; }
 
   let expired = false, stopped;
   const started = performance.now();
@@ -28,7 +27,9 @@ export async function startReplay(session, enabled) {
     if (!retain || expired || performance.now() - started > maxMs || segments.length !== 1 || !segments[0].path) return;
     return readBoundedReplay(join(session.artifactsDir, "recordings"), segments[0].path);
   }
-  return { finish, position: () => expired ? undefined : Math.floor(performance.now() - started) };
+  // Position on this recording's clock, for step-linked seeking. Undefined once recording stopped.
+  finish.offsetMs = () => stopped || expired ? undefined : Math.max(0, Math.round(performance.now() - started));
+  return finish;
 }
 
 export async function readBoundedReplay(directory, filePath) {

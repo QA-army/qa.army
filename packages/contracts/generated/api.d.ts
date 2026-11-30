@@ -522,8 +522,8 @@ export interface components {
             status: "pending" | "running" | "passed" | "failed" | "error" | "skipped" | "unknown";
             observed?: string;
             evidenceIds: string[];
-            /** @description Offset from the start of this attempt’s recording when the step began. Omitted when no recording position was observed. */
-            replayStartMs?: number;
+            /** @description Milliseconds from the start of this attempt's replay recording to the start of this step, measured on the runner's recording clock. Omitted when no replay was recording; older Runs omit it. */
+            replayOffsetMs?: number;
         };
         Evidence: {
             id: string;

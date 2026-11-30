@@ -11,17 +11,16 @@
   type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'failed'; failure: ReturnType<typeof describeFailure> };
   let workspaces = $state<Load<Workspace[]>>({ state: 'loading' });
   let view = $state<Load<WorkspaceView>>({ state: 'loading' });
-  let heading = $state<HTMLElement>();
+  let heading = $state<HTMLElement | null>(null);
 
   async function loadWorkspaces() {
     workspaces = { state: 'loading' };
     try {
       const list = await api.listWorkspaces();
       workspaces = { state: 'ready', value: list };
-      const route = router.route;
-      if (route.name === 'workspace' && !route.workspaceId && list.length === 1 && list[0]) {
-        router.go(workspaceHref(list[0].id), { replace: true });
-      }
+      // One Workspace is the common self-hosted case: open it directly.
+      const only = list[0];
+      if (!workspaceId && list.length === 1 && only) router.go(workspaceHref(only.id), { replace: true });
     } catch (error) {
       workspaces = { state: 'failed', failure: describeFailure(error, 'the Workspace list') };
     }
@@ -32,12 +31,8 @@
     try {
       const value = await api.getWorkspace(id);
       view = { state: 'ready', value };
-      const route = router.route;
-      const allProjects = new URLSearchParams(window.location.search).get('view') === 'projects';
-      if (route.name === 'workspace' && route.workspaceId === id && !route.projectId && !allProjects &&
-        value.projects.length === 1 && value.projects[0]) {
-        router.go(workspaceHref(id, value.projects[0].id), { replace: true });
-      }
+      const only = value.projects[0];
+      if (!projectId && value.projects.length === 1 && only) router.go(workspaceHref(id, only.id), { replace: true });
     } catch (error) {
       view = { state: 'failed', failure: describeFailure(error, 'this Workspace') };
     }
@@ -45,21 +40,20 @@
 
   onMount(() => {
     if (workspaceId) void loadView(workspaceId); else void loadWorkspaces();
-    if (router.route.name === 'workspace') heading?.focus();
+    heading?.focus();
   });
 
-  const project = $derived(view.state === 'ready' ? view.value.projects.find((item) => item.id === projectId) : undefined);
-  const allProjectsHref = $derived(workspaceId ? workspaceHref(workspaceId) + '&view=projects' : workspaceHref());
+  const project = $derived(view.state === 'ready' ? view.value.projects.find((item) => item.id === projectId) ?? null : null);
   $effect(() => {
-    if (router.route.name !== 'workspace') return;
     const name = view.state === 'ready' ? view.value.workspace.name : 'Workspace';
-    document.title = [project?.name, name, 'QA.army'].filter(Boolean).join(' · ');
+    document.title = `${project ? `${project.name} · ` : ''}${name} · QA.army`;
   });
 </script>
 
 <main id="main" class="workspace">
   {#if !workspaceId}
     <header class="page-head">
+      <p class="overline">Workspace</p>
       <h1 tabindex="-1" bind:this={heading}>Choose a Workspace</h1>
     </header>
     {#if workspaces.state === 'loading'}
@@ -67,11 +61,11 @@
     {:else if workspaces.state === 'failed'}
       <Notice kind={workspaces.failure.kind} title={workspaces.failure.title} detail={workspaces.failure.detail} onRetry={loadWorkspaces} />
     {:else if workspaces.value.length === 0}
-      <Notice kind="empty" title="No Workspaces yet" detail="Save a Workspace through the local API, then reload this page." />
+      <Notice kind="empty" title="No Workspaces yet." detail="Save a Workspace through the local API or CLI (PUT /v1/workspaces/{workspaceId}), then reload this page." />
     {:else}
       <ul class="choices">
         {#each workspaces.value as item (item.id)}
-          <li><a class="choice" href={workspaceHref(item.id)} onclick={follow}>{item.name}</a></li>
+          <li><a class="choice" href={workspaceHref(item.id)} onclick={follow}><strong>{item.name}</strong></a></li>
         {/each}
       </ul>
     {/if}
@@ -85,67 +79,67 @@
     {:else if view.state === 'failed'}
       <Notice kind={view.failure.kind} title={view.failure.title} detail={view.failure.detail} onRetry={() => workspaceId && loadView(workspaceId)} />
     {:else}
-      <section class="projects" aria-label="Workspace Projects">
-        {#if !project}
-          <nav class="project-index" aria-label="Workspace pages">
-            <a href={allProjectsHref} onclick={follow} aria-current="page">All Projects</a>
-          </nav>
+      <div class="layout">
+        {#if view.value.projects.length}
+          <label class="project-select">Project
+            <select value={projectId ?? ''} onchange={event => router.go(workspaceHref(workspaceId, event.currentTarget.value))}>
+              {#if !projectId}<option value="">Choose a Project</option>{/if}
+              {#each view.value.projects as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+            </select>
+          </label>
         {/if}
-        {#if projectId && !project}
-          <Notice kind="missing" title="Project unavailable" detail="Choose a Project from this Workspace." />
-        {/if}
-        {#if view.value.projects.length === 0}
-          <Notice kind="empty" title="No Projects yet" detail="Save a Project through the local API." />
-        {:else}
-          <ul class="project-list">
-            {#each view.value.projects as item (item.id)}
-              {@const selected = item.id === project?.id}
-              <li class="project" class:project--selected={selected}>
-                <header class="project-head">
-                  <h2>
-                    <a href={selected ? allProjectsHref : workspaceHref(workspaceId, item.id)} onclick={follow}
-                      aria-expanded={selected} aria-controls={'workspace-project-panel-' + item.id}>
-                      <span class="chevron" aria-hidden="true"></span>{item.name}
-                    </a>
-                  </h2>
-                  <p class="mono muted">{item.origin}</p>
-                </header>
-                <div id={'workspace-project-panel-' + item.id} hidden={!selected}>
-                  {#if selected}<ProjectPanel project={item} {testId} {groupId} {tab} {allProjectsHref} />{/if}
-                </div>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
+        <nav class="projects panel" aria-labelledby="projects-heading">
+          <div class="panel__head"><h2 id="projects-heading">Projects</h2><span class="overline">{view.value.projects.length}</span></div>
+          {#if view.value.projects.length === 0}
+            <p class="panel__body muted">This Workspace has no Projects yet. Save one through the local API or CLI.</p>
+          {:else}
+            <ul>
+              {#each view.value.projects as item (item.id)}
+                <li>
+                  <a href={workspaceHref(workspaceId, item.id)} onclick={follow} aria-current={item.id === projectId ? 'page' : undefined}>
+                    <strong>{item.name}</strong>
+                    <span class="mono muted">{item.origin}</span>
+                  </a>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </nav>
+        <div class="detail">
+          {#if project}
+            {#key project.id}<ProjectPanel {project} {testId} {groupId} {tab} />{/key}
+          {:else if projectId}
+            <Notice kind="missing" title="That Project is not in this Workspace." detail={`No Project with id ${projectId} is visible to you here. Choose one from the list.`} />
+          {:else if view.value.projects.length > 0}
+            <Notice kind="empty" title="Choose a Project to see its saved Tests and Runs." />
+          {/if}
+        </div>
+      </div>
     {/if}
   {/if}
 </main>
 
 <style>
-  .workspace { max-width: 1080px; margin: 0 auto; padding: 32px 24px 56px; }
-  .page-head { display: grid; gap: 4px; margin-bottom: 20px; }
-  .projects { display: grid; gap: 12px; }
-  .project-index { border-bottom: 1px solid var(--line-soft); }
-  .project-index a { display: inline-flex; padding: 10px 2px; color: var(--ink); text-decoration: none; box-shadow: inset 0 -2px var(--focus); font-weight: 600; }
-  .choices, .project-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
-  .choices { max-width: 540px; }
-  .choice { display: block; padding: 12px 16px; border: 1px solid var(--line-soft); background: var(--surface); color: var(--ink); text-decoration: none; }
+  .project-select { display:none; }
+  .workspace { max-width: 1280px; margin: 0 auto; padding: 32px 24px 64px; }
+  .page-head { display: grid; gap: 4px; margin-bottom: 24px; }
+  .choices { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-width: 560px; }
+  .choice { display: grid; gap: 2px; padding: 12px 16px; background: var(--surface-raised); border: 1px solid var(--line-soft); color: var(--ink); text-decoration: none; }
   .choice:hover { border-color: var(--line); }
-  .project { min-width: 0; border: 1px solid var(--line-soft); background: var(--surface); }
-  .project--selected { border-top: 2px solid var(--primary); }
-  .project-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; padding: 12px 16px; }
-  .project-head h2 { margin: 0; color: var(--ink); font: 600 18px / 1.3 var(--font-display); }
-  .project-head a { display: inline-flex; align-items: center; gap: 10px; min-height: 28px; color: inherit; text-decoration: none; }
-  .project-head a:hover { text-decoration: underline; }
-  .project-head p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
-  .chevron { width: 7px; height: 7px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); }
-  a[aria-expanded='true'] .chevron { transform: rotate(45deg); }
-  @media (max-width: 640px) {
-    .workspace { padding: 20px 12px 40px; }
-    .page-head { margin-bottom: 14px; }
-    .project-head { display: grid; gap: 0; padding: 6px 12px 8px; }
-    .project-head a { min-height: 36px; }
-    .project-head p { padding-left: 17px; }
+  .layout { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 24px; align-items: start; }
+  .projects ul { margin: 0; padding: 0; list-style: none; }
+  .projects li + li { border-top: 1px solid var(--line-soft); }
+  .projects a { display: grid; gap: 2px; padding: 12px 16px; color: var(--ink); text-decoration: none; }
+  .projects a:hover { background: var(--surface-subtle); }
+  .projects a[aria-current='page'] { background: var(--progress-surface); box-shadow: inset 3px 0 0 var(--primary); }
+  .projects a[aria-current='page'] strong { color: var(--ink); }
+  .detail { min-width: 0; }
+  @media (max-width: 860px) {
+    .project-select { display:flex; align-items:center; gap:12px; font-size:14px; font-weight:600; }
+    .project-select select { max-width:100%; min-width:0; padding:7px 10px; border:1px solid var(--line); border-radius:0; color:var(--ink); background:var(--surface); }
+    .project-select + .projects { display:none; }
+    .page-head { margin-bottom:12px; }
+    .workspace { padding: 20px 16px 48px; }
+    .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   }
 </style>

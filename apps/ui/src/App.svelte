@@ -6,11 +6,6 @@
 
   let { synthetic = false }: { synthetic?: boolean } = $props();
   const route = $derived(router.route);
-  const workspace = $derived(router.workspace);
-  function openRun(node: HTMLDialogElement) {
-    node.showModal();
-    return { destroy: () => node.close() };
-  }
 </script>
 
 <a class="skip" href="#main">Skip to content</a>
@@ -24,22 +19,13 @@
   </nav>
 </header>
 
-{#if workspace}
-  {#key workspace.workspaceId}
-    <WorkspacePage workspaceId={workspace.workspaceId} projectId={workspace.projectId} testId={workspace.testId} groupId={workspace.groupId} tab={workspace.tab} />
+{#if route.name === 'workspace'}
+  {#key `${route.workspaceId}`}
+    <WorkspacePage workspaceId={route.workspaceId} projectId={route.projectId} testId={route.testId} groupId={route.groupId} tab={route.tab} />
   {/key}
-{/if}
-{#if route.name === 'run'}
-  {#key route.runId}
-    {#if workspace}
-      <dialog class="workbench" aria-label="Run detail" use:openRun oncancel={(event) => { event.preventDefault(); router.closeRun(workspaceHref()); }}>
-        <RunPage runId={route.runId} inDialog />
-      </dialog>
-    {:else}
-      <RunPage runId={route.runId} />
-    {/if}
-  {/key}
-{:else if route.name === 'notfound'}
+{:else if route.name === 'run'}
+  {#key route.runId}<RunPage runId={route.runId} />{/key}
+{:else}
   <main id="main" class="missing" tabindex="-1">
     <h1>Page not found</h1>
     <p>No QA.army page lives at <code>{route.path}</code>.</p>
@@ -48,10 +34,6 @@
 {/if}
 
 <style>
-  dialog.workbench { width: min(1440px, calc(100vw - 48px)); max-width: none; height: calc(100dvh - 48px); max-height: none; padding: 0; margin: auto; color: var(--text); background: var(--background); border: 1px solid var(--line); overscroll-behavior: contain; }
-  .workbench::backdrop { background: rgb(11 11 14 / 48%); }
-  :global(body:has(dialog.workbench[open])) { overflow: hidden; }
-  @media (max-width: 700px) { dialog.workbench { width: 100%; height: 100dvh; border: 0; } }
   .skip { position: absolute; left: 8px; top: -48px; z-index: 10; padding: 8px 12px; background: var(--ink); color: var(--background); }
   .skip:focus { top: 8px; }
   .synthetic { padding: 8px 16px; background: var(--warning-surface); color: var(--warning); font-size: 14px; border-bottom: 1px solid var(--warning); }
