@@ -710,10 +710,14 @@ export interface components {
             description?: string;
             isDefault: boolean;
             testIds: string[];
+            membershipRevisions: {
+                [key: string]: number;
+            };
         };
         TestGroupAssignment: {
             groupId: string;
             previousGroupId: string;
+            previousRevision: number;
         };
     };
     responses: never;

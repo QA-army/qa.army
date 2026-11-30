@@ -83,7 +83,7 @@
               <td class="runs__status"><StatusBadge size="sm" label={runLabel(run.state)} prefix="Run status" /></td>
               <td class="runs__test">
                 <a href={runHref(run.runId)} onclick={follow}>{title(run)}</a>
-                <span class="mono muted">{run.runId} · revision {run.admission.testRevision}</span>
+                <span class="mono muted">Revision {run.admission.testRevision}</span>
                 <span class="muted small">{stepCount(run)}</span>
               </td>
               <td class="runs__candidate mono" title={run.admission.candidate.revision}>{shortDigest(run.admission.candidate.revision, 10)}</td>

@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS qa_test_group_memberships (
   PRIMARY KEY(workspace_id, project_id, test_id),
   FOREIGN KEY(workspace_id, project_id, group_id) REFERENCES qa_test_groups(workspace_id, project_id, id)
 );
+ALTER TABLE qa_test_group_memberships ADD COLUMN IF NOT EXISTS membership_revision integer NOT NULL DEFAULT 1 CHECK (membership_revision > 0);
 -- Upgrade an existing store without changing Test revisions, Run snapshots or receipts.
 INSERT INTO qa_test_groups(workspace_id,project_id,id,name,is_default)
 SELECT workspace_id,id,'tgr_' || replace(gen_random_uuid()::text,'-',''),'Default',true FROM qa_projects p

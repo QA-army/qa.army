@@ -18,6 +18,7 @@
     finally { busy = false; }
   }
 </script>
+<div class="picker">
 <nav aria-label="Test Groups">
   <a href={href(null)} onclick={follow} aria-current={!groupId ? 'page' : undefined}>All Tests</a>
   {#each groups as group (group.id)}
@@ -35,9 +36,11 @@
 {:else}
   <button class="button" onclick={() => {creating = true; name = ''; draftId = 'tgr_' + crypto.randomUUID().replaceAll('-', '');}}>New group</button>
 {/if}
+</div>
 {#if error}<p role="alert">{error}</p>{/if}
 <style>
-  nav, form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .picker { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; justify-content:space-between; }
+  nav, form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   nav a { display:inline-flex; gap:7px; align-items:center; padding:7px 10px; color:var(--ink); text-decoration:none; border:1px solid var(--line-soft); }
   a[aria-current] { border-color:var(--line); box-shadow:inset 0 -2px var(--primary); }
   span { color:var(--muted); font-family:var(--font-mono); }

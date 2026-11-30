@@ -65,7 +65,7 @@
     {:else}
       <ul class="choices">
         {#each workspaces.value as item (item.id)}
-          <li><a class="choice" href={workspaceHref(item.id)} onclick={follow}><strong>{item.name}</strong><span class="mono muted">{item.id}</span></a></li>
+          <li><a class="choice" href={workspaceHref(item.id)} onclick={follow}><strong>{item.name}</strong></a></li>
         {/each}
       </ul>
     {/if}
@@ -80,6 +80,14 @@
       <Notice kind={view.failure.kind} title={view.failure.title} detail={view.failure.detail} onRetry={() => workspaceId && loadView(workspaceId)} />
     {:else}
       <div class="layout">
+        {#if view.value.projects.length}
+          <label class="project-select">Project
+            <select value={projectId ?? ''} onchange={event => router.go(workspaceHref(workspaceId, event.currentTarget.value))}>
+              {#if !projectId}<option value="">Choose a Project</option>{/if}
+              {#each view.value.projects as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+            </select>
+          </label>
+        {/if}
         <nav class="projects panel" aria-labelledby="projects-heading">
           <div class="panel__head"><h2 id="projects-heading">Projects</h2><span class="overline">{view.value.projects.length}</span></div>
           {#if view.value.projects.length === 0}
@@ -112,6 +120,7 @@
 </main>
 
 <style>
+  .project-select { display:none; }
   .workspace { max-width: 1280px; margin: 0 auto; padding: 32px 24px 64px; }
   .page-head { display: grid; gap: 4px; margin-bottom: 24px; }
   .choices { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-width: 560px; }
@@ -126,6 +135,10 @@
   .projects a[aria-current='page'] strong { color: var(--ink); }
   .detail { min-width: 0; }
   @media (max-width: 860px) {
+    .project-select { display:flex; align-items:center; gap:12px; font-size:14px; font-weight:600; }
+    .project-select select { max-width:100%; min-width:0; padding:7px 10px; border:1px solid var(--line); border-radius:0; color:var(--ink); background:var(--surface); }
+    .project-select + .projects { display:none; }
+    .page-head { margin-bottom:12px; }
     .workspace { padding: 20px 16px 48px; }
     .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   }

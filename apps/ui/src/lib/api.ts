@@ -116,9 +116,9 @@ export const api = {
     `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`),
   saveTestGroup: (project: Project, id: string, body: Schemas["TestGroupInput"]) => request<TestGroup>(
     `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/test-groups/${seg(id)}`, { method: "PUT", body: JSON.stringify(body) }),
-  assignTestGroup: (project: Project, testId: string, groupId: string, previousGroupId: string) => request<Schemas["TestGroupAssignment"]>(
+  assignTestGroup: (project: Project, testId: string, groupId: string, previousGroupId: string, previousRevision: number) => request<Schemas["TestGroupAssignment"]>(
     `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/tests/${seg(testId)}/group`,
-    { method: "PUT", body: JSON.stringify({ groupId, previousGroupId }) }),
+    { method: "PUT", body: JSON.stringify({ groupId, previousGroupId, previousRevision }) }),
   listTests: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests`, {}, signal),
