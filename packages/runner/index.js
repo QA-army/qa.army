@@ -7,7 +7,9 @@ import { checkTestAccount } from "./test-account.js";
 import { openBrowserAttempt } from "./browser.js";
 import { approvedUrl, candidateScope, getAdapter, RunnerError } from "./registry.js";
 export { getAdapter } from "./registry.js";
-export { reapAttemptScratch } from "./scratch.js";
+import { localBrowserEvidence } from "./local-chromium.js";
+export { localBrowserEvidence };
+export { recoverInterruptedBrowser, reapAttemptScratch } from "./scratch.js";
 
 function validateSelection(run, test, project) {
   const admission = run.admission;
@@ -52,7 +54,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
   const evidence = [];
   let state = "passed";
   let cleanupState = "complete";
-  let browser;
+  let browser, lifecycle;
   try {
     for (const [index, instruction] of test.steps.entries()) {
       const sequence = index + 1;
@@ -66,7 +68,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           if (!browser) {
             const selection = validateSelection(run, test, project);
             checkTestAccount(test, testAccount, project, run.admission.engine.adapter.name, selection.scope);
-            browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials,
+            browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials, onLeaseClosed: receipt => { lifecycle = receipt; },
               recordReplay: recordReplay && run.admission.engine.adapter.capabilities.includes("replay"),
               adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId }, cleanup);
           }
@@ -118,6 +120,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       }
     }
   }
+  if (lifecycle) evidence.push(localBrowserEvidence(run, lifecycle));
   if (state === "passed" && cleanupState === "error") state = "error";
   if (signal?.aborted) state = "cancelled";
   return { state, steps, evidence, cleanupState, replayState: evidence.some(file => file.descriptor.kind === "video") ? "ready" : "unavailable" };

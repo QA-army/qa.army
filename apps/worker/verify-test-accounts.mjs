@@ -142,7 +142,7 @@ try {
     });
     const receipt = await request("GET",url+"/receipt",200);
     assert.equal(receipt.verdict,verdict,JSON.stringify(receipt.steps.map(s=>({status:s.status,observed:s.observed}))));
-    assert.deepEqual(receipt.evidence.map(item => item.kind).sort(), [...expectedMedia].sort());
+    assert.deepEqual(receipt.evidence.filter(item => item.id !== "local-browser-lease").map(item => item.kind).sort(), [...expectedMedia].sort());
     const files = new Map();
     for (const item of receipt.evidence) {
       const media = await fetch(url+"/evidence/"+item.id);
@@ -152,6 +152,13 @@ try {
       files.set(item.file,bytes);
       await retain(key+"-"+item.file,bytes);
     }
+    const odr = JSON.parse(files.get("local-browser-lease.txt"));
+    assert.equal(odr.route.provider, "local-chromium");
+    assert.equal(odr.closure.status, "verified");
+    assert.equal(odr.usage.usd_estimate, 0);
+    assert.equal(odr.health.screenshots_ok, 0, "The lifecycle driver must never probe account pixels.");
+    assert.equal(odr.timings_ms.first_frame, undefined);
+    assert.doesNotMatch(JSON.stringify(odr), /devtools|ws:\/\/|cdpEndpoint|user-data-dir/i);
     const integrity=verifyReceiptBytes(receipt,candidate,files);
     assert.equal(integrity.integrity,"verified");
     const firstFile = receipt.evidence[0].file;
