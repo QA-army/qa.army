@@ -140,6 +140,8 @@ try {
     const handle = client.workflow.getHandle(workflowId);
     await handle.result();
     const history = await handle.fetchHistory();
+    const workflowType = history.events.find(event => event.workflowExecutionStartedEventAttributes)?.workflowExecutionStartedEventAttributes.workflowType.name;
+    assert.equal(workflowType, "testRunWorkflow");
     assert.ok(history.events.some(event => event.activityTaskCompletedEventAttributes));
     const files = new Map();
     for (const item of receipt.evidence) {
@@ -158,7 +160,7 @@ try {
         assert.equal(name, basename(name)); await writeFile(join(dest, "evidence", name), bytes, { mode: 0o600 });
       }
     }
-    return { kind: row.kind, testId: row.testId, runId: row.runId, workflowId, verdict: receipt.verdict, receiptSha256: sha(JSON.stringify(receipt)), cleanup: receipt.cleanup };
+    return { kind: row.kind, testId: row.testId, runId: row.runId, workflowId, workflowType, verdict: receipt.verdict, receiptSha256: sha(JSON.stringify(receipt)), cleanup: receipt.cleanup };
   }
   const result = [];
   let approvedSkill;

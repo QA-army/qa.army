@@ -133,15 +133,16 @@ try {
   const engine = (await request("GET",api+"/v1/engines",200)).find(e=>e.adapter.name==="e2e");
   const candidate = {revision:digest("account example revision").slice(0,40),artifactDigest:digest("account example artifact"),previewUrl:target+"/"};
   const taskQueue = "test-accounts-"+turn;
-  work = runWorker({store:schema,address,taskQueue,signal:stop.signal}).catch(error => { workerError=error; });
   temporal = await Connection.connect({address});
   const client = new Client({connection:temporal});
+  function admissionFor(testId, testRevision, key) {
+    return {workspaceId,projectId,testId,testRevision,contextDigest:test.contextDigest,memoryRevisions:[],candidate,engine,spend:{unit:"run",units:0,reservationId:key},idempotencyKey:key};
+  }
   async function witness(testId, testRevision, key, verdict, expectedMedia = ["transcript"]) {
-    const admission = {workspaceId,projectId,testId,testRevision,contextDigest:test.contextDigest,memoryRevisions:[],candidate,engine,spend:{unit:"run",units:0,reservationId:key},idempotencyKey:key};
-    const run = await request("POST",project+"/runs",202,admission);
+    const run = await request("POST",project+"/runs",202,admissionFor(testId, testRevision, key));
     return verifyRun(run, candidate, key, verdict, expectedMedia);
   }
-  async function verifyRun(run, candidate, key, verdict, expectedMedia) {
+  async function verifyRun(run, candidate, key, verdict, expectedMedia, expectedType = "testRunWorkflow") {
     const url = project+"/runs/"+run.runId;
     await waitFor(async () => {
       const state = await request("GET",url,200);
@@ -172,11 +173,22 @@ try {
     const workflow=client.workflow.getHandle(workflowId);
     await workflow.result();
     const history=await workflow.fetchHistory();
+    const start = history.events.find(event => event.workflowExecutionStartedEventAttributes)?.workflowExecutionStartedEventAttributes;
+    const workflowType = start?.workflowType?.name;
+    assert.equal(workflowType, expectedType);
+    assert.deepEqual(history.events.flatMap(event => event.activityTaskScheduledEventAttributes?.activityType?.name ?? []), ["executeAttempt", "finalizeAttempt"]);
     assert.ok(safe(JSON.stringify(history)),"Credentials in workflow history");
     await retain(key+"-receipt.json",JSON.stringify(receipt,null,2));
-    return {url,runId:run.runId,workflowId,verdict,steps:receipt.steps.map(s=>s.status),accountId:receipt.admission.testAccountId,evidence:receipt.evidence.map(e=>e.kind),integrity,tamperingRejected:true,cleanup:receipt.cleanup};
+    return {url,runId:run.runId,workflowId,workflowType,verdict,steps:receipt.steps.map(s=>s.status),accountId:receipt.admission.testAccountId,evidence:receipt.evidence.map(e=>e.kind),integrity,tamperingRejected:true,cleanup:receipt.cleanup};
   }
-  const authenticated = await witness("orders",2,"account-authenticated","passed", ["screenshot", "transcript", "video"]);
+  // Simulate an old dispatcher that reached Temporal and lost the outbox acknowledgement.
+  const pending = await request("POST", project+"/runs", 202, admissionFor("orders", 2, "account-authenticated"));
+  const ref = { runId: pending.runId, attemptId: pending.attemptId };
+  await client.workflow.start("qaRun", {
+    taskQueue, workflowId: "qa-army/"+ref.runId+"/"+ref.attemptId, args:[ref], workflowIdReusePolicy:"REJECT_DUPLICATE",
+  });
+  work = runWorker({store:schema,address,taskQueue,signal:stop.signal}).catch(error => { workerError=error; });
+  const authenticated = await verifyRun(pending, candidate, "account-authenticated", "passed", ["screenshot", "transcript", "video"], "qaRun");
   assert.equal(authenticated.accountId,account.id); assert.equal(posts,1); assert.ok(authenticatedPages>0);
   await page.goto(uiOrigin+"/run/"+authenticated.runId);
   await page.getByText("Check protected orders",{exact:true}).first().waitFor();

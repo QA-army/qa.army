@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { Client, Connection } from "@temporalio/client";
 import { PGlite } from "@electric-sql/pglite";
 import { chromium } from "playwright";
 import { preview } from "vite";
@@ -50,7 +51,7 @@ const address = process.env.TEMPORAL_ADDRESS || "127.0.0.1:7233";
 const worker = runWorker({ store, address, taskQueue, signal: controller.signal, dispatchInterval: 100 });
 let workerFailure;
 worker.catch((e) => { workerFailure = e; });
-let vite, browser;
+let vite, browser, temporal;
 async function api(method, path, data, expected = 200) {
   const response = await fetch(apiBase + path, { method, headers: data ? { "content-type": "application/json" } : {}, body: data ? JSON.stringify(data) : undefined });
   const result = await response.json();
@@ -185,13 +186,19 @@ try {
   assert.equal(await page.getByText(correctedFact,{exact:true}).count(),0);
   if (out) await page.screenshot({path:join(out,"original-run.png"),fullPage:true});
   assert.deepEqual((await api("GET",runPath(first.runId))).suppliedMemory,first.suppliedMemory);
-  const evidence = {status:"passed", kind: proposal.kind ?? "fact", provenance: proposal.provenance,candidateRevision:revision,store:"PGlite",workflow:"qaRun",taskQueue,sourceRunId:sourceRun.runId,
+  temporal = await Connection.connect({address});
+  const historyClient = new Client({connection: temporal});
+  const workflowId = "qa-army/"+first.runId+"/"+first.attemptId;
+  const workflow = (await historyClient.workflow.getHandle(workflowId).describe()).type;
+  assert.equal(workflow, "testRunWorkflow");
+  const evidence = {status:"passed", kind: proposal.kind ?? "fact", provenance: proposal.provenance,candidateRevision:revision,store:"PGlite",workflow,workflowId,taskQueue,sourceRunId:sourceRun.runId,
     projectId,workspaceId,testId,memoryId:proposal.id,original:{runId:first.runId,attemptId:first.attemptId,pin:first.admission.memoryRevisions,state:first.state},
     corrected:{runId:second.runId,attemptId:second.attemptId,pin:second.admission.memoryRevisions,state:second.state},
     explicitlyDenied:["modified approval","stale revision write","unrelated source Run","unapproved revision","superseded pin","archived pin"],assertions:["two real browser Runs received distinct approved revisions","refresh preserved original Run after archival","Test and Run provenance resolved in Project scope"]};
   console.log(JSON.stringify(evidence,null,2));
   if(out) await writeFile(join(out,"journey.json"),JSON.stringify(evidence,null,2)+"\n");
 } finally {
+  await temporal?.close();
   await browser?.close();
   if(vite) await stop(vite.httpServer);
   controller.abort();
