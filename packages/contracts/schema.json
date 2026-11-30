@@ -1409,7 +1409,8 @@
         "projectId",
         "name",
         "isDefault",
-        "testIds"
+        "testIds",
+        "membershipRevisions"
       ],
       "properties": {
         "id": {
@@ -1443,6 +1444,13 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
           }
+        },
+        "membershipRevisions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
         }
       }
     },
@@ -1451,7 +1459,8 @@
       "additionalProperties": false,
       "required": [
         "groupId",
-        "previousGroupId"
+        "previousGroupId",
+        "previousRevision"
       ],
       "properties": {
         "groupId": {
@@ -1461,6 +1470,10 @@
         "previousGroupId": {
           "type": "string",
           "pattern": "^tgr_[0-9a-f]{32}$"
+        },
+        "previousRevision": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

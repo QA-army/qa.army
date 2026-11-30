@@ -70,9 +70,20 @@ try {
   await page.getByLabel("Test name",{exact:true}).fill("Inventory availability");
   await page.getByLabel("Page URL",{exact:true}).fill(target+"/");
   await page.getByLabel("Observed page text",{exact:true}).fill("Inventory is available");
+  const assignmentPath = "**/tests/*/group";
+  await page.route(assignmentPath, async route => {
+    const assigned = await route.fetch();
+    assert.equal(assigned.status(), 200);
+    return route.abort("connectionreset");
+  }, {times:1});
   await page.getByRole("button",{name:"Save Test",exact:true}).click();
+  await page.getByRole("button",{name:"Retry save",exact:true}).waitFor();
+  const [pendingTest] = await call(scope+"/tests");
+  await page.reload();
+  await page.getByRole("button",{name:"Retry save",exact:true}).click();
   await page.getByRole("heading",{name:"Inventory availability",exact:true}).waitFor();
   const [saved]=await call(scope+"/tests");assert.equal(saved.name,"Inventory availability");
+  assert.equal(saved.id,pendingTest.id);assert.equal((await call(scope+"/tests")).length,1);
   assert.equal(saved.steps[0].source.digest,hash("Inventory is available"));
   const testUrl=page.url();
   assert.equal(new URL(testUrl).searchParams.get("group"),group.id);
@@ -93,6 +104,7 @@ try {
   await page.getByRole("button",{name:"Start Run",exact:true}).dblclick();
   await page.getByRole("button",{name:"Retry submission",exact:true}).waitFor();
   assert.equal(requests.length,1);
+  await call(scope+"/tests/"+saved.id+"/versions/2","PUT",{...saved, revision:2});
   await page.reload();
   await page.getByRole("button",{name:"Retry submission",exact:true}).click();
   await page.waitForURL("**/run/*");
@@ -142,9 +154,10 @@ try {
   await call(otherScope,"PUT",{id:"elsewhere",workspaceId:"local",name:"Second Project",origin:target});
   const [foreignGroup]=await call(otherScope+"/test-groups");
   const moveUrl=scope+"/tests/"+second.id+"/group";
-  const wrong=await fetch(moveUrl,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({previousGroupId:defaultGroup.id,groupId:foreignGroup.id})});
+  const wrong=await fetch(moveUrl,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({previousGroupId:defaultGroup.id,previousRevision:1,groupId:foreignGroup.id})});
   assert.equal(wrong.status,404);
   const otherWorkspace=await fetch(api+"/v1/workspaces/foreign/projects/stock/test-groups");assert.equal(otherWorkspace.status,404);
+  await page.locator("li.test").filter({has:page.getByRole("heading",{name:"Stockroom heading",exact:true})}).getByText("Test details",{exact:true}).click();
   await page.getByRole("combobox",{name:"Test Group for Stockroom heading",exact:true}).selectOption(group.id);
   await groupsNav.getByRole("link",{name:/^Inventory checks 2$/}).click();
   await page.reload();
@@ -156,12 +169,23 @@ try {
   await page.waitForURL("**/run/*");await page.locator(".step--failed").waitFor();
   const redId=page.url().split("/").at(-1), redReport=await call(scope+"/runs/"+redId);
   assert.equal(redReport.admission.testId,second.id);assert.equal(redReport.state,"failed");
-  await page.goto(testUrl);await page.reload();
+  await page.getByRole("navigation",{name:"Breadcrumb"}).getByRole("link",{name:"Stockroom heading"}).click();
+  assert.equal(new URL(page.url()).searchParams.get("group"),group.id);
+  await page.reload();
   await secondRow.getByRole("link",{name:/Latest Run.*Failed/i}).waitFor();
   await page.locator("li.test").filter({has:page.getByRole("heading",{name:"Inventory availability",exact:true})}).getByRole("link",{name:/Latest Run.*Passed/i}).waitFor();
   const finalGroups=await call(scope+"/test-groups");
   assert.deepEqual(finalGroups.find(g=>g.id===group.id).testIds.sort(),[saved.id,second.id].sort());
-  const groupEvidence={groupId:group.id,assignedTests:[saved.id,second.id],foreignProjectAssignmentRejected:wrong.status,foreignWorkspaceRead:otherWorkspace.status,
+  // A delayed move must not win after the Test moved away and returned.
+  const originalMove = {previousGroupId:defaultGroup.id, previousRevision:1, groupId:group.id};
+  await call(moveUrl, "PUT", originalMove);
+  await call(moveUrl, "PUT", {previousGroupId:group.id, previousRevision:2, groupId:defaultGroup.id});
+  const staleMove = await fetch(moveUrl, {method:"PUT", headers:{"content-type":"application/json"}, body:JSON.stringify(originalMove)});
+  assert.equal(staleMove.status, 409);
+  const refreshed = (await call(scope+"/test-groups")).find(item=>item.id===defaultGroup.id);
+  assert.equal(refreshed.membershipRevisions[second.id], 3);
+  await call(moveUrl, "PUT", {...originalMove, previousRevision:3});
+  const groupEvidence={delayedMoveStatus:staleMove.status, groupId:group.id,assignedTests:[saved.id,second.id],foreignProjectAssignmentRejected:wrong.status,foreignWorkspaceRead:otherWorkspace.status,
     latestChecks:{[saved.id]:{runId:run.runId,state:"passed"},[second.id]:{runId:redId,state:redReport.state}},immutableRevisions:(await call(scope+"/tests")).length};
   await retain("groups.json",JSON.stringify(groupEvidence,null,2));
   if(keep){

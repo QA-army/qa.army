@@ -174,13 +174,14 @@ async function saveVersion(db, p, body, type) {
 
 async function readGroups(db, p, id = null) {
   const { rows } = await db.query(`SELECT g.id,g.name,g.description,g.is_default,
-      COALESCE(array_agg(m.test_id ORDER BY m.test_id) FILTER (WHERE m.test_id IS NOT NULL), ARRAY[]::text[]) AS tests
+      COALESCE(array_agg(m.test_id ORDER BY m.test_id) FILTER (WHERE m.test_id IS NOT NULL), ARRAY[]::text[]) AS tests,
+      COALESCE(jsonb_object_agg(m.test_id,m.membership_revision) FILTER (WHERE m.test_id IS NOT NULL), '{}'::jsonb) AS membership_revisions
     FROM qa_test_groups g LEFT JOIN qa_test_group_memberships m
       ON m.workspace_id=g.workspace_id AND m.project_id=g.project_id AND m.group_id=g.id
     WHERE g.workspace_id=$1 AND g.project_id=$2 AND ($3::text IS NULL OR g.id=$3)
     GROUP BY g.workspace_id,g.project_id,g.id ORDER BY g.is_default DESC,g.name,g.id`, [...scopeOf(p), id]);
   return rows.map(row => ({ id: row.id, workspaceId: p.workspaceId, projectId: p.projectId, name: row.name,
-    ...(row.description ? { description: row.description } : {}), isDefault: row.is_default, testIds: row.tests }));
+    ...(row.description ? { description: row.description } : {}), isDefault: row.is_default, testIds: row.tests, membershipRevisions: row.membership_revisions }));
 }
 
 async function admit(db, p, body, engines) {
@@ -322,12 +323,15 @@ export function operations(store, workspaceId, env) {
       const scope = scopeOf(p);
       const group = await first(db, "SELECT id FROM qa_test_groups WHERE " + belongs + " AND id=$3", [...scope, body.groupId]);
       if (!group) throw notFound();
-      const current = await first(db, "SELECT group_id FROM qa_test_group_memberships WHERE " + belongs + " AND test_id=$3 FOR UPDATE", [...scope,p.testId]);
+      const current = await first(db, "SELECT group_id,membership_revision FROM qa_test_group_memberships WHERE " + belongs + " AND test_id=$3 FOR UPDATE", [...scope,p.testId]);
       if (!current) throw notFound();
-      if (current.group_id !== body.groupId) {
-        if (body.previousGroupId !== current.group_id) throw conflict("The Test moved to another group. Refresh before moving it.");
-        await db.query("UPDATE qa_test_group_memberships SET group_id=$4 WHERE " + belongs + " AND test_id=$3", [...scope,p.testId,body.groupId]);
+      const { groupId, previousGroupId, previousRevision } = body;
+      const currentRevision = current.membership_revision;
+      if (current.group_id === groupId && (currentRevision === previousRevision || currentRevision === previousRevision + 1)) return body;
+      if (current.group_id !== previousGroupId || currentRevision !== previousRevision) {
+        throw conflict("The Test group assignment changed. Refresh before moving it.");
       }
+      await db.query("UPDATE qa_test_group_memberships SET group_id=$4,membership_revision=membership_revision+1 WHERE " + belongs + " AND test_id=$3", [...scope,p.testId,groupId]);
       return body;
     }),
     async listTestAccounts(p) {

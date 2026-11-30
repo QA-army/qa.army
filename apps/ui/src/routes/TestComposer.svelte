@@ -1,14 +1,43 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { api, ApiError, describeFailure, type Project, type TestVersion, type TestAccount } from '../lib/api';
   let { project, groupId, onSaved }: { project: Project; groupId: string | null; onSaved: (test: TestVersion, groupId: string | null) => Promise<void> } = $props();
   let open = $state(false), busy = $state(false);
   let name = $state(''), pageUrl = $state(''), expected = $state(''), accountId = $state('');
   let accounts = $state<TestAccount[]>([]), error = $state(''), accountError = $state('');
-  let chosenGroup: string | null = null;
-  let draft = $state<TestVersion | null>(null);
+  let chosenGroup = $state<string | null>(null);
+  let draft = $state<TestVersion | null>(null), restored = $state(false);
+  // One unacknowledged first revision per Workspace and Project. It holds the immutable Test body
+  // (account reference by id only) and the group chosen when it was frozen.
+  const storageKey = $derived(['qa-army-test-draft', project.workspaceId, project.id].join('/'));
   const digest = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
     (byte) => byte.toString(16).padStart(2, '0')).join('');
+  function forget() {
+    try { sessionStorage.removeItem(storageKey); } catch { /* storage unavailable */ }
+    draft = null; restored = false;
+  }
+  onMount(() => {
+    let stored: string | null = null;
+    try { stored = sessionStorage.getItem(storageKey); } catch { return; }
+    if (!stored) return;
+    try {
+      const record: { test: TestVersion; groupId: string | null } = JSON.parse(stored);
+      const test = record.test, step = test?.steps?.[0];
+      if (test.workspaceId !== project.workspaceId || test.projectId !== project.id || test.revision !== 1 ||
+          typeof test.id !== 'string' || !test.id || !step || (record.groupId !== null && typeof record.groupId !== 'string') ||
+          (test.testAccountId !== undefined && typeof test.testAccountId !== 'string')) throw new Error();
+      draft = test; chosenGroup = record.groupId; restored = true;
+      name = test.name; pageUrl = step.url; expected = step.expectedText; accountId = test.testAccountId ?? '';
+      void begin();
+      error = 'The last save has no acknowledgement. Retry to finish saving this Test' +
+        (record.groupId ? ' and its Test Group assignment' : '') + '. The retry uses the original Test ID.';
+    } catch {
+      void begin();
+      error = 'An unsaved Test from before a refresh could not be read. Check Saved Tests before creating it again.';
+      try { sessionStorage.removeItem(storageKey); } catch { /* storage unavailable */ }
+    }
+  });
 
   async function begin() {
     open = true; error = ''; accountError = '';
@@ -32,13 +61,17 @@
         draft = { id: crypto.randomUUID(), workspaceId: project.workspaceId, projectId: project.id, revision: 1,
           name: name.trim(), steps, memoryRevisions: [], contextDigest: await digest(JSON.stringify([steps, accountId])),
           ...(accountId ? { testAccountId: accountId } : {}) };
+        try { sessionStorage.setItem(storageKey, JSON.stringify({ test: draft, groupId: chosenGroup })); }
+        catch { /* storage unavailable: retry still works until refresh */ }
       }
       const saved = await api.saveTestRevision(draft);
       await onSaved(saved, chosenGroup);
-      open = false; draft = null; name = ''; pageUrl = ''; expected = ''; accountId = '';
+      forget(); open = false; name = ''; pageUrl = ''; expected = ''; accountId = '';
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status && [400,403,404,422].includes(cause.status)) draft = null;
       error = describeFailure(cause, 'Test').detail;
+      if (cause instanceof ApiError && cause.status && [400,403,404,422].includes(cause.status)) {
+        forget(); error += ' Nothing was kept for retry; review the fields and save again.';
+      } else if (draft) error += ' Retry save reuses the same Test' + (chosenGroup ? ' and Test Group' : '') + '.';
     }
     finally { busy = false; }
   }
@@ -56,11 +89,13 @@
     <label>Test Account<select bind:value={accountId} disabled={busy || !!draft || !!accountError}>
       <option value="">No account</option>
       {#each accounts as account (account.id)}<option value={account.id}>{account.name}</option>{/each}
+      {#if accountId && !accounts.some(account => account.id === accountId)}<option value={accountId}>Saved Test Account {accountId}</option>{/if}
     </select></label>
     {#if accountError}<p role="status">Test Accounts unavailable. {accountError}</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
     <div><button class="button" disabled={busy}>{busy ? 'Saving…' : draft ? 'Retry save' : 'Save Test'}</button>
-      <button class="button" type="button" disabled={busy} onclick={() => { open = false; draft = null; }}>Cancel</button></div>
+      <button class="button" type="button" disabled={busy} onclick={() => { open = false; forget(); }}>{draft ? 'Discard' : 'Cancel'}</button></div>
+    {#if draft}<p>{restored ? 'Restored after refresh. ' : ''}Discarding stops retrying. If the save already reached the API, the Test stays in Saved Tests{chosenGroup ? ' and may remain in the default Test Group' : ''}.</p>{/if}
   </form>
 {/if}
 
