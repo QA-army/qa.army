@@ -6,7 +6,18 @@
 
   // Live and replay are capabilities with their own availability and expiry.
   // Neither says anything about whether the Run passed.
-  let { run, now }: { run: Run; now: number } = $props();
+  let { run, now, seek = null }: { run: Run; now: number; seek?: { ms: number; version: number } | null } = $props();
+  let video = $state<HTMLVideoElement | null>(null);
+  // A step's recorded offset moves the replay there. The verdict is unaffected.
+  $effect(() => {
+    const target = seek, element = video;
+    if (!target || !element) return;
+    const apply = () => { element.currentTime = target.ms / 1000; };
+    if (element.readyState >= 1) apply();
+    else element.addEventListener('loadedmetadata', apply, { once: true });
+    element.scrollIntoView({ block: 'nearest' });
+    return () => element.removeEventListener('loadedmetadata', apply);
+  });
 
   const capabilities = $derived(new Set(run.admission.engine.adapter.capabilities));
   const live = $derived(accessStatus(run.live, now));
@@ -54,7 +65,7 @@
       {#if replay.kind === 'open' && replayUrl && (run.replayState === 'ready' || run.replayState === 'unknown')}
         <div class="frame">
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video controls preload="metadata" onerror={() => { replayError = 'The replay could not be loaded. It may have expired or been removed.'; }}>
+          <video bind:this={video} controls preload="metadata" onerror={() => { replayError = 'The replay could not be loaded. It may have expired or been removed.'; }}>
             <source src={replayUrl} type={replayType ?? undefined} />
           </video>
         </div>

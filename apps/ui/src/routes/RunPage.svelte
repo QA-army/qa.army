@@ -148,6 +148,10 @@
     document.getElementById('run-evidence')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
+  // Seeking needs a finalized replay this page can play now; older Runs carry no offsets and never seek.
+  let seek = $state<{ ms: number; version: number } | null>(null);
+  const canSeek = $derived(Boolean(run && terminal && run.replayState === 'ready' && run.replay?.url && !(run.replay.expiresAt && Date.parse(run.replay.expiresAt) <= now)));
+  function seekReplay(ms: number) { seek = { ms, version: (seek?.version ?? 0) + 1 }; }
   const duration = $derived(run ? runDuration(run, follower.events, now) : null);
   const closeHref = $derived(run ? workspaceHref(run.workspaceId, run.projectId, run.admission.testId, 'overview', context.groupId) : workspaceHref());
   // Closing returns to the Test in its Workspace and leaves the Run executing.
@@ -224,11 +228,11 @@
     >
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="pane pane--media" class:replay-first={terminal && run.replayState === 'ready' && run.replay && !run.live} id="run-media" role="region" aria-label="Live View and replay" tabindex="0">
-        <RunMedia {run} {now} />
+        <RunMedia {run} {now} {seek} />
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="pane pane--left" id="run-left" role="region" aria-label="Transcript, summary and receipt" tabindex="0">
-        <RunSteps {run} test={context.test} origin={project?.origin ?? null} durationMs={duration} {selectedEvidence} onSelectEvidence={selectEvidence} />
+        <RunSteps {run} test={context.test} origin={project?.origin ?? null} durationMs={duration} {selectedEvidence} onSelectEvidence={selectEvidence} onSeek={canSeek ? seekReplay : null} />
         <RunSummary {run} {now} durationMs={duration} {selectedEvidence} onSelectEvidence={selectEvidence}>
           <RunReceipt {run} {location} />
         </RunSummary>
