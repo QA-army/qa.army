@@ -38,9 +38,9 @@ try {
   await pages.getByRole('link', { name: 'Memory' }).click();
   await page.getByText('Approved · revision 1', { exact: true }).waitFor();
   await pages.getByRole('link', { name: 'Overview' }).click();
-  await page.getByText('release-vocabulary · revision 1').waitFor();
+  await page.getByRole('heading', { name: 'Test Groups' }).waitFor();
   await page.getByRole('link', { name: 'Runs of this Test' }).click();
-  await page.locator(`a[href="/run/${runId}"]`).click();
+  await page.getByRole('table', { name: 'Runs, newest first' }).locator(`a[href="/run/${runId}"]`).click();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
   const divider = page.getByRole('separator', { name: 'Resize transcript column and media column' });
   assert.equal(await divider.getAttribute('aria-valuenow'), '45');
