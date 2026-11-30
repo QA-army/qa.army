@@ -13,7 +13,7 @@ QA.army's first-party code is released under the [MIT License](../LICENSE). The 
 | FFmpeg (via Playwright) | Playwright 1.65.1 build | LGPL-2.1 | Replay encoder in the worker image |
 | Temporal TypeScript SDK | 1.24.0 | MIT | Worker and client |
 | Temporal server, admin-tools, UI | 1.32.2 / 1.32.2 / 2.56.1 | MIT | Durable execution (`temporalio/*` images) |
-| OpenDeviceRouter | `e43e4a2` | MIT | Device session leasing |
+| OpenDeviceRouter | `3b5feff` | MIT | Local Chromium and device session leasing |
 | node-postgres (`pg`) | 8.23.1 | MIT | Database client |
 | Ajv, ajv-formats | 8.17.1 / 3.0.1 | MIT | Contract validation |
 | PostgreSQL | 17.12 | PostgreSQL License | Database (`postgres` image) |
