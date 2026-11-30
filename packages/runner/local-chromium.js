@@ -145,6 +145,49 @@ export async function acquireBrowser(root, ref) {
   catch { throw new Error("Local Chromium allocation could not be verified."); }
 }
 
+// Each hosted QA.army attempt owns one e2e session and one durable ODR locator.
+export function localBrowserProvider(root, ref, signal, onLeaseClosed) {
+  let allocation, closing;
+  async function close() {
+    const session = await allocation;
+    const receipt = await session.release(signal?.aborted ? "cancelled" : "ok");
+    onLeaseClosed(receipt);
+    if (receipt.closure.status !== "verified" || receipt.error || receipt.health.dropped) {
+      throw new Error("Local browser closure unconfirmed.");
+    }
+  }
+  async function finish() {
+    if (!allocation) return;
+    if (!closing) {
+      // Recover a grant when host startup or teardown failed before release.
+      closing = close();
+      await closing;
+      throw new Error("Local browser required closure outside its engine.");
+    }
+    await closing;
+  }
+  const provider = {
+    name: "OpenDeviceRouter",
+    // A standalone host serves just this QA.army attempt. Worker scope keeps
+    // the fresh context and its service-worker restrictions.
+    scope: "worker",
+    async acquire(request) {
+      request.signal.throwIfAborted();
+      if (allocation) throw new Error("Attempt already requested a local browser.");
+      allocation = acquireBrowser(root, ref);
+      const session = await allocation;
+      return { id: session.id, cdpEndpoint: session.handle().cdpEndpoint };
+    },
+    async release(lease) {
+      const session = await allocation;
+      if (session?.id !== lease.id) throw new Error("Local browser reservation differs.");
+      closing ??= close();
+      await closing;
+    },
+  };
+  return { provider, finish };
+}
+
 export async function recoverBrowser(root, ref) {
   try {
     const ledger = await lstat(join(root, "odr")).catch(error => {

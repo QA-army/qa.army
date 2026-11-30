@@ -8,7 +8,7 @@ import { approvedUrl, readLocalModel, RunnerError } from "./registry.js";
 import { createAttemptScratch, reapAttemptScratch } from "./scratch.js";
 import { captureApprovedObservation, mediaApproval } from "./approved-observation.js";
 import { signInWithTestAccount } from "./test-account.js";
-import { acquireBrowser } from "./local-chromium.js";
+import { localBrowserProvider } from "./local-chromium.js";
 import { startReplay } from "./replay.js";
 
 function localModelConfig(model) {
@@ -59,15 +59,10 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   });
   scratch = await createAttemptScratch(ref);
   signal?.throwIfAborted();
-  const lease = await acquireBrowser(scratch.path, ref);
-  cleanup.push(async () => {
-    const receipt = await lease.release(signal?.aborted ? "cancelled" : "ok");
-    onLeaseClosed(receipt);
-    if (receipt.closure.status !== "verified" || receipt.error || receipt.health.dropped) throw new Error("Local browser closure unconfirmed.");
-  });
-  signal?.throwIfAborted();
+  const { provider, finish } = localBrowserProvider(scratch.path, ref, signal, onLeaseClosed);
+  cleanup.push(finish);
   // Configured headers make the pinned web engine block service workers.
-  const engine = web({ connect: { cdpEndpoint: () => lease.handle().cdpEndpoint }, headers: { "x-qa-army-runner": "read-only" }, screencast: { size: { width: 800, height: 450 }, quality: 60 } });
+  const engine = web({ browser: provider, headers: { "x-qa-army-runner": "read-only" }, screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   const host = await openHost({ cwd: scratch.path, signal, target: "web", config: {
     video: "off", targets: [{ engine, app: { url: origin } }]
   } });

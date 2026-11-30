@@ -8,7 +8,7 @@ import { executeRun } from "@qa-army/runner";
 const result = await executeRun({ run, test, project, signal, onStep });
 ```
 
-Web attempts on macOS and Linux (including local Docker) acquire a free, attempt-scoped Chromium reservation through OpenDeviceRouter. The e2e adapter attaches to that browser over loopback and applies the Test’s existing origin and evidence policy. A completed session includes a `local-browser-lease.txt` lifecycle receipt. Its closure and local cost can be checked offline with the other Run evidence. OpenDeviceRouter reads the browser process identity for health checks. The e2e adapter owns screenshots and replay.
+Web attempts on macOS and Linux (including local Docker) acquire a free, attempt-scoped Chromium reservation through OpenDeviceRouter. Each Run attempt opens its own e2e host. Its BrowserProvider acquires the ODR reservation during host preparation and releases it at host close. The adapter connects over loopback and applies the Test’s origin and evidence policy. A completed session includes a `local-browser-lease.txt` lifecycle receipt. Its closure and local cost can be checked offline with the other Run evidence. OpenDeviceRouter reads the browser process identity for health checks. The e2e adapter owns screenshots and replay.
 
 After worker loss, the replacement checks the recorded reservation, Run, attempt and browser process group before retiring the profile. A recovered closure appears in the interrupted Run’s evidence. The Test retains its interrupted outcome.
 
