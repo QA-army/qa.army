@@ -64,8 +64,8 @@ try {
     { ...first, url: origin + "/items" }, { ...first, id: "details", url: origin + "/details" }
   ] } });
   assert.equal(bound.state, "passed", JSON.stringify(bound.steps));
-  assert.ok(bound.steps[0].replayStartMs >= 0);
-  assert.ok(bound.steps[1].replayStartMs > bound.steps[0].replayStartMs);
+  assert.ok(bound.steps[0].replayOffsetMs >= 0);
+  assert.ok(bound.steps[1].replayOffsetMs > bound.steps[0].replayOffsetMs);
   assert.equal(bound.replayState, "ready");
   assert.ok(seen.includes("/build/a/items"));
   assert.ok(!seen.includes("/items"));

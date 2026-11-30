@@ -45,18 +45,64 @@ async function approvedBody(response, url, approval) {
   return bytes;
 }
 
-async function recordVerifiedPage(page, scratchPath) {
+// Compare one screencast JPEG with the approved screenshot in a throwaway, offline
+// context of the same local browser. The protected pixels never leave it.
+async function frameShows(comparator, screenshot, frame) {
+  return comparator.evaluate(async ([png, jpeg]) => {
+    const load = async src => { const image = new Image(); image.src = src; await image.decode(); return image; };
+    const [still, moving] = await Promise.all([load("data:image/png;base64," + png), load("data:image/jpeg;base64," + jpeg)]);
+    const width = 800, height = 450;
+    const pixels = image => {
+      const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(image, 0, 0, width, height);
+      return ctx.getImageData(0, 0, width, height).data;
+    };
+    const a = pixels(still), b = pixels(moving);
+    let ink = 0, match = 0;
+    for (let i = 0; i < a.length; i += 4) if (a[i] < 120) { ink++; if (b[i] < 160) match++; }
+    return ink > 100 && match / ink > 0.9;
+  }, [screenshot.toString("base64"), frame.toString("base64")]);
+}
+
+// Record until a screencast frame actually shows the approved content, then keep a
+// short dwell. A first frame can predate the paint of a static page. Bounded; no
+// matching frame means no replay (fail closed).
+async function recordVerifiedPage(page, scratchPath, browser, screenshot) {
   const file = join(scratchPath, "account-observation-" + randomUUID() + ".webm");
-  let sawFrame;
-  const firstFrame = new Promise(resolve => { sawFrame = resolve; });
-  await page.screencast.start({ path: file, size: { width: 800, height: 450 }, onFrame: () => sawFrame(true) });
-  let captured;
+  const comparison = await browser.newContext({ offline: true, serviceWorkers: "block", acceptDownloads: false });
+  let latest, checking = false, matched;
+  const shown = new Promise(resolve => { matched = resolve; });
   try {
-    captured = await Promise.race([firstFrame, delay(1500, false, { ref: false })]);
-    // A static assertion is still an actual browser frame with a measurable dwell.
-    if (captured) await delay(500);
-  } finally { await page.screencast.stop(); }
-  if (captured) return readBoundedReplay(scratchPath, file);
+    const comparator = await comparison.newPage();
+    const check = async () => {
+      if (checking || !latest) return;
+      checking = true;
+      try {
+        while (latest) {
+          const frame = latest; latest = undefined;
+          if (await frameShows(comparator, screenshot, frame).catch(() => false)) { matched(true); return; }
+        }
+      } finally { checking = false; }
+    };
+    await page.screencast.start({ path: file, size: { width: 800, height: 450 }, onFrame: ({ data }) => { latest = data; void check(); } });
+    let captured;
+    try {
+      // A static page produces no damage, so a stale first frame can repeat. Ask the
+      // compositor for a fresh frame by resizing one pixel and back; content is unchanged.
+      const deadline = Date.now() + 4000;
+      while (!captured && Date.now() < deadline) {
+        captured = await Promise.race([shown, delay(700, false, { ref: false })]);
+        if (!captured) {
+          await page.setViewportSize({ width: 800, height: 451 });
+          await page.setViewportSize({ width: 800, height: 450 });
+        }
+      }
+      // A static assertion is still an actual browser frame with a measurable dwell.
+      if (captured) await delay(500);
+    } finally { await page.screencast.stop(); }
+    if (captured) return readBoundedReplay(scratchPath, file);
+  } finally { await comparison.close().catch(() => {}); }
 }
 
 export async function captureApprovedObservation(options) {
@@ -127,7 +173,7 @@ export async function captureApprovedObservation(options) {
     const visible = await witness.locator("body").innerText();
     if (approval.privateText(visible) || cookies.some(cookie => cookie.value && visible.includes(cookie.value))) return;
     const screenshot = await witness.screenshot({ timeout: 3000 });
-    const replay = recordReplay ? await recordVerifiedPage(witness, scratchPath) : undefined;
+    const replay = recordReplay ? await recordVerifiedPage(witness, scratchPath, browser, screenshot) : undefined;
     if (signal?.aborted || rejected || witness.url() !== url) return;
     return { screenshot, replay };
   } catch {

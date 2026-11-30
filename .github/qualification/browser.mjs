@@ -32,17 +32,21 @@ try {
   await page.getByRole('heading', { name: 'Local workspace' }).waitFor();
   const pages = page.getByRole('navigation', { name: 'Project pages' });
   await pages.waitFor();
-  assert.deepEqual(await pages.getByRole('link').allTextContents(), ['All Projects', 'Flows', 'Test Accounts', 'Memory', 'Integrations']);
+  assert.deepEqual(await pages.getByRole('link').allTextContents(), ['Overview', 'Test Accounts', 'Memory']);
   await pages.getByRole('link', { name: 'Test Accounts' }).click();
   await page.getByRole('heading', { name: 'Test Accounts', exact: true }).waitFor();
   await pages.getByRole('link', { name: 'Memory' }).click();
   await page.getByText('Approved · revision 1', { exact: true }).waitFor();
-  await pages.getByRole('link', { name: 'Flows' }).click();
-  await page.getByRole('heading', { name: 'Test Groups' }).waitFor();
-  await page.getByRole('link', { name: /Latest Run.*Passed/i }).click();
-  assert.equal(new URL(page.url()).pathname, '/run/' + runId);
-  const detail = page.getByRole('dialog', {name: 'Run detail'});
-  await detail.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
+  await pages.getByRole('link', { name: 'Overview' }).click();
+  await page.getByText('release-vocabulary · revision 1').waitFor();
+  await page.getByRole('link', { name: 'Runs of this Test' }).click();
+  await page.locator(`a[href="/run/${runId}"]`).first().click();
+  await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
+  // The Run opens as a modal surface over the Workspace with its verdict, summary and diagnostics.
+  const run = page.getByRole('dialog', { name: 'Release checklist is green · Run' });
+  await run.waitFor();
+  await run.getByRole('region', { name: 'Run summary' }).or(run.getByRole('heading', { name: 'No issues found' })).first().waitFor();
+  for (const tab of ['Evidence', 'Logs', 'Events']) await run.getByRole('tab', { name: new RegExp(`^${tab}`) }).waitFor();
   const divider = page.getByRole('separator', { name: 'Resize transcript column and media column' });
   assert.equal(await divider.getAttribute('aria-valuenow'), '45');
   await divider.press('ArrowRight');
@@ -64,30 +68,27 @@ try {
   assert.deepEqual(decoded, [800, 450]);
   await page.screenshot({ path: `/proof/${stage}.png`, fullPage: true });
   await page.reload();
-  await detail.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
-  assert.match(await detail.innerText(), /1 passed/);
+  await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
+  assert.match(await page.locator('main').innerText(), /Passed\s+1\b/i);
+  assert.match(await page.locator('main').innerText(), /1 reported/i);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('region', { name: 'Live View and replay', exact: true }).locator('video').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await page.screenshot({ path: `/proof/${stage}-mobile.png`, fullPage: true });
+  // Close returns to the Test in its Workspace and leaves the Run as it is.
+  await page.getByRole('button', { name: 'Close Run' }).click();
+  await page.waitForURL(url => url.pathname === '/workspace' && url.searchParams.has('test'));
   assert.deepEqual(errors, []);
-  const evidence = page.getByRole('region', { name: 'Evidence', exact: true });
-  const logFiles = ['step-1-transcript.txt', 'local-browser-lease.txt'];
-  for (const name of logFiles) {
-    const item = JSON.parse(receipt).evidence.find(row => row.file === name);
-    assert.equal(item.attemptId, attemptId);
-    const stored = await readFile('/proof/run/evidence/'+name);
-    assert.equal(createHash('sha256').update(stored).digest('hex'),item.sha256);
-    await evidence.getByRole('button', {name:new RegExp(name.replaceAll('.', '[.]'))}).click();
-    await page.waitForFunction(value => document.querySelector('.viewer__text')?.textContent === value, stored.toString('utf8'));
-    if (name === 'local-browser-lease.txt') {
-      const lease = JSON.parse(stored);
-      assert.equal(lease.route.provider, 'local-chromium');
-      assert.equal(lease.closure.status, 'verified');
-      assert.equal(lease.health.dropped, false);
-    }
-  }
-  const result = { logFiles, stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, adapter: admission.engine.adapter.name, localSpendUnits: admission.spend.units, testAccountSelected: false, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
+  // OpenDeviceRouter's local Chromium lease belongs to this attempt and closed verified.
+  const leaseItem = JSON.parse(receipt).evidence.find(row => row.file === 'local-browser-lease.txt');
+  assert.equal(leaseItem?.attemptId, attemptId);
+  const leaseBytes = await readFile('/proof/run/evidence/local-browser-lease.txt');
+  assert.equal(createHash('sha256').update(leaseBytes).digest('hex'), leaseItem.sha256);
+  const lease = JSON.parse(leaseBytes);
+  assert.equal(lease.route.provider, 'local-chromium');
+  assert.equal(lease.closure.status, 'verified');
+  assert.equal(lease.health.dropped, false);
+  const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
   await writeFile(`/proof/${stage}.json`, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
 } finally {

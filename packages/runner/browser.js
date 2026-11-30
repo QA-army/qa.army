@@ -72,8 +72,8 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   const surface = surfaceOf(engine);
   const assertNetwork = await restrictNetwork(surface.context(), origin, scope);
   const { browser, screen } = session.fixtures;
-  const replay = await startReplay(session, recordReplay && !testAccount);
-  cleanup.push(() => replay.finish(false));
+  const finishReplay = await startReplay(session, recordReplay && !testAccount);
+  cleanup.push(() => finishReplay(false));
   let checkIdentityOnStep = false, approval, approvedReplay;
   if (testAccount) {
     await browser.goto(testAccount.loginUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
@@ -96,7 +96,6 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   }
   let model;
   async function observe(step) {
-    const replayStartMs = replay.position();
     const target = scope.target(step.url);
     const navigation = { waitUntil: "domcontentloaded", timeout: 15000 };
     let response;
@@ -140,7 +139,8 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
     approvedReplay = approved?.replay;
     const screenshot = testAccount ? approved?.screenshot : await page.screenshot({ timeout: 5000 });
     assertTarget();
-    return { matches, screenshot, replayStartMs: approved?.replay ? 0 : replayStartMs, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined };
+    return { matches, screenshot, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined };
   }
-  return { observe, finishReplay: retain => approvedReplay && retain ? approvedReplay : replay.finish(retain) };
+  // Main-session recording clock only: approved account observations record a separate replay.
+  return { observe, replayOffsetMs: () => finishReplay.offsetMs?.(), finishReplay: retain => approvedReplay && retain ? approvedReplay : finishReplay(retain) };
 }
