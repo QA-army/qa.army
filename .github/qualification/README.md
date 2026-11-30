@@ -1,0 +1,22 @@
+# CI acceptance harness
+
+[`ci.yml`](../workflows/ci.yml) runs on every pull request and on `main`. Every job checks out the exact candidate commit from a fresh public clone: the PR head, not GitHub's merge preview. Require the `required` check on `main`. It passes only when every job below passes on that commit.
+
+| Job | What it proves |
+| :-- | :-- |
+| `packages` | `npm ci` resolves each `@qa-army/*` package to its workspace. The contract, receipt, API, runner and UI checks pass. A real Temporal dev server and PostgreSQL survive a worker interruption and restart. |
+| `install` | [`verify.sh`](verify.sh) follows [docs/verification.md](../../docs/verification.md): `docker compose up -d --build --wait`, a first Run through the public API, then offline receipt verification. A wrong digest, a wrong revision, a changed transcript and a changed screenshot must all be refused. [`browser.mjs`](browser.mjs) opens the Run page, decodes a replay frame, and checks the screenshot and the receipt check in the browser. After `docker compose restart` the same Run reopens and its receipt is byte-identical. The local coding-agent overlay then submits a PR diff over stdio MCP, CLI and HTTP. After `down` and `up`, the earlier Run is still listed and a second Run verifies. |
+| `receive` | A fresh runner downloads only the exported build. It checks the SHA-256, loads the six images, pulls nothing, and repeats the journey with a screenshot tamper check. |
+| `project-tabs` | With loopback-only networking and no inherited credentials: Workspace Test submission and Test Groups, scoped Test Accounts with approved post-login pixels, versioned Project Memory, skill review, and a local PR diff through the CLI. |
+
+Update `browser.mjs` in the same pull request as any Workspace or Run page change it exercises.
+
+## QA.army check
+
+CI never reports the QA.army check. The genuine check comes only from the QA.army GitHub App, on the exact head, against the matching build.
+
+1. `install` uploads `qa-army-candidate-<sha>-linux-amd64`. It contains `qa-army-compose-linux-amd64.tar.zst`, `SHA256SUMS` and `runtime-manifest.json` with `source_revision`, image IDs and the service mapping.
+2. A receiver downloads that artifact, verifies `SHA256SUMS` and `source_revision`, runs `load-offline.py`, and starts the stack with `compose.offline.json` and `--pull never`. Then it publishes a GitHub Deployment for the same SHA, with the receiver URL as the environment URL.
+3. The QA.army Project watching this repository runs its saved and dynamic Tests against that Deployment and reports the QA.army check on the same SHA.
+
+A missing artifact, a mismatched SHA-256 or revision, or a missing Deployment leaves the check absent, and the pull request does not merge.
