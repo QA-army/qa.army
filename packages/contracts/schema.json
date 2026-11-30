@@ -1381,6 +1381,88 @@
           }
         }
       }
+    },
+    "TestGroupInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "TestGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "workspaceId",
+        "projectId",
+        "name",
+        "isDefault",
+        "testIds"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^tgr_[0-9a-f]{32}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "testIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+          }
+        }
+      }
+    },
+    "TestGroupAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "previousGroupId"
+      ],
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "pattern": "^tgr_[0-9a-f]{32}$"
+        },
+        "previousGroupId": {
+          "type": "string",
+          "pattern": "^tgr_[0-9a-f]{32}$"
+        }
+      }
     }
   }
 }

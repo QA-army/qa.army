@@ -7,9 +7,9 @@
   import Notice from '../components/Notice.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
 
-  let { workspaceId, projectId, testId, testName, testNames }: {
+  let { workspaceId, projectId, testId, testName, testNames, onRuns }: {
     workspaceId: string; projectId: string; testId: string | null; testName: string | null;
-    testNames: ReadonlyMap<string, string>;
+    testNames: ReadonlyMap<string, string>; onRuns?: (rows: Run[] | null) => void;
   } = $props();
 
   type Load = { state: 'loading' } | { state: 'ready'; runs: Run[]; at: Date } | { state: 'failed'; failure: ReturnType<typeof describeFailure>; previous: Run[] | null };
@@ -26,11 +26,12 @@
     try {
       const runs = await api.listRuns(workspaceId, projectId);
       if (!alive) return;
-      load = { state: 'ready', runs, at: new Date() };
+      load = { state: 'ready', runs, at: new Date() }; onRuns?.(runs);
       // Keep statuses current while any Run is still executing.
       if (runs.some((run) => !isTerminal(run.state))) timer = setTimeout(refresh, 4_000);
     } catch (error) {
       if (!alive) return;
+      onRuns?.(null);
       load = { state: 'failed', failure: describeFailure(error, 'Runs'), previous };
     } finally { busy = false; }
   }
@@ -71,7 +72,7 @@
         {#if load.previous}<p class="muted small">The list below is not shown because it may be out of date. Retry to read current statuses.</p>{/if}
       </Notice>
     {:else if rows.length === 0}
-      <Notice kind="empty" title={testId ? 'No Runs of this Test yet.' : 'No Runs in this Project yet.'} detail="Admit a Run through the local API or CLI. It appears here as soon as it is queued." />
+      <Notice kind="empty" title={testId ? 'No Runs of this Test yet.' : 'No Runs in this Project yet.'} detail="Choose Run Test on a saved Test to start one." />
     {:else}
       <table class="runs">
         <caption class="visually-hidden">Runs, newest first</caption>
