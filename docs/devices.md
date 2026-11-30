@@ -6,7 +6,7 @@ Simulator, emulator and free-tier cloud device leases are optional. They return 
 
 ## Prerequisites
 
-- **Local iOS simulator:** macOS with Xcode and at least one iOS simulator runtime, plus the optional driver `agent-device@0.21.44`. Run this on the macOS host itself, not inside the Linux worker container.
+- **Local iOS simulator:** macOS with Xcode and at least one iOS simulator runtime, and the pinned agent-device driver installed by `npm ci`. Run this on the macOS host.
 - **Local Android emulator:** the Android SDK emulator and a configured AVD on the host.
 - **Cloud device providers:** your own account with each provider. The lease uses free-only spend. Run `npx odr` from the workspace to inspect the provider registry.
 
@@ -15,11 +15,10 @@ Simulator, emulator and free-tier cloud device leases are optional. They return 
 Use a disposable, shut-down simulator. The check expects that simulator to be the only device visible to the driver, so use an isolated device set.
 
 ```bash
-npm install --no-save agent-device@0.21.44
-```
-
-```bash
-ODR_HOME="$(mktemp -d)" node packages/runner/verify-device.mjs <simulator-udid> "<exact simulator name>"
+npm ci
+export ODR_HOME="$(mktemp -d)"
+npx --no-install odr connect local --done
+node packages/runner/verify-device.mjs <simulator-udid> "<exact simulator name>"
 ```
 
 The check confirms that the simulator appears in the inventory and is selected, opens Settings, validates a real PNG screenshot, and confirms that the driver closed the session and the simulator shut down.
