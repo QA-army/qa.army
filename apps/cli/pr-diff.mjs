@@ -124,7 +124,7 @@ async function main() {
 
   const scope = { workspaceId, projectId };
   const memoryRevisions = [...facts, ...skills];
-  const candidateKey = [values.pr, candidate.revision, candidate.artifactDigest, candidate.previewUrl];
+  const candidateKey = [values.pr, candidate.revision, candidate.artifactDigest, candidate.previewUrl, diffDigest];
   const dynamicPin = { id: "pr-" + identity([...candidateKey, memoryRevisions]), revision: 1 };
   const runKey = (kind, test) => "pr-" + identity([...candidateKey, kind, test.id, test.revision]);
   let dynamic;

@@ -181,6 +181,15 @@ try {
   await writeFile(stale.patch, git("diff", first, red));
   await assert.rejects(stale.run(), /differs from the trusted build record/);
   assert.equal((await request(base + "/runs")).length, 4);
+  // A PR base move can change the verified diff while the head and preview stay fixed.
+  const baseMove = await admit(green, git("diff", red, green), "base-change");
+  const changedPlan = await baseMove.run();
+  const replannedRuns = [];
+  for (const row of changedPlan.runs) {
+    assert.ok(result.every(run => run.runId !== row.runId));
+    replannedRuns.push(await verify(row, baseMove.build, "passed"));
+  }
+  assert.deepEqual(await baseMove.run(), changedPlan);
   const historical = await admit(green, git("diff", first, green), "historical");
   const admitted = await historical.run();
   await request(base + "/memory/catalog-review/versions/3","PUT",{...approvedSkill,revision:3,state:"archived"});
@@ -193,8 +202,11 @@ try {
   const another = await commit("New change after archive", html("Available items", "later"));
   const blocked = await admit(another, git("diff", first, another), "archived");
   await assert.rejects(blocked.run(), /Memory changed/);
-  assert.equal((await request(base + "/runs")).length, 4);
-  const summary = { base: first, brokenHead: red, fixedHead: green, duplicateAdmissionReused: true, unmatchedDiffRejected: true, staleDiffRejected: true, archivedPinDeniedForNewHead: true, existingArchivedPinRunReused: true, approvedSkill: { id: approvedSkill.id, revision: approvedSkill.revision, provenance: approvedSkill.provenance }, pendingAndArchivedSkillsExcluded: true, runs: result };
+  assert.equal((await request(base + "/runs")).length, 6);
+  const sourceRevision = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8",
+  }).trim();
+  const summary = { sourceRevision, replannedRuns, base: first, brokenHead: red, fixedHead: green, duplicateAdmissionReused: true, unmatchedDiffRejected: true, staleDiffRejected: true, archivedPinDeniedForNewHead: true, existingArchivedPinRunReused: true, approvedSkill: { id: approvedSkill.id, revision: approvedSkill.revision, provenance: approvedSkill.provenance }, pendingAndArchivedSkillsExcluded: true, runs: result };
   if (out) await writeFile(join(out, "pr-diff.json"), JSON.stringify(summary, null, 2) + "\n", { mode: 0o600 });
   console.log(JSON.stringify(summary));
 } finally {
