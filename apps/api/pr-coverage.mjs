@@ -52,7 +52,9 @@ export async function admitPrCoverage(context, ops) {
     if (admitted.length !== keys.length) {
       const existing = admitted.map((run) => base + "/runs/" + run.runId);
       const recovery = existing.length ? " Already admitted: " + existing.join(", ") : "";
-      throw new Error("Memory changed. Refresh the pinned coverage for a new admission." + recovery);
+      const error = new Error("Memory changed. Refresh the pinned coverage for a new admission." + recovery);
+      error.admittedRunIds = admitted.map(run => run.runId);
+      throw error;
     }
     dynamic = await ops.readTest(dynamicPin);
   } else {

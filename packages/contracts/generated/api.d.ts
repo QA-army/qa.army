@@ -645,6 +645,11 @@ export interface components {
                 runPath: string;
             }[];
         };
+        PrDiffConflict: {
+            code: string;
+            message: string;
+            admittedRunIds?: string[];
+        };
     };
     responses: never;
     parameters: never;
@@ -1545,6 +1550,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrDiffAdmission"];
+                };
+            };
+            /** @description Coverage is ineligible. An incomplete delivery can include previously admitted Run IDs in this Project. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrDiffConflict"];
                 };
             };
             /** @description Request failed */

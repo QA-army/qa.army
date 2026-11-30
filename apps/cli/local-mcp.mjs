@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod/v4";
 import { prepareConfiguredDiff, readConfiguredScope, submitConfiguredDiff } from "./agent-diff.mjs";
-import { localRequest } from "./local-request.mjs";
+import { localRequest, PartialDiffAdmission } from "./local-request.mjs";
 
 // Validate the loopback boundary before advertising tools. No Cloud profile or token is loaded.
 const request = localRequest();
@@ -15,7 +15,10 @@ const handle = serveStdio(() => {
       try {
         const result = await call(input);
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
-      } catch {
+      } catch (error) {
+        if (error instanceof PartialDiffAdmission) return {
+          isError: true, content: [{ type: "text", text: JSON.stringify({ admittedRunPaths: error.runPaths }) }],
+        };
         return {
           isError: true,
           content: [

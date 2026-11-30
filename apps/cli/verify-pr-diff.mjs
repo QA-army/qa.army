@@ -250,6 +250,9 @@ try {
   map.rules[0].tests.push(pin(extra.id));
   await writeFile(coverage, JSON.stringify(map));
   await assert.rejects(historical.run(), error => admitted.runs.every(row => error.stderr.includes(row.runPath)));
+  const partial = await historical.tool("test_current_diff");
+  assert.equal(partial.isError, true);
+  assert.deepEqual(JSON.parse(partial.content[0].text).admittedRunPaths.sort(), admitted.runs.map(row => row.runPath).sort());
   map.rules[0].tests.pop();
   await writeFile(coverage, JSON.stringify(map));
   const next = await commit("Change after skill archive", html("Available items", "next"));
