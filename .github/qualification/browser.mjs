@@ -39,6 +39,11 @@ try {
   await page.getByRole('link', { name: 'Runs of this Test' }).click();
   await page.locator(`a[href="/run/${runId}"]`).first().click();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
+  // The Run opens as a modal surface over the Workspace with its verdict, summary and diagnostics.
+  const run = page.getByRole('dialog', { name: 'Release checklist is green · Run' });
+  await run.waitFor();
+  await run.getByRole('region', { name: 'Run summary' }).or(run.getByRole('heading', { name: 'No issues found' })).first().waitFor();
+  for (const tab of ['Evidence', 'Logs', 'Events']) await run.getByRole('tab', { name: new RegExp(`^${tab}`) }).waitFor();
   const divider = page.getByRole('separator', { name: 'Resize transcript column and media column' });
   assert.equal(await divider.getAttribute('aria-valuenow'), '45');
   await divider.press('ArrowRight');
@@ -61,11 +66,15 @@ try {
   await page.screenshot({ path: `/proof/${stage}.png`, fullPage: true });
   await page.reload();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
-  assert.match(await page.locator('main').innerText(), /1 passed/);
+  assert.match(await page.locator('main').innerText(), /Passed\s+1\b/i);
+  assert.match(await page.locator('main').innerText(), /1 reported/i);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('region', { name: 'Live View and replay', exact: true }).locator('video').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await page.screenshot({ path: `/proof/${stage}-mobile.png`, fullPage: true });
+  // Close returns to the Test in its Workspace and leaves the Run as it is.
+  await page.getByRole('button', { name: 'Close Run' }).click();
+  await page.waitForURL(url => url.pathname === '/workspace' && url.searchParams.has('test'));
   assert.deepEqual(errors, []);
   const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
   await writeFile(`/proof/${stage}.json`, JSON.stringify(result, null, 2));
