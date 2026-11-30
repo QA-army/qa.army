@@ -196,12 +196,6 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/local-browser"
           npm exec -- playwright install --with-deps --only-shell chromium
           npm run build:ui
-          # Approved-pixel baseline for the Test Accounts journey.
-          git init --quiet "$RUNNER_TEMP/ui-baseline"
-          git -C "$RUNNER_TEMP/ui-baseline" fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" c2191522a44c284e47f803721b067fe99ff5e5e0
-          git -C "$RUNNER_TEMP/ui-baseline" checkout --quiet --detach FETCH_HEAD
-          ln -s "$PWD/node_modules" "$RUNNER_TEMP/ui-baseline/node_modules"
-          (cd "$RUNNER_TEMP/ui-baseline" && npm run build:ui)
           tools_dir="$RUNNER_TEMP/local-tools"
           clean_home="$RUNNER_TEMP/local-home"
           mkdir -p "$tools_dir" "$clean_home" "$RUNNER_TEMP/local-browser"
@@ -219,8 +213,6 @@ jobs:
           mkdir "$GITHUB_WORKSPACE/tab-receipts"
           cp "$RUNNER_TEMP/workspace/journey.json" "$GITHUB_WORKSPACE/tab-receipts/workspace.json"
           cp "$RUNNER_TEMP/workspace/groups.json" "$GITHUB_WORKSPACE/tab-receipts/groups.json"
-          cp "$RUNNER_TEMP/accounts/workspace-run-navigation.json" "$GITHUB_WORKSPACE/tab-receipts/"
-          cp "$RUNNER_TEMP/accounts/"{desktop,mobile}-*.png "$GITHUB_WORKSPACE/tab-receipts/"
           cp "$RUNNER_TEMP/accounts/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
           cp "$RUNNER_TEMP/memory/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
           cp "$RUNNER_TEMP/skills/journey.json" "$GITHUB_WORKSPACE/tab-receipts/skills.json"

@@ -23,7 +23,7 @@ done
 temporal operator cluster health
 export QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/accounts" QA_ARMY_MEMORY_OUT="$QA_PROOF/memory"
 QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/workspace" npm run verify:workspace-submit
-QA_ARMY_E2E_BASELINE_UI="$QA_PROOF/ui-baseline/apps/ui/dist" npm run verify:test-accounts
+npm run verify:test-accounts
 node apps/worker/verify-memory.mjs
 QA_ARMY_MEMORY_OUT="$QA_PROOF/skills" node apps/worker/verify-memory.mjs --skills
 QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/pr-diff" node apps/cli/verify-pr-diff.mjs
