@@ -27,6 +27,14 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(`${ui}/workspace`);
   await page.getByRole('heading', { name: 'Local workspace' }).waitFor();
+  const pages = page.getByRole('navigation', { name: 'Project pages' });
+  await pages.waitFor();
+  assert.deepEqual(await pages.getByRole('link').allTextContents(), ['Overview', 'Test Accounts', 'Memory']);
+  await pages.getByRole('link', { name: 'Test Accounts' }).click();
+  await page.getByRole('heading', { name: 'Test Accounts', exact: true }).waitFor();
+  await pages.getByRole('link', { name: 'Memory' }).click();
+  await page.getByText('Approved · revision 1', { exact: true }).waitFor();
+  await pages.getByRole('link', { name: 'Overview' }).click();
   await page.getByText('release-vocabulary · revision 1').waitFor();
   await page.getByRole('link', { name: 'Runs of this Test' }).click();
   await page.locator(`a[href="/run/${runId}"]`).click();

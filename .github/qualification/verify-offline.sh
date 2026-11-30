@@ -32,3 +32,19 @@ docker compose restart
 docker compose up --detach --no-build --pull never --wait
 verify_stage after-restart
 cmp "$proof/before-restart-offline.json" "$proof/after-restart-offline.json"
+
+# Change one screenshot byte in a copy and require a specific integrity rejection.
+cp -R "$proof/run/evidence" "$proof/tampered"
+python3 - "$proof/tampered/step-1-screenshot.png" <<'PYTAMPER'
+from pathlib import Path
+import sys
+image = Path(sys.argv[1])
+data = bytearray(image.read_bytes())
+data[-1] ^= 1
+image.write_bytes(data)
+PYTAMPER
+if docker run --pull never --rm --network none -v "$proof:/proof:ro" "$runtime" node packages/receipt/cli.js --receipt /proof/run/receipt.json --evidence /proof/tampered --revision "$CANDIDATE_SHA" --artifact-digest "$digest" > "$proof/tamper.txt" 2>&1; then
+  echo "Verifier accepted changed screenshot" >&2
+  exit 1
+fi
+grep -Fx 'Hash or size mismatch for step-1-screenshot.png' "$proof/tamper.txt"
