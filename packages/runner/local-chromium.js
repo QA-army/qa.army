@@ -142,7 +142,7 @@ function host(root, ref) {
 
 export async function acquireBrowser(root, ref) {
   try { return await openLocalChromium(host(root, ref)); }
-  catch { throw new Error("Local Chromium allocation could not be verified."); }
+  catch (error) { throw new Error("Local Chromium allocation could not be verified.", { cause: error }); }
 }
 
 // Each hosted QA.army attempt owns one e2e session and one durable ODR locator.

@@ -8,6 +8,7 @@ import { openBrowserAttempt } from "./browser.js";
 import { approvedUrl, candidateScope, getAdapter, RunnerError } from "./registry.js";
 export { getAdapter } from "./registry.js";
 import { localBrowserEvidence } from "./local-chromium.js";
+import { failureReason } from "./failure-reason.js";
 export { localBrowserEvidence };
 export { recoverInterruptedBrowser, reapAttemptScratch } from "./scratch.js";
 
@@ -62,6 +63,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       let status = "skipped";
       let observed;
       let observedUrl, approvedDocumentSha256, replayStartMs;
+      let reason;
       if (signal?.aborted) state = "cancelled";
       if (state === "passed") {
         try {
@@ -86,6 +88,11 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           state = signal?.aborted ? "cancelled" : "error";
           observed = signal?.aborted ? "Run cancelled." : error instanceof RunnerError
             ? error.message : "Browser, model, or evidence collection failed.";
+          if (!signal?.aborted) {
+            const detail = failureReason(error);
+            console.error(JSON.stringify({ event: "runner_step_error", runId: run.runId, attemptId: run.attemptId, step: sequence, reason: detail }));
+            if (!(error instanceof RunnerError)) reason = detail;
+          }
         }
         const transcript = test.testAccountId ? [
           observed, approvedDocumentSha256
@@ -94,7 +101,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
         ].join("\n") : observedUrl ? [
           observed, "Observed URL (query and fragment withheld): " + observedUrl.origin + observedUrl.pathname,
           "Full observed URL SHA-256: " + createHash("sha256").update(observedUrl.href).digest("hex")
-        ].join("\n") : observed;
+        ].join("\n") : reason ? [observed, "Reason: " + reason].join("\n") : observed;
         files.push(evidenceFile(run, instruction, sequence, "transcript", Buffer.from(transcript, "utf8")));
       }
       const step = validateContract("Step", { id: instruction.id, sequence, label: instruction.label,

@@ -175,6 +175,14 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["sh", "docker/worker-entrypoint.sh"]
+    # Ready only when this container polls the task queue for workflows and activities and
+    # the loopback relay reaches the sample app (apps/worker/healthcheck.mjs).
+    healthcheck:
+      test: ["CMD", "node", "apps/worker/healthcheck.mjs"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
     volumes:
       - worker-scratch:/var/lib/qa-army/scratch
     shm_size: 512mb

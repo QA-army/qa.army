@@ -114,6 +114,18 @@ QA_ARMY_OUT="$proof/run-2" npm run quickstart | tee "$proof/second-run.log"
 verify "$proof/run-2" "$digest" | tee "$proof/offline-second.json"
 test "$(jq -er .runId "$proof/run-2/receipt.json")" != "$run_id"
 
+phase down-up-cycles
+# Each cycle starts the existing installation and admits a Run immediately after
+# `up --wait` returns. Every Run must pass. The worker healthcheck makes this safe.
+for cycle in 1 2 3 4 5; do
+  docker compose down
+  docker compose up -d --wait
+  docker compose ps --format '{{.Service}} {{.Health}}' worker | grep -Fx 'worker healthy'
+  QA_ARMY_OUT="$proof/cycle-$cycle" npm run quickstart | tee "$proof/cycle-$cycle.log"
+  verify "$proof/cycle-$cycle" "$digest" > "$proof/cycle-$cycle/offline.json"
+  test "$(jq -er .verdict "$proof/cycle-$cycle/receipt.json")" = passed
+done
+
 touch "$proof/.profile-done"
 wait "$profile_pid"
 test -s "$proof/resource-profile.json"
@@ -121,7 +133,7 @@ jq -n --arg revision "$CANDIDATE_SHA" --arg runId "$run_id" --arg second "$(jq -
   --arg receipt "$(sha256sum "$proof/run/receipt.json" | cut -d' ' -f1)" --arg digest "$digest" \
   '{revision:$revision, artifactDigest:$digest, runId:$runId, receiptSha256:$receipt, secondRunId:$second,
     refused:["wrong-artifact-digest","wrong-revision","changed-transcript","changed-screenshot"],
-    restart:"same Run reopened; replay decoded; receipt byte-identical", existingInstallation:"Run listed after down/up; second Run verified"}' \
+    restart:"same Run reopened; replay decoded; receipt byte-identical", existingInstallation:"Run listed after down/up; second Run verified", downUpCycles:5}' \
   > "$proof/journey.json"
 cat "$proof/journey.json"
 trap 'docker compose logs --no-color --timestamps > "$proof/compose.log" 2>&1 || true; docker compose down -v --remove-orphans' EXIT
