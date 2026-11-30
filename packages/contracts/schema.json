@@ -145,8 +145,19 @@
             "runId": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+            },
+            "attemptId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
             }
           }
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "hermes_skill"
+          ],
+          "description": "A Hermes-generated skill held as Project data. Omitted for ordinary Memory facts."
         }
       }
     },
@@ -1082,6 +1093,31 @@
           "type": "boolean"
         }
       }
+    },
+    "SkillProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "runId",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "runId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        }
+      },
+      "description": "Proposal-only input. Use a stable ID on retry. The server derives the Test revision and attempt from the scoped source Run."
     }
   }
 }

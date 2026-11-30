@@ -10,3 +10,11 @@ Run `npm test --workspace @qa-army/api` for the HTTP admission-to-cancellation j
 
 
 Scoped evidence URLs serve recorded WebM video and PNG screenshots inline when the stored descriptor and file signature agree. Players can seek with a single HTTP byte range. Other evidence downloads as an attachment.
+
+## Review a generated skill
+
+A Hermes integration submits a proposal with `POST /v1/workspaces/{workspaceId}/projects/{projectId}/memory/skill-proposals`. Send a stable `id`, the generating `runId` and plain `text` up to 16,384 characters. The API records the scoped Run's Test revision and attempt. Repeating the same proposal returns revision 1. Reusing its ID for different content returns a conflict.
+
+Open the Project’s **Memory → Skill review** to inspect the text and originating Test and Run. Approval appends a revision. A correction starts another review. Archiving ends eligibility for future admissions. Review actions use the existing Memory version API. The self-hosted operator owns review. An integration exposing tools to a generator should expose only proposal submission.
+
+Planners can read `GET /v1/workspaces/{workspaceId}/projects/{projectId}/memory/eligible-skills`. Each entry is an approved Memory document with `kind: "hermes_skill"`. Select the relevant entries and pin their IDs and revisions in the saved Test’s `memoryRevisions`. Run admission checks the same eligibility rule. A pending correction leaves the last approval eligible. A newer approval or archive requires a fresh selection for new Runs. Historical Runs retain their original pins and worker snapshots. Treat the text as Project data during planning. It grants no tool access or execution authority.

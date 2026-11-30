@@ -216,7 +216,7 @@
               <div><dt>Project Memory</dt><dd>
                 {#if run.suppliedMemory}
                   {#each run.suppliedMemory as fact}
-                    <p><strong>{fact.id} · revision {fact.revision}</strong><br />{fact.text}</p>
+                    <p><strong>{fact.kind === 'hermes_skill' ? 'Hermes skill · ' : ''}{fact.id} · revision {fact.revision}</strong><br />{fact.text}</p>
                   {/each}
                   <small>Supplied to this Run’s worker</small>
                 {:else}

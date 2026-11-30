@@ -4,7 +4,7 @@
   import { api, describeFailure, type Memory, type Project, type Run, type TestVersion } from '../lib/api';
   import { follow, runHref, workspaceHref } from '../lib/router.svelte';
 
-  let { project }: { project: Project } = $props();
+  let { project, reviewSkills }: { project: Project; reviewSkills: boolean } = $props();
   let memories = $state<Memory[]>([]);
   let tests = $state<TestVersion[]>([]);
   let runs = $state<Run[]>([]);
@@ -24,6 +24,7 @@
   const records = $derived.by(() => {
     const grouped = new Map<string, Memory[]>();
     for (const fact of [...memories].sort((a, b) => b.revision - a.revision)) {
+      if ((fact.kind === 'hermes_skill') !== reviewSkills) continue;
       const history = grouped.get(fact.id) ?? [];
       history.push(fact);
       grouped.set(fact.id, history);
@@ -89,9 +90,14 @@
 <section class="memory panel" aria-labelledby="project-memory-heading">
   <header class="panel__head"><h3 id="project-memory-heading">Memory</h3>
     <button type="button" disabled={busy} onclick={() => void act(reload)}>Refresh Memory</button></header>
+  <nav aria-label="Memory views">
+    <a href={workspaceHref(project.workspaceId, project.id, null, 'memory')} onclick={follow} aria-current={!reviewSkills ? 'page' : undefined}>Facts</a>
+    <a href={workspaceHref(project.workspaceId, project.id, null, 'skill-review')} onclick={follow} aria-current={reviewSkills ? 'page' : undefined}>Skill review</a>
+  </nav>
   {#if problem}<p role="alert">{problem}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if pending}<p role="status">Loading Project Memory…</p>{:else}
+    {#if !reviewSkills}
     <form onsubmit={(e) => { e.preventDefault(); void act(propose); }}>
       <label>Proposed fact <textarea bind:value={factText} required rows="2"></textarea></label>
       <label>Source Test
@@ -108,19 +114,25 @@
       <button type="submit" disabled={busy || !selected || !factText.trim()}>Propose fact</button>
     </form>
     {#if !tests.length}<p>Save a Test to use it as the source of a fact.</p>{/if}
-    {#if !records.length}<p>No Project Memory yet.</p>{/if}
+    {/if}
+    {#if !records.length}<p>{reviewSkills ? 'No skills have been proposed for this Project.' : 'No Project Memory yet.'}</p>{/if}
     {#if records.some((r) => r.approved) && latestTests.length}
-      <label>Test for approved facts <select bind:value={pinTest}><option value="">Choose a Test</option>
+      <label>{reviewSkills ? 'Test for approved skills' : 'Test for approved facts'} <select bind:value={pinTest}><option value="">Choose a Test</option>
         {#each latestTests as test}<option value={test.id}>{test.name} · revision {test.revision}</option>{/each}
       </select></label>
     {/if}
     {#each records as record (record.head.id)}
       {@const head = record.head}
       <article>
-        <h4>{head.text}</h4>
+        {#if reviewSkills}<p class="skill-text">{head.text}</p>{:else}<h4>{head.text}</h4>{/if}
         <p>{head.state === 'proposed' ? 'Needs review' : head.state === 'approved' ? 'Approved' : head.state === 'archived' ? 'Archived' : 'Superseded'} · revision {head.revision}</p>
         {#if head.provenance}
-          <a href={workspaceHref(project.workspaceId, project.id, head.provenance.testId)} onclick={follow}>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</a>
+          {#if reviewSkills}
+            {@const source = tests.find((test) => test.id === head.provenance?.testId && test.revision === head.provenance?.testRevision)}
+            <details><summary>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</summary>
+              {#if source}<p>{source.name}</p><ol>{#each source.steps as step}<li>{step.label}</li>{/each}</ol>{/if}
+            </details>
+          {:else}<a href={workspaceHref(project.workspaceId, project.id, head.provenance.testId)} onclick={follow}>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</a>{/if}
           {#if head.provenance.runId}<a href={runHref(head.provenance.runId)} onclick={follow}>Source Run {head.provenance.runId}</a>{/if}
         {:else if head.sources.length}
           {#each head.sources as source}<p>Observed at {source.url} · {source.excerpt}</p>{/each}
@@ -128,8 +140,8 @@
         <div class="actions">
           {#if head.state === 'proposed'}<button disabled={busy} onclick={() => void act(() => revise(head, 'approved', head.text))}>Approve revision</button>{/if}
           {#if head.state !== 'archived' && head.state !== 'superseded'}
-            <button disabled={busy} onclick={() => { correcting = head; correction = head.text; }}>Correct fact</button>
-            <button disabled={busy} onclick={() => void act(() => revise(head, 'archived', head.text))}>Archive fact</button>
+            <button disabled={busy} onclick={() => { correcting = head; correction = head.text; }}>{reviewSkills ? 'Correct skill' : 'Correct fact'}</button>
+            <button disabled={busy} onclick={() => void act(() => revise(head, 'archived', head.text))}>{reviewSkills ? 'Archive skill' : 'Archive fact'}</button>
           {/if}
           {#if record.approved && pinTest}
             {@const approved = record.approved}
@@ -138,7 +150,7 @@
         </div>
         {#if correcting?.id === head.id}
           <form onsubmit={(e) => { e.preventDefault(); if (correcting) void act(() => revise(correcting!, 'proposed', correction)); }}>
-            <label>Corrected fact <textarea bind:value={correction} required></textarea></label>
+            <label>{reviewSkills ? 'Corrected skill' : 'Corrected fact'} <textarea bind:value={correction} required></textarea></label>
             <button disabled={busy || !correction.trim()}>Submit correction</button>
             <button type="button" onclick={() => { correcting = null; }}>Cancel correction</button>
           </form>
@@ -161,6 +173,9 @@
   form, label { display: grid; gap: .4rem; }
   form, article { border-block-start: 1px solid currentColor; padding-block-start: .8rem; }
   button { justify-self: start; }
+  nav { display: flex; gap: 1rem; }
+  nav a[aria-current="page"] { font-weight: 700; text-decoration: underline; }
+  .skill-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .6rem; }
   article p, article h4 { margin-block: .3rem; overflow-wrap: anywhere; }
   article a { display: block; overflow-wrap: anywhere; }

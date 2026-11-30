@@ -291,6 +291,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/memory/skill-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit a generated skill for Project review */
+        post: operations["proposeSkill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/memory/eligible-skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List current approved skill revisions available for selection in this Project */
+        get: operations["listEligibleSkills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -327,7 +361,13 @@ export interface components {
                 testId: string;
                 testRevision: number;
                 runId?: string;
+                attemptId?: string;
             };
+            /**
+             * @description A Hermes-generated skill held as Project data. Omitted for ordinary Memory facts.
+             * @enum {string}
+             */
+            kind?: "hermes_skill";
         };
         Adapter: {
             name: string;
@@ -519,6 +559,12 @@ export interface components {
             submitLabel: string;
             identityText: string;
             revoked: boolean;
+        };
+        /** @description Proposal-only input. Use a stable ID on retry. The server derives the Test revision and attempt from the scoped source Run. */
+        SkillProposal: {
+            id: string;
+            runId: string;
+            text: string;
         };
     };
     responses: never;
@@ -1244,6 +1290,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestAccount"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    proposeSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillProposal"];
+            };
+        };
+        responses: {
+            /** @description Created, or the identical resource already exists */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Memory"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listEligibleSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Memory"][];
                 };
             };
             /** @description Request failed */
