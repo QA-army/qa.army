@@ -194,6 +194,13 @@ try {
   const admitted = await historical.run();
   await request(base + "/memory/catalog-review/versions/3","PUT",{...approvedSkill,revision:3,state:"archived"});
   assert.deepEqual(await historical.run(), admitted);
+  const extra = { ...saved, id: "additional-check" };
+  await request(base + "/tests/additional-check/versions/1", "PUT", extra);
+  map.rules[0].tests.push(pin(extra.id));
+  await writeFile(coverage, JSON.stringify(map));
+  await assert.rejects(historical.run(), error => admitted.runs.every(row => error.stderr.includes(row.runPath)));
+  map.rules[0].tests.pop();
+  await writeFile(coverage, JSON.stringify(map));
   const next = await commit("Change after skill archive", html("Available items", "next"));
   const retired = await admit(next, git("diff", first, next), "retired-skill");
   await assert.rejects(retired.run(), /Memory changed/);
@@ -206,7 +213,7 @@ try {
   const sourceRevision = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8",
   }).trim();
-  const summary = { sourceRevision, replannedRuns, base: first, brokenHead: red, fixedHead: green, duplicateAdmissionReused: true, unmatchedDiffRejected: true, staleDiffRejected: true, archivedPinDeniedForNewHead: true, existingArchivedPinRunReused: true, approvedSkill: { id: approvedSkill.id, revision: approvedSkill.revision, provenance: approvedSkill.provenance }, pendingAndArchivedSkillsExcluded: true, runs: result };
+  const summary = { sourceRevision, replannedRuns, base: first, brokenHead: red, fixedHead: green, duplicateAdmissionReused: true, unmatchedDiffRejected: true, staleDiffRejected: true, archivedPinDeniedForNewHead: true, existingArchivedPinRunReused: true, approvedSkill: { id: approvedSkill.id, revision: approvedSkill.revision, provenance: approvedSkill.provenance }, pendingAndArchivedSkillsExcluded: true, partialAdmissionPathsRecovered:true, runs: result };
   if (out) await writeFile(join(out, "pr-diff.json"), JSON.stringify(summary, null, 2) + "\n", { mode: 0o600 });
   console.log(JSON.stringify(summary));
 } finally {
