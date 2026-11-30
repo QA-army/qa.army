@@ -241,3 +241,33 @@ Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md) before opening a pull request
 QA.army's own code is [MIT](LICENSE). Third-party components keep their own licenses. See [docs/third-party-notices.md](docs/third-party-notices.md).
 
 Built by [Perirun](https://perirun.com) and maintained by [QA.army](https://www.qa.army/).
+
+## Local pull request Tests
+
+Use a Git patch from the PR base to the candidate head, its trusted build record, and coverage rules from the trusted base checkout. The local CLI asks the API to run pinned saved Tests and saves a separate dynamic Test for the affected paths. Its assertions use the visible text excerpts and URLs from approved Project Memory sources. Choose Memory sources whose excerpts are suitable exact-text checks. The diff supplies filenames only. Rules can match exact files or directory prefixes ending in a slash.
+
+For example, after the quickstart, a coverage file can select its first Test and Memory revisions:
+
+```json
+{
+  "workspaceId": "local",
+  "projectId": "sample-app",
+  "rules": [{
+    "paths": ["docs/quickstart/sample-app/"],
+    "tests": [{"id": "release-checklist", "revision": 1}],
+    "memory": [{"id": "release-vocabulary", "revision": 1}]
+  }]
+}
+```
+
+A rule can also include a `skills` array of approved Project skill pins in the same `{id, revision}` format. Review a proposal in **Memory → Skill review** before adding its approved revision. The Soldier reads the selected skill as planning data and records its version on the dynamic Run. The browser assertion comes from the selected fact’s observed source. Redelivering an already admitted plan reopens its Runs after archival. A new candidate needs eligible pins.
+
+Supply a build record with the canonical `revision` (full Git SHA), `artifactDigest` (SHA-256), `previewUrl` on the approved Project origin, and `diffDigest` (SHA-256 of the exact patch bytes). Bind these to the artifact actually served by the preview. Keep the build record and coverage file outside the candidate's control.
+
+```sh
+git diff --binary --no-ext-diff "$BASE_SHA" "$HEAD_SHA" > changes.patch
+npm run --silent pr:test -- --pr 'owner/repository#42' \
+  --diff changes.patch --candidate build.json --coverage coverage.json
+```
+
+The API defaults to `http://127.0.0.1:4400`. Set `QA_ARMY_API` for another loopback port. Each result includes the Run and attempt IDs and its canonical Run path. The command reports admission; follow each Run to its receipt to obtain the browser verdict. A retry on the same PR, candidate and coverage reuses admitted Runs, including after a partial submission. A new head produces fresh Runs.

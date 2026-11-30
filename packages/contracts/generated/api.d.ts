@@ -218,7 +218,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Read an immutable Test revision */
+        get: operations["getTestVersion"];
         put: operations["saveTestVersion"];
         post?: never;
         delete?: never;
@@ -317,6 +318,23 @@ export interface paths {
         };
         /** List current approved skill revisions available for selection in this Project */
         get: operations["listEligibleSkills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/memory/eligible-facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read current approved Project facts for planning */
+        get: operations["listEligibleFacts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -797,7 +815,9 @@ export interface operations {
     };
     listRuns: {
         parameters: {
-            query?: never;
+            query?: {
+                idempotencyKey?: string;
+            };
             header?: never;
             path: {
                 workspaceId: string;
@@ -1094,6 +1114,40 @@ export interface operations {
             };
         };
     };
+    getTestVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+                testId: string;
+                revision: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The requested Test revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestVersion"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     saveTestVersion: {
         parameters: {
             query?: never;
@@ -1341,7 +1395,43 @@ export interface operations {
     };
     listEligibleSkills: {
         parameters: {
-            query?: never;
+            query?: {
+                id?: string;
+            };
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Memory"][];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listEligibleFacts: {
+        parameters: {
+            query?: {
+                id?: string;
+            };
             header?: never;
             path: {
                 workspaceId: string;
