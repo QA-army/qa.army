@@ -2,7 +2,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { evidencePath, type Run } from '../lib/api';
-  import { accessStatus, cleanupLabel, evidenceLabel, formatDuration, receiptLabel, replayLabel, safeMediaUrl } from '../lib/model';
+  import { accessStatus, runLabel, cleanupLabel, evidenceLabel, formatDuration, receiptLabel, replayLabel, safeMediaUrl } from '../lib/model';
   import StatusBadge from '../components/StatusBadge.svelte';
 
   let { run, now, durationMs, selectedEvidence, onSelectEvidence, children }: {
@@ -37,6 +37,7 @@
     <div><dt>Duration</dt><dd title="Wall time, including queue and setup">{durationMs === null ? 'Not reported' : formatDuration(durationMs)}</dd></div>
   </dl>
   <dl class="readiness" aria-label="Run readiness">
+    <div><dt>Verdict</dt><dd><StatusBadge size="sm" label={runLabel(run.state)} /></dd></div>
     <div><dt>Evidence</dt><dd><StatusBadge size="sm" label={evidenceLabel(run.evidenceState)} /></dd></div>
     <div><dt>Replay</dt><dd><StatusBadge size="sm" label={replay.kind === 'expired' ? replayLabel('expired') : replayLabel(run.replayState)} /></dd></div>
     <div><dt>Receipt</dt><dd><StatusBadge size="sm" label={receiptLabel(run.receiptState)} /></dd></div>
