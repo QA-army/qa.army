@@ -3,14 +3,14 @@ on:
   push:
     branches: [codex/qualify-public-compose-d3beb07]
 permissions: {}
+env:
+  CANDIDATE_SHA: 60055aba635d87588a9ad0561e8453213eb70596
 jobs:
   qualify:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
       bundle_sha256: ${{ steps.transport.outputs.bundle_sha256 }}
-    env:
-      CANDIDATE_SHA: 61f28ba74dc5d268228858bc17bd8ac3b0ec0a7a
     steps:
       - name: Fetch the exact public candidate and its acceptance script
         run: |
@@ -34,7 +34,7 @@ jobs:
       - name: Store the public Linux transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa-army-transport-61f28ba7-linux-amd64
+          name: qa-army-transport-60055aba-linux-amd64
           path: transport/
           compression-level: 0
           retention-days: 1
@@ -43,7 +43,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: compose-evidence-61f28ba7-linux-amd64
+          name: compose-evidence-60055aba-linux-amd64
           path: proof/
           retention-days: 3
           if-no-files-found: warn
@@ -55,7 +55,7 @@ jobs:
       - name: Download only the transport artifact onto this fresh runner
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qa-army-transport-61f28ba7-linux-amd64
+          name: qa-army-transport-60055aba-linux-amd64
           path: transport
       - name: Verify archive, load images, and exercise the customer journey with image pulls disabled
         env:
@@ -75,3 +75,46 @@ jobs:
           name: compose-transport-receiver-evidence
           path: receiver-proof/
           retention-days: 3
+
+  project-tabs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch the exact public candidate
+        run: |
+          set -euo pipefail
+          git init --quiet candidate
+          git -C candidate fetch --quiet --depth 1 https://github.com/QA-army/qa.army.git "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach FETCH_HEAD
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Use the candidate's Node major version
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Exercise scoped Test Accounts, approved pixels and versioned Memory
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm exec -- playwright install --with-deps --only-shell chromium
+          npm run build:ui
+          printf '%s\n' '{"services":{"temporal":{"ports":["127.0.0.1::7233"]}}}' > "$RUNNER_TEMP/temporal-port.json"
+          export COMPOSE_FILE="$PWD/compose.yaml:$RUNNER_TEMP/temporal-port.json"
+          trap 'docker compose down --volumes --remove-orphans' EXIT
+          docker compose up -d --wait temporal
+          docker compose run --rm --no-deps temporal-namespace
+          TEMPORAL_ADDRESS="$(docker compose port temporal 7233)"
+          export TEMPORAL_ADDRESS QA_ARMY_E2E_TEMPORAL_ADDRESS="$TEMPORAL_ADDRESS"
+          export QA_ARMY_E2E_ARTIFACT_DIR="$RUNNER_TEMP/accounts" QA_ARMY_MEMORY_OUT="$RUNNER_TEMP/memory"
+          npm run verify:test-accounts
+          node apps/worker/verify-memory.mjs
+          mkdir "$GITHUB_WORKSPACE/tab-receipts"
+          cp "$QA_ARMY_E2E_ARTIFACT_DIR/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
+          cp "$QA_ARMY_MEMORY_OUT/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
+      - name: Retain synthetic journey summaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: project-tabs-60055aba-linux-amd64
+          path: tab-receipts/
+          retention-days: 3
+          if-no-files-found: error
