@@ -35,11 +35,11 @@
       .sort((a, b) => (a[0]?.name ?? '').localeCompare(b[0]?.name ?? ''));
   });
   const testNames = $derived(new Map(tests.state === 'ready' ? tests.value.map((test) => [`${test.id}@${test.revision}`, test.name] as const) : []));
-  const memoryOrder = { approved: 0, proposed: 1, superseded: 2 } as const;
+  const memoryOrder = { approved: 0, proposed: 1, superseded: 2, archived: 3 } as const;
   const vocabulary = $derived(memory.state === 'ready' ? [...memory.value].sort((a, b) => (memoryOrder[a.state] ?? 3) - (memoryOrder[b.state] ?? 3) || a.id.localeCompare(b.id) || b.revision - a.revision) : []);
   const memoryLabel = (state: Memory['state']) => state === 'approved' ? { text: 'Approved', tone: 'success' as const }
     : state === 'proposed' ? { text: 'Proposed · not approved', tone: 'warning' as const }
-    : { text: 'Superseded', tone: 'neutral' as const };
+    : { text: state === 'archived' ? 'Archived' : 'Superseded', tone: 'neutral' as const };
   const selectedTest = $derived(testId && tests.state === 'ready' ? tests.value.find((test) => test.id === testId) ?? null : null);
 </script>
 

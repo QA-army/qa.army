@@ -74,6 +74,41 @@ const versions = {
   Memory: { table: "qa_memory", idParam: "memoryId" },
 };
 
+async function validateMemoryWrite(db, p, body) {
+  const scope = scopeOf(p);
+  // Admission takes the matching shared lock so archiving and new admissions have a stable order.
+  await db.query("SELECT id FROM qa_projects WHERE workspace_id=$1 AND id=$2 FOR UPDATE", scope);
+  const keys = [...scope, body.id];
+  const existing = await first(db, "SELECT document FROM qa_memory WHERE " + belongs + " AND id=$3 AND revision=$4",
+    [...keys, body.revision]);
+  if (existing) {
+    if (!isDeepStrictEqual(existing.document, body)) throw conflict("This Memory revision already identifies different content.");
+    return;
+  }
+  const head = await first(db, "SELECT document FROM qa_memory WHERE " + belongs + " AND id=$3 ORDER BY revision DESC LIMIT 1", keys);
+  if (body.revision !== (head?.document.revision ?? 0) + 1) throw conflict("Memory changed. Reload its latest revision.");
+  if (head?.document.state === "archived") throw conflict("This Memory has been archived.");
+  if (body.state === "archived" || (body.state === "approved" && head?.document.state === "proposed")) {
+    if (!head || body.text !== head.document.text || !isDeepStrictEqual(body.sources, head.document.sources) ||
+        !isDeepStrictEqual(body.provenance, head.document.provenance)) {
+      throw invalid("Review the current revision. Save text or source corrections as a new proposal.");
+    }
+  }
+  if (body.provenance) {
+    const source = body.provenance;
+    const test = await first(db, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4",
+      [...scope, source.testId, source.testRevision]);
+    if (!test) throw invalid("The source Test revision must exist in this Project.");
+    if (source.runId) {
+      const row = await getRun(db, { ...p, runId: source.runId });
+      const admission = row.snapshot.admission;
+      if (admission.testId !== source.testId || admission.testRevision !== source.testRevision) {
+        throw invalid("The source Run and Test revision must match.");
+      }
+    }
+  }
+}
+
 async function saveVersion(db, p, body, type) {
   const { table, idParam } = versions[type];
   matchScope(body, p, { ...projectScope, id: idParam, revision: "revision" });
@@ -87,6 +122,7 @@ async function saveVersion(db, p, body, type) {
     }
   } else {
     for (const source of body.sources) sameOrigin(origin, source.url);
+    await validateMemoryWrite(db, p, body);
   }
   const keys = [...scopeOf(p), body.id, body.revision];
   await db.query("INSERT INTO " + table + "(workspace_id,project_id,id,revision,document) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [...keys, JSON.stringify(body)]);
@@ -131,14 +167,20 @@ async function admit(db, p, body, engines) {
     throw conflict("Admission must match the saved Test context digest and pinned Memory revisions.");
   }
   if (test.memoryRevisions.length) {
+    await db.query("SELECT id FROM qa_projects WHERE workspace_id=$1 AND id=$2 FOR SHARE", scope);
     const row = await first(db, `
       SELECT count(*)::integer AS approved
       FROM qa_memory m
       JOIN jsonb_to_recordset($3::jsonb) AS pin(id text, revision bigint)
         ON m.id=pin.id AND m.revision=pin.revision
       WHERE m.workspace_id=$1 AND m.project_id=$2 AND m.document->>'state'='approved'
+        AND NOT EXISTS (
+          SELECT 1 FROM qa_memory newer WHERE newer.workspace_id=m.workspace_id
+            AND newer.project_id=m.project_id AND newer.id=m.id AND newer.revision>m.revision
+            AND newer.document->>'state' IN ('approved','archived','superseded')
+        )
     `, [...scope, JSON.stringify(test.memoryRevisions)]);
-    if (row.approved !== test.memoryRevisions.length) throw conflict("Every Memory pin must resolve to an approved revision in this Project.");
+    if (row.approved !== test.memoryRevisions.length) throw conflict("Every Memory pin must resolve to the current approved revision in this Project.");
   }
   const now = new Date().toISOString();
   const runId = randomUUID(), attemptId = randomUUID();

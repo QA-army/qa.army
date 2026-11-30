@@ -212,6 +212,19 @@
             <div><dt>Steps</dt><dd>{run.steps.filter((step) => step.status === 'passed').length} passed · {run.steps.filter((step) => step.status === 'failed').length} failed · {run.steps.filter((step) => step.status === 'error').length} errored</dd></div>
             <div><dt>Created</dt><dd><time datetime={run.createdAt}>{formatTime(run.createdAt)}</time></dd></div>
             <div><dt>Updated</dt><dd><time datetime={run.updatedAt}>{formatTime(run.updatedAt)}</time></dd></div>
+            {#if run.admission.memoryRevisions.length}
+              <div><dt>Project Memory</dt><dd>
+                {#if run.suppliedMemory}
+                  {#each run.suppliedMemory as fact}
+                    <p><strong>{fact.id} · revision {fact.revision}</strong><br />{fact.text}</p>
+                  {/each}
+                  <small>Supplied to this Run’s worker</small>
+                {:else}
+                  {#each run.admission.memoryRevisions as pin}<p>{pin.id} · revision {pin.revision}</p>{/each}
+                  <small>Pinned at admission. Worker supply has not been recorded.</small>
+                {/if}
+              </dd></div>
+            {/if}
             <div><dt>Preview</dt><dd class="mono">{run.admission.candidate.previewUrl}</dd></div>
           </dl>
         </section>
