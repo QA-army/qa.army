@@ -42,12 +42,21 @@ for (const row of submitted.runs) {
   assert.equal(receipt.admission.candidate.revision, candidate.revision);
   assert.equal(receipt.admission.candidate.artifactDigest, candidate.artifactDigest);
   assert.equal(receipt.cleanup,'complete');
-  assert.deepEqual(receipt.evidence.map(e=>e.kind).sort(),['screenshot','transcript','video']);
+  const lifecycle = receipt.evidence.find(item => item.id === 'local-browser-lease');
+  assert.ok(lifecycle);
+  assert.equal(lifecycle.attemptId, receipt.attemptId);
+  assert.deepEqual(receipt.evidence.filter(item => item !== lifecycle).map(item => item.kind).sort(), ['screenshot','transcript','video']);
   for (const item of receipt.evidence) {
     const res = await fetch(url+'/evidence/'+item.id);
     assert.equal(res.status,200);
     const artifact = Buffer.from(await res.arrayBuffer());
     assert.equal(createHash('sha256').update(artifact).digest('hex'),item.sha256);
+    if (item.id === 'local-browser-lease') {
+      const record = JSON.parse(artifact);
+      assert.equal(record.route.provider, 'local-chromium');
+      assert.equal(record.closure.status, 'verified');
+      assert.equal(record.health.dropped, false);
+    }
   }
   runs.push({kind:row.kind,runId:row.runId,attemptId:row.attemptId,verdict:receipt.verdict,receiptSha256:createHash('sha256').update(bytes).digest('hex')});
 }

@@ -4,7 +4,7 @@ on:
     branches: [codex/qualify-public-compose-d3beb07]
 permissions: {}
 env:
-  CANDIDATE_SHA: 07ba61b7181b5a90ca23b1a8d34ddfd3f3f23ad6
+  CANDIDATE_SHA: 4a1c503def47f3af9a097549fe389c05ee7e5bdc
 jobs:
   qualify:
     runs-on: ubuntu-24.04
@@ -41,7 +41,7 @@ jobs:
       - name: Store the public Linux transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa-army-transport-07ba61b7-linux-amd64
+          name: qa-army-transport-4a1c503d-linux-amd64
           path: transport/
           compression-level: 0
           retention-days: 1
@@ -50,7 +50,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: compose-evidence-07ba61b7-linux-amd64
+          name: compose-evidence-4a1c503d-linux-amd64
           path: proof/
           retention-days: 3
           if-no-files-found: warn
@@ -62,7 +62,7 @@ jobs:
       - name: Download only the transport artifact onto this fresh runner
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qa-army-transport-07ba61b7-linux-amd64
+          name: qa-army-transport-4a1c503d-linux-amd64
           path: transport
       - name: Verify archive, load images, and exercise the customer journey with image pulls disabled
         env:
@@ -131,7 +131,68 @@ jobs:
       - name: Retain synthetic journey summaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: project-tabs-07ba61b7-linux-amd64
+          name: project-tabs-4a1c503d-linux-amd64
           path: tab-receipts/
           retention-days: 3
           if-no-files-found: error
+
+  durability:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - name: Fetch the exact public integration
+        run: |
+          git init -q candidate
+          git -C candidate fetch -q --depth=1 https://github.com/QA-army/qa.army.git "$CANDIDATE_SHA"
+          git -C candidate checkout -q --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Resolve pinned dependencies and check each QA.army package origin
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          for pkg in apps/api apps/worker packages/contracts packages/receipt packages/runner; do
+            test "$(realpath "node_modules/@qa-army/${pkg##*/}")" = "$PWD/$pkg"
+          done
+          git diff --exit-code HEAD
+          npm exec -- playwright install --with-deps --only-shell chromium
+          npm run verify:contracts
+          npm run verify:receipt
+          npm run test:api
+          npm run verify:runner
+      - name: Exercise actual browser playback and worker interruption and restart
+        working-directory: candidate
+        env:
+          QA_ARMY_E2E_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+          TEMPORAL_ADDRESS: 127.0.0.1:7233
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/engine-tools" "$GITHUB_WORKSPACE/proof"
+          curl -fsSL https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/engine-tools/temporal.tar.gz"
+          echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $RUNNER_TEMP/engine-tools/temporal.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/engine-tools/temporal.tar.gz" -C "$RUNNER_TEMP/engine-tools" temporal
+          "$RUNNER_TEMP/engine-tools/temporal" server start-dev --ip 127.0.0.1 --port 7233 --headless > "$RUNNER_TEMP/temporal.log" 2>&1 &
+          daemon=$!
+          trap 'kill "$daemon" || true' EXIT
+          for i in {1..60}; do if "$RUNNER_TEMP/engine-tools/temporal" operator cluster health >/dev/null 2>&1; then break; fi; sleep 1; done
+          "$RUNNER_TEMP/engine-tools/temporal" operator cluster health
+          export QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof"
+          node apps/worker/verify-restart.mjs
+          git diff --exit-code HEAD
+      - name: Retain Run and cleanup records
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: odr-worker-recovery-4a1c503d
+          path: proof
+          if-no-files-found: error
+          retention-days: 3
