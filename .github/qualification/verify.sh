@@ -65,11 +65,13 @@ grep -F '"integrity":"verified"' "$proof/offline.json"
 
 phase tamper
 refuse wrong-artifact-digest verify "$proof/run" "$(printf '%064d' 0)"
+grep -Fx 'Candidate binding mismatch' "$proof/wrong-artifact-digest.txt"
 refuse wrong-revision ./node_modules/.bin/qa-army-verify-receipt --receipt "$proof/run/receipt.json" --evidence "$proof/run/evidence" --revision "$(printf '%040d' 0)" --artifact-digest "$digest"
+grep -Fx 'Candidate binding mismatch' "$proof/wrong-revision.txt"
 cp -R "$proof/run" "$proof/tampered-transcript"
 printf x >> "$proof/tampered-transcript/evidence/step-1-transcript.txt"
 refuse changed-transcript verify "$proof/tampered-transcript" "$digest"
-grep -F 'step-1-transcript.txt' "$proof/changed-transcript.txt"
+grep -Fx 'Unexpected evidence file size or type' "$proof/changed-transcript.txt"
 cp -R "$proof/run" "$proof/tampered-screenshot"
 python3 - "$proof/tampered-screenshot/evidence/step-1-screenshot.png" <<'PY'
 from pathlib import Path
@@ -80,7 +82,7 @@ data[-1] ^= 1
 image.write_bytes(data)
 PY
 refuse changed-screenshot verify "$proof/tampered-screenshot" "$digest"
-grep -F 'step-1-screenshot.png' "$proof/changed-screenshot.txt"
+grep -Fx 'Hash or size mismatch for step-1-screenshot.png' "$proof/changed-screenshot.txt"
 verify "$proof/run" "$digest" > /dev/null
 
 runtime="qa-army-runtime:$QA_ARMY_IMAGE_TAG"
