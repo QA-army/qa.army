@@ -131,6 +131,7 @@
                   <span>{last.steps.filter(step => ['passed', 'failed', 'error'].includes(step.status)).length}/{last.steps.length} steps reported</span>
                   <span>·</span><time datetime={last.createdAt}>{formatTime(last.createdAt)}</time>
                 {:else}<span>{test.steps.length} {test.steps.length === 1 ? 'step' : 'steps'}</span>{/if}
+                {#each test.memoryRevisions as pin (pin.id)}<span>·</span><span>Memory {pin.id} · revision {pin.revision}</span>{/each}
               </div>
               <div class="test__actions">
                 {#key test.revision}<TestRunForm {test} {project} previous={sortedRuns[0]?.admission.candidate ?? null} />{/key}
