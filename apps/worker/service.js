@@ -16,7 +16,7 @@ export async function dispatchPending(store, client, taskQueue) {
   for (const row of rows) {
     const ref = { runId: row.run_id, attemptId: row.attempt_id };
     try {
-      await client.workflow.start("qaRun", {
+      await client.workflow.start("testRunWorkflow", {
         taskQueue, workflowId: "qa-army/" + ref.runId + "/" + ref.attemptId,
         workflowIdReusePolicy: "REJECT_DUPLICATE", args: [ref],
       });
