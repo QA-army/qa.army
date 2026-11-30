@@ -270,4 +270,4 @@ npm run --silent pr:test -- --pr 'owner/repository#42' \
   --diff changes.patch --candidate build.json --coverage coverage.json
 ```
 
-The API defaults to `http://127.0.0.1:4400`. Set `QA_ARMY_API` for another loopback port. Each result includes the Run and attempt IDs and its canonical Run path. The command reports admission; follow each Run to its receipt to obtain the browser verdict. A retry on the same PR, candidate and coverage reuses admitted Runs, including after a partial submission. A new head produces fresh Runs.
+The API defaults to `http://127.0.0.1:4400`. Set `QA_ARMY_API` for another loopback port. Each result includes the Run and attempt IDs and its canonical Run path. The command reports admission; follow each Run to its receipt to obtain the browser verdict. A retry on the same PR, candidate, diff and coverage reuses admitted Runs, including after a partial submission. A new head or a verified change to the diff produces fresh Runs.
