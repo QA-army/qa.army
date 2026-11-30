@@ -2,9 +2,9 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { api, describeFailure, type TestVersion, type WorkspaceView } from '../lib/api';
-  import { accessStatus, cleanupLabel, evidenceLabel, formatTime, isTerminal, receiptLabel, replayLabel, runLabel, shortDigest, type Label } from '../lib/model';
+  import { formatDuration, formatTime, isTerminal, runDuration, runLabel, shortDigest, type Label } from '../lib/model';
   import { RunFollower, type Connection } from '../lib/run-follower.svelte';
-  import { follow, workspaceHref } from '../lib/router.svelte';
+  import { follow, router, workspaceHref } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
   import RunSteps from '../run/RunSteps.svelte';
@@ -12,6 +12,9 @@
   import RunMedia from '../run/RunMedia.svelte';
   import RunReceipt from '../run/RunReceipt.svelte';
   import RunEvents from '../run/RunEvents.svelte';
+  import RunLogs from '../run/RunLogs.svelte';
+  import RunOverlay from '../run/RunOverlay.svelte';
+  import RunSummary from '../run/RunSummary.svelte';
 
   let { runId }: { runId: string } = $props();
 
@@ -23,7 +26,7 @@
   let selectedEvidence = $state<string | null>(null);
   let context = $state<{ view: WorkspaceView | null; test: TestVersion | null; groupId: string | null; problem: string | null }>({ view: null, test: null, groupId: null, problem: null });
   let cancel = $state<{ state: 'idle' | 'sending' | 'sent'; error: string | null }>({ state: 'idle', error: null });
-  const clock = setInterval(() => { now = Date.now(); }, 5_000);
+  const clock = setInterval(() => { now = Date.now(); }, 1_000);
 
   onMount(() => { follower.start(); });
   onDestroy(() => { follower.stop(); clearInterval(clock); });
@@ -126,9 +129,29 @@
     split[axis] = clamp(axis, next);
   }
 
-  function scrollToEvidence() {
-    document.getElementById('evidence-heading')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  type Panel = 'evidence' | 'logs' | 'events';
+  const panels: readonly { id: Panel; label: string }[] = [
+    { id: 'evidence', label: 'Evidence' }, { id: 'logs', label: 'Logs' }, { id: 'events', label: 'Events' },
+  ];
+  let panel = $state<Panel>('evidence');
+  function panelKey(event: KeyboardEvent, index: number) {
+    const next = event.key === 'ArrowRight' ? index + 1 : event.key === 'ArrowLeft' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? panels.length - 1 : null;
+    if (next === null) return;
+    event.preventDefault();
+    const target = panels[(next + panels.length) % panels.length]!;
+    panel = target.id;
+    document.getElementById(`run-panel-tab-${target.id}`)?.focus();
   }
+  function selectEvidence(id: string) {
+    selectedEvidence = id;
+    panel = 'evidence';
+    document.getElementById('run-evidence')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  const duration = $derived(run ? runDuration(run, follower.events, now) : null);
+  const closeHref = $derived(run ? workspaceHref(run.workspaceId, run.projectId, run.admission.testId, 'overview', context.groupId) : workspaceHref());
+  // Closing returns to the Test in its Workspace and leaves the Run executing.
+  function close() { router.go(closeHref); }
 
   async function requestCancel() {
     if (!location || cancel.state === 'sending') return;
@@ -144,6 +167,7 @@
   }
 </script>
 
+<RunOverlay title={`${title} · Run`} onClose={close}>
 <main id="main" class="run" aria-labelledby="run-title">
   {#if follower.failure}
     <h1 id="run-title" tabindex="-1" bind:this={heading} class="mono small">Run {runId}</h1>
@@ -154,25 +178,27 @@
     <h1 id="run-title" tabindex="-1" bind:this={heading} class="visually-hidden">Run {runId}</h1>
     <Notice kind="loading" title="Resolving this Run…" detail={`Locating ${runId} in a Workspace you can read.`} />
   {:else}
-    <nav class="crumbs" aria-label="Breadcrumb">
-      <ol>
-        <li><a href={workspaceHref(run.workspaceId)} onclick={follow}>{context.view?.workspace.name ?? run.workspaceId}</a></li>
-        <li><a href={workspaceHref(run.workspaceId, run.projectId)} onclick={follow}>{project?.name ?? run.projectId}</a></li>
-        <li><a href={workspaceHref(run.workspaceId, run.projectId, run.admission.testId, 'overview', context.groupId)} onclick={follow}>{title}</a></li>
-        <li aria-current="page" class="mono">{run.runId}</li>
-      </ol>
-    </nav>
-
     <header class="head">
       <div class="head__identity">
-        <p class="overline">Run</p>
-        <h1 id="run-title" tabindex="-1" bind:this={heading}>{title}</h1>
-        <p class="mono muted">Test revision {run.admission.testRevision} · attempt {run.attemptId} · candidate {shortDigest(run.admission.candidate.revision, 12)} · {run.admission.engine.adapter.name} {run.admission.engine.adapter.target}</p>
-        {#if context.problem}<p class="small muted">{context.problem} Step URLs come from the Run record only.</p>{/if}
+        <span class="dot dot--{runLabel(run.state).tone}" aria-hidden="true"></span>
+        <div>
+          <h1 id="run-title" tabindex="-1" bind:this={heading}>{title}</h1>
+          <p class="mono muted"><time datetime={run.createdAt}>{formatTime(run.createdAt)}</time> · Test revision {run.admission.testRevision} · attempt {run.attemptId} · candidate {shortDigest(run.admission.candidate.revision, 12)} · {run.admission.engine.adapter.name} {run.admission.engine.adapter.target}</p>
+          <nav class="crumbs" aria-label="Breadcrumb">
+            <ol>
+              <li><a href={workspaceHref(run.workspaceId)} onclick={follow}>{context.view?.workspace.name ?? run.workspaceId}</a></li>
+              <li><a href={workspaceHref(run.workspaceId, run.projectId)} onclick={follow}>{project?.name ?? run.projectId}</a></li>
+              <li><a href={closeHref} onclick={follow}>{title}</a></li>
+              <li aria-current="page" class="mono">{run.runId}</li>
+            </ol>
+          </nav>
+          {#if context.problem}<p class="small muted">{context.problem} Step URLs come from the Run record only.</p>{/if}
+        </div>
       </div>
       <div class="head__actions">
-        <StatusBadge label={runLabel(run.state)} prefix="Run verdict" />
         <span role="status" aria-live="polite"><StatusBadge size="sm" label={connectionLabel(follower.connection)} prefix="Updates" /></span>
+        <StatusBadge label={runLabel(run.state)} prefix="Run verdict" />
+        {#if duration !== null}<strong class="duration" class:duration--live={!terminal} title="Wall time, including queue and setup">{formatDuration(duration)}</strong>{/if}
         {#if !terminal}
           <button class="button button--danger" type="button" onclick={requestCancel} disabled={cancel.state === 'sending' || cancelRequested}>
             {cancel.state === 'sending' ? 'Requesting…' : cancelRequested ? 'Cancellation requested' : 'Stop Run'}
@@ -185,9 +211,9 @@
     {#if cancelRequested && !terminal}<p class="banner" role="status">Cancellation was requested. The Run stays {runLabel(run.state).text.toLowerCase()} until the worker confirms it; a verdict recorded first is kept.</p>{/if}
     {#if follower.warning}<p class="banner banner--warning" role="status">{follower.warning}</p>{/if}
 
-    <!-- DOM order is the narrow reading order: media, transcript, summary and receipt, then evidence
-         and diagnostics. On desktop the grid places the left pane across every row, so the left column
-         and the right column (media | row divider | evidence) size and scroll independently. -->
+    <!-- DOM order is the narrow reading order: replay, transcript and summary, then evidence, logs
+         and events. On desktop the grid places the transcript across every row, so it and the right
+         column (replay | row divider | diagnostics) size and scroll independently. -->
     <div
       class="layout"
       class:layout--dragging-columns={dragging === 'columns'}
@@ -202,35 +228,10 @@
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="pane pane--left" id="run-left" role="region" aria-label="Transcript, summary and receipt" tabindex="0">
-        <RunSteps {run} test={context.test} origin={project?.origin ?? null} {selectedEvidence} onSelectEvidence={(id) => { selectedEvidence = id; scrollToEvidence(); }} />
-        <section class="panel" aria-labelledby="summary-heading">
-          <div class="panel__head"><h2 id="summary-heading">Summary</h2></div>
-          <dl class="readiness" aria-label="Run readiness">
-            <div><dt>Verdict</dt><dd><StatusBadge size="sm" label={runLabel(run.state)} /></dd></div>
-            <div><dt>Evidence</dt><dd><StatusBadge size="sm" label={evidenceLabel(run.evidenceState)} /></dd></div>
-            <div><dt>Replay</dt><dd><StatusBadge size="sm" label={accessStatus(run.replay, now).kind === 'expired' ? replayLabel('expired') : replayLabel(run.replayState)} /></dd></div>
-            <div><dt>Receipt</dt><dd><StatusBadge size="sm" label={receiptLabel(run.receiptState)} /></dd></div>
-            <div><dt>Cleanup</dt><dd><StatusBadge size="sm" label={cleanupLabel(run.cleanupState)} /></dd></div>
-            <div><dt>Steps</dt><dd>{run.steps.filter((step) => step.status === 'passed').length} passed · {run.steps.filter((step) => step.status === 'failed').length} failed · {run.steps.filter((step) => step.status === 'error').length} errored</dd></div>
-            <div><dt>Created</dt><dd><time datetime={run.createdAt}>{formatTime(run.createdAt)}</time></dd></div>
-            <div><dt>Updated</dt><dd><time datetime={run.updatedAt}>{formatTime(run.updatedAt)}</time></dd></div>
-            {#if run.admission.memoryRevisions.length}
-              <div><dt>Project Memory</dt><dd>
-                {#if run.suppliedMemory}
-                  {#each run.suppliedMemory as fact}
-                    <p><strong>{fact.kind === 'hermes_skill' ? 'Hermes skill · ' : ''}{fact.id} · revision {fact.revision}</strong><br />{fact.text}</p>
-                  {/each}
-                  <small>Supplied to this Run’s worker</small>
-                {:else}
-                  {#each run.admission.memoryRevisions as pin}<p>{pin.id} · revision {pin.revision}</p>{/each}
-                  <small>Pinned at admission. Worker supply has not been recorded.</small>
-                {/if}
-              </dd></div>
-            {/if}
-            <div><dt>Preview</dt><dd class="mono">{run.admission.candidate.previewUrl}</dd></div>
-          </dl>
-        </section>
-        <RunReceipt {run} {location} />
+        <RunSteps {run} test={context.test} origin={project?.origin ?? null} durationMs={duration} {selectedEvidence} onSelectEvidence={selectEvidence} />
+        <RunSummary {run} {now} durationMs={duration} {selectedEvidence} onSelectEvidence={selectEvidence}>
+          <RunReceipt {run} {location} />
+        </RunSummary>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div
@@ -272,18 +273,29 @@
         onpointercancel={onDividerUp}
         ondblclick={() => { split.rows = SPLITS.rows.initial; }}
       ></div>
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="pane pane--evidence" id="run-evidence" role="region" aria-label="Evidence and diagnostics" tabindex="0">
-        <RunEvidence {run} selected={selectedEvidence} onSelect={(id) => { selectedEvidence = id; }} />
-        <RunEvents events={follower.events} lastSequence={run.lastSequence} />
+      <div class="pane pane--evidence" id="run-evidence" role="region" aria-label="Evidence, logs and events">
+        <div class="tabs" role="tablist" aria-label="Run diagnostics">
+          {#each panels as item, index (item.id)}
+            <button id="run-panel-tab-{item.id}" type="button" role="tab" aria-selected={panel === item.id} aria-controls="run-panel-{item.id}" tabindex={panel === item.id ? 0 : -1} onclick={() => { panel = item.id; }} onkeydown={(event) => panelKey(event, index)}>
+              {item.label}<span class="tabs__count">{item.id === 'evidence' ? run.evidence.length : item.id === 'events' ? follower.events.length : ''}</span>
+            </button>
+          {/each}
+        </div>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="tabpanel" id="run-panel-{panel}" role="tabpanel" aria-labelledby="run-panel-tab-{panel}" tabindex="0">
+          {#if panel === 'evidence'}<RunEvidence {run} selected={selectedEvidence} onSelect={(id) => { selectedEvidence = id; }} />
+          {:else if panel === 'logs'}<RunLogs {run} />
+          {:else}<RunEvents events={follower.events} lastSequence={run.lastSequence} />{/if}
+        </div>
       </div>
     </div>
   {/if}
 </main>
+</RunOverlay>
 
 <style>
-  /* Desktop workbench fills the viewport under the 53px app bar; the layout takes the remaining height. */
-  .run { display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; height: calc(100dvh - 53px); padding: 16px 24px; }
+  /* The workbench fills the Run surface; the layout takes the height under the header. */
+  .run { display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; height: 100%; padding: 16px 24px; }
   .run > :global(*) { flex: none; }
   .small { font-size: 13px; }
   .crumbs ol { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
@@ -291,19 +303,21 @@
   .crumbs a { color: var(--muted); }
   .crumbs a:hover { color: var(--ink); }
   .crumbs [aria-current] { color: var(--ink); font-size: 12px; }
-  .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-  .head__identity { display: grid; gap: 2px; min-width: 0; }
+  .head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 24px; padding: 0 56px 12px 0; border-bottom: 1px solid var(--line-soft); }
+  .head__identity { display: grid; grid-template-columns: 10px minmax(0, 1fr); align-items: start; gap: 12px; min-width: 0; flex: 1 1 420px; }
+  .head__identity > div { display: grid; gap: 4px; min-width: 0; }
   .head__identity h1 { font-size: 22px; overflow-wrap: anywhere; }
+  .dot { width: 10px; height: 10px; margin-top: 8px; background: var(--muted); }
+  .dot--success { background: var(--success); }
+  .dot--error { background: var(--error); }
+  .dot--progress { background: var(--progress); }
+  .dot--warning { background: var(--warning); }
   .head__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .duration { color: var(--ink); font: 600 14px / 1 var(--font-mono); }
+  .duration--live { color: var(--success); }
   .banner { padding: 10px 14px; background: var(--progress-surface); color: var(--progress-ink); font-size: 14px; }
   .banner--warning { background: var(--warning-surface); color: var(--warning); }
   .banner--error { background: var(--error-surface); color: var(--error); }
-  /* Inside the Summary panel: the panel supplies the outer border, cells draw inner rules. */
-  .readiness { display: flex; flex-wrap: wrap; margin: 0 -1px -1px 0; }
-  .readiness div { display: grid; align-content: start; gap: 4px; flex: 1 1 150px; min-width: 0; padding: 10px 12px; border-right: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
-  .readiness :global(.badge) { white-space: normal; }
-  .readiness dt { color: var(--muted); font: 500 11px / 1.4 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
-  .readiness dd { margin: 0; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; }
   /* Left column: transcript, summary, receipt in one pane spanning every row.
      Right column: media | row divider | evidence and diagnostics. Each pane scrolls on its own,
      so neither column's height leaves a dead band in the other. The min-height keeps panes usable
@@ -322,7 +336,16 @@
   .pane:focus-visible { outline-offset: -2px; }
   .pane--left { grid-area: left; }
   .pane--media { grid-area: media; }
-  .pane--evidence { grid-area: evidence; }
+  .pane--evidence { grid-area: evidence; display: flex; flex-direction: column; gap: 0; border: 1px solid var(--line-soft); background: var(--surface-raised); }
+  .pane--left { gap: 0; border: 1px solid var(--line-soft); background: var(--surface-raised); }
+  .pane--left > :global(.panel) { border-width: 1px 0 0; }
+  .tabs { position: sticky; top: 0; z-index: 1; display: flex; gap: 0; border-bottom: 1px solid var(--line-soft); background: var(--surface-raised); }
+  .tabs button { min-height: 40px; padding: 8px 14px; border: 0; box-shadow: inset 0 -2px 0 transparent; background: transparent; color: var(--muted); font: 600 11px / 1.4 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; }
+  .tabs button[aria-selected='true'] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--primary); }
+  .tabs button:hover { color: var(--ink); }
+  .tabs__count { margin-left: 6px; color: var(--muted); }
+  .tabpanel { min-height: 0; }
+  .tabpanel > :global(.panel) { border: 0; }
   .divider { position: relative; touch-action: none; }
   .divider::before, .divider::after { content: ''; position: absolute; background: var(--line-soft); }
   .divider--columns { grid-area: cols; cursor: col-resize; }
@@ -344,6 +367,8 @@
   @media (max-width: 900px) {
     /* Compact: page flow in DOM order (media, transcript, summary and receipt, evidence and diagnostics). */
     .run { height: auto; padding: 12px 16px 48px; }
+    .head { padding-right: 48px; }
+    .tabs button { min-height: 44px; }
     .head { align-items: start; }
     .run > .layout { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: none; gap: 16px; min-height: 0; }
     .pane { grid-area: auto; overflow: visible; scrollbar-gutter: auto; }

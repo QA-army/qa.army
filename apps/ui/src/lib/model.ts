@@ -161,3 +161,20 @@ export function pathWithin(url: string, origin: string) {
     return parsed.origin === base.origin ? `${parsed.pathname}${parsed.search}` || "/" : parsed.href;
   } catch { return url; }
 }
+
+export function formatDuration(milliseconds: number) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1_000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/**
+ * Wall time from the first recorded start (or admission) to the verdict, or to now while the Run
+ * is active. It includes queue and setup time; null when the timestamps cannot be read.
+ */
+export function runDuration(run: Run, events: readonly RunEvent[], now: number): number | null {
+  const started = events.find((event) => event.type === "started")?.at ?? run.createdAt;
+  const ended = isTerminal(run.state) ? events.findLast((event) => event.type === "terminal")?.at ?? run.updatedAt : null;
+  const from = Date.parse(started);
+  const to = ended ? Date.parse(ended) : now;
+  return Number.isFinite(from) && Number.isFinite(to) && to >= from ? to - from : null;
+}
