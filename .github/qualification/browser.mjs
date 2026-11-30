@@ -12,6 +12,9 @@ const ui = process.env.QA_ARMY_UI || 'http://127.0.0.1:4300';
 const project = `${ui}/v1/workspaces/local/projects/sample-app`;
 const receipt = await readFile('/proof/run/receipt.json');
 const { runId, admission, attemptId } = JSON.parse(receipt);
+assert.equal(admission.engine.adapter.name, 'e2e');
+assert.equal(admission.spend.units, 0);
+assert.equal(admission.testAccountId, undefined);
 const response = await fetch(`${project}/runs/${runId}/receipt`);
 assert.equal(response.status, 200);
 assert.deepEqual(Buffer.from(await response.arrayBuffer()), receipt);
@@ -67,7 +70,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await page.screenshot({ path: `/proof/${stage}-mobile.png`, fullPage: true });
   assert.deepEqual(errors, []);
-  const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
+  const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, adapter: admission.engine.adapter.name, localSpendUnits: admission.spend.units, testAccountSelected: false, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
   await writeFile(`/proof/${stage}.json`, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
 } finally {

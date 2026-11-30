@@ -4,7 +4,7 @@ on:
     branches: [codex/qualify-public-compose-d3beb07]
 permissions: {}
 env:
-  CANDIDATE_SHA: 688021b0d8d3624a629e8888ecba9131f11fe1b5
+  CANDIDATE_SHA: 0f6456b952b55f5acfddc2d9b7b8872c65b143cb
 jobs:
   qualify:
     runs-on: ubuntu-24.04
@@ -24,6 +24,13 @@ jobs:
             git -C "$checkout" checkout --quiet --detach FETCH_HEAD
             test "$(git -C "$checkout" rev-parse HEAD)" = "$revision"
           done
+      - name: Use the supported Node version for the host coding-agent adapters
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install the checked-out local adapters
+        working-directory: candidate
+        run: npm ci --no-audit --no-fund
       - name: Build and verify the customer journey, then restart and reopen it
         working-directory: candidate
         run: bash ../acceptance/.github/qualification/verify.sh
@@ -34,7 +41,7 @@ jobs:
       - name: Store the public Linux transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa-army-transport-688021b0-linux-amd64
+          name: qa-army-transport-0f6456b9-linux-amd64
           path: transport/
           compression-level: 0
           retention-days: 1
@@ -43,7 +50,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: compose-evidence-688021b0-linux-amd64
+          name: compose-evidence-0f6456b9-linux-amd64
           path: proof/
           retention-days: 3
           if-no-files-found: warn
@@ -55,7 +62,7 @@ jobs:
       - name: Download only the transport artifact onto this fresh runner
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qa-army-transport-688021b0-linux-amd64
+          name: qa-army-transport-0f6456b9-linux-amd64
           path: transport
       - name: Verify archive, load images, and exercise the customer journey with image pulls disabled
         env:
@@ -111,7 +118,7 @@ jobs:
           # Network access is limited to loopback for Temporal, the browser and every client.
           sudo unshare --net bash -ec '
             ip link set lo up
-            exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs env -i HOME="$3" PATH="$4" PLAYWRIGHT_BROWSERS_PATH="$5" QA_PROOF="$6" bash "$7"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env -i HOME="$3" PATH="$4" PLAYWRIGHT_BROWSERS_PATH="$5" QA_PROOF="$6" bash "$7"
           ' -- "$(id -u)" "$(id -g)" "$clean_home" "$tools_dir:$(dirname "$(command -v node)"):/usr/bin:/bin:/usr/sbin:/sbin" "$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP" "$GITHUB_WORKSPACE/proof-scripts/.github/qualification/verify-loopback.sh"
           mkdir "$GITHUB_WORKSPACE/tab-receipts"
           cp "$RUNNER_TEMP/accounts/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
@@ -122,7 +129,7 @@ jobs:
       - name: Retain synthetic journey summaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: project-tabs-688021b0-linux-amd64
+          name: project-tabs-0f6456b9-linux-amd64
           path: tab-receipts/
           retention-days: 3
           if-no-files-found: error

@@ -47,7 +47,7 @@ const ipv6 = readFileSync("/proc/net/ipv6_route","utf8").trim().split("\n").filt
 if (ipv6.some(row => /^0+$/.test(row[0]) && row[1] === "00" && row.at(-1) !== "lo")) throw Error("Worker has an IPv6 default route");
 const credentialNames = ["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN","QA_ARMY_API_KEY","QA_ARMY_TOKEN","OPENAI_API_KEY","ANTHROPIC_API_KEY"];
 if (credentialNames.some(name => process.env[name])) throw Error("Unexpected provider credential");
-console.log(JSON.stringify({network:"internal", defaultExternalRoute:false, hermesInstalled:false, providerCredentialsSupplied:false, workerIpv4Destinations:routes}));
+console.log(JSON.stringify({network:"internal", defaultExternalRoute:false, hermesOnWorkerPath:false, checkedWorkerCredentialVariables:credentialNames, configuredCredentialCount:0, workerIpv4Destinations:routes}));
 ' > "$proof/runtime-network.json"
 # The helper shares the UI network namespace so its loopback URLs work without host networking.
 client_network="container:$ui_id"

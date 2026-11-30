@@ -55,6 +55,8 @@ phase reopened
 verify_browser after-restart
 verify_receipt "$sample_digest" | tee "$proof/offline-after.json"
 cmp "$proof/offline.json" "$proof/offline-after.json"
+phase local-agent-overlay
+bash "$harness/verify-agent-overlay.sh" "$proof"
 touch "$proof/.profile-done"
 wait "$profile_pid"
 test -s "$proof/resource-profile.json"

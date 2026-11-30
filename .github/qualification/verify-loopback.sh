@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 QA.army
 set -euo pipefail
-test "$(ls /sys/class/net)" = lo
+ip -brief link show
+if [[ "$(ip -j link show | jq -r 'map(.ifname) | join(",")')" != lo ]]; then
+  echo "Expected only the namespace loopback interface." >&2
+  exit 1
+fi
 if command -v hermes; then exit 1; fi
 test ! -d "$HOME/.hermes"
 test ! -d "$HOME/.aws"
@@ -25,7 +29,7 @@ QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/pr-diff" node apps/cli/verify-pr-diff.mjs
 python3 - <<'PY'
 from pathlib import Path
 import json, os, subprocess
-interfaces = sorted(p.name for p in Path('/sys/class/net').iterdir())
+interfaces = sorted(link['ifname'] for link in json.loads(subprocess.check_output(['ip','-j','link','show'])))
 assert interfaces == ['lo']
 receipt = dict(revision=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
                interfaces=interfaces, ipv4Routes=json.loads(subprocess.check_output(['ip','-j','route'])),
