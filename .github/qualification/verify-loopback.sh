@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 QA.army
+set -euo pipefail
+test "$(ls /sys/class/net)" = lo
+if command -v hermes; then exit 1; fi
+test ! -d "$HOME/.hermes"
+test ! -d "$HOME/.aws"
+export TEMPORAL_ADDRESS=127.0.0.1:7233
+export QA_ARMY_E2E_TEMPORAL_ADDRESS="$TEMPORAL_ADDRESS"
+temporal server start-dev --ip 127.0.0.1 --port 7233 --db-filename "$QA_PROOF/local-temporal.sqlite" --headless > "$QA_PROOF/local-temporal.log" 2>&1 &
+temporal_pid=$!
+trap 'kill "$temporal_pid" 2>/dev/null || true; wait "$temporal_pid" || true' EXIT
+for _ in $(seq 1 90); do
+  if temporal operator cluster health >/dev/null 2>&1; then break; fi
+  kill -0 "$temporal_pid"
+  sleep 1
+done
+temporal operator cluster health
+export QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/accounts" QA_ARMY_MEMORY_OUT="$QA_PROOF/memory"
+npm run verify:test-accounts
+node apps/worker/verify-memory.mjs
+QA_ARMY_MEMORY_OUT="$QA_PROOF/skills" node apps/worker/verify-memory.mjs --skills
+QA_ARMY_E2E_ARTIFACT_DIR="$QA_PROOF/pr-diff" node apps/cli/verify-pr-diff.mjs
+python3 - <<'PY'
+from pathlib import Path
+import json, os, subprocess
+interfaces = sorted(p.name for p in Path('/sys/class/net').iterdir())
+assert interfaces == ['lo']
+receipt = dict(revision=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+               interfaces=interfaces, ipv4Routes=json.loads(subprocess.check_output(['ip','-j','route'])),
+               ipv6Routes=json.loads(subprocess.check_output(['ip','-6','-j','route'])),
+               hermesExecutable=False, cleanHome=True, inheritedCredentials=False)
+Path(os.environ['QA_PROOF'],'local-network.json').write_text(json.dumps(receipt,indent=2))
+PY

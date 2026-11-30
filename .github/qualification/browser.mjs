@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 const { chromium } = createRequire(join(process.cwd(), 'package.json'))('playwright');
 const stage = process.argv[2];
-const ui = 'http://127.0.0.1:4300';
+const ui = process.env.QA_ARMY_UI || 'http://127.0.0.1:4300';
 const project = `${ui}/v1/workspaces/local/projects/sample-app`;
 const receipt = await readFile('/proof/run/receipt.json');
 const { runId, admission, attemptId } = JSON.parse(receipt);

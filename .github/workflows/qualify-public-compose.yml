@@ -96,24 +96,28 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/local-browser"
           npm exec -- playwright install --with-deps --only-shell chromium
           npm run build:ui
-          printf '%s\n' '{"services":{"temporal":{"ports":["127.0.0.1::7233"]}}}' > "$RUNNER_TEMP/temporal-port.json"
-          export COMPOSE_FILE="$PWD/compose.yaml:$RUNNER_TEMP/temporal-port.json"
-          trap 'docker compose down --volumes --remove-orphans' EXIT
-          docker compose up -d --wait temporal
-          docker compose run --rm --no-deps temporal-namespace
-          TEMPORAL_ADDRESS="$(docker compose port temporal 7233)"
-          export TEMPORAL_ADDRESS QA_ARMY_E2E_TEMPORAL_ADDRESS="$TEMPORAL_ADDRESS"
-          export QA_ARMY_E2E_ARTIFACT_DIR="$RUNNER_TEMP/accounts" QA_ARMY_MEMORY_OUT="$RUNNER_TEMP/memory"
-          npm run verify:test-accounts
-          node apps/worker/verify-memory.mjs
-          QA_ARMY_MEMORY_OUT="$RUNNER_TEMP/skills" node apps/worker/verify-memory.mjs --skills
-          QA_ARMY_E2E_ARTIFACT_DIR="$RUNNER_TEMP/pr-diff" node apps/cli/verify-pr-diff.mjs
+          tools_dir="$RUNNER_TEMP/local-tools"
+          clean_home="$RUNNER_TEMP/local-home"
+          mkdir -p "$tools_dir" "$clean_home" "$RUNNER_TEMP/local-browser"
+          curl --fail --silent --show-error --location https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$tools_dir/temporal.tar.gz"
+          echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $tools_dir/temporal.tar.gz" | sha256sum -c -
+          tar -xzf "$tools_dir/temporal.tar.gz" -C "$tools_dir" temporal
+          git -C "$GITHUB_WORKSPACE" init --quiet proof-scripts
+          git -C "$GITHUB_WORKSPACE/proof-scripts" fetch --quiet --depth 1 https://github.com/QA-army/qa.army.git "$GITHUB_SHA"
+          git -C "$GITHUB_WORKSPACE/proof-scripts" checkout --quiet --detach FETCH_HEAD
+          # Network access is limited to loopback for Temporal, the browser and every client.
+          sudo unshare --net bash -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs env -i HOME="$3" PATH="$4" PLAYWRIGHT_BROWSERS_PATH="$5" QA_PROOF="$6" bash "$7"
+          ' -- "$(id -u)" "$(id -g)" "$clean_home" "$tools_dir:$(dirname "$(command -v node)"):/usr/bin:/bin:/usr/sbin:/sbin" "$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP" "$GITHUB_WORKSPACE/proof-scripts/.github/qualification/verify-loopback.sh"
           mkdir "$GITHUB_WORKSPACE/tab-receipts"
-          cp "$QA_ARMY_E2E_ARTIFACT_DIR/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
-          cp "$QA_ARMY_MEMORY_OUT/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
+          cp "$RUNNER_TEMP/accounts/witness.json" "$GITHUB_WORKSPACE/tab-receipts/accounts.json"
+          cp "$RUNNER_TEMP/memory/journey.json" "$GITHUB_WORKSPACE/tab-receipts/memory.json"
           cp "$RUNNER_TEMP/skills/journey.json" "$GITHUB_WORKSPACE/tab-receipts/skills.json"
+          cp "$RUNNER_TEMP/local-network.json" "$GITHUB_WORKSPACE/tab-receipts/local-network.json"
           cp "$RUNNER_TEMP/pr-diff/pr-diff.json" "$GITHUB_WORKSPACE/tab-receipts/pr-diff.json"
       - name: Retain synthetic journey summaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
