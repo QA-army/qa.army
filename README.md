@@ -278,6 +278,8 @@ The API defaults to `http://127.0.0.1:4400`. Set `QA_ARMY_API` for another loopb
 
 ### Test this diff from your coding agent
 
+This is how you test a diff with your coding agent on QA.army OSS. The local stdio MCP server `qa-army-oss` (`apps/cli/local-mcp.mjs`) and the `pr:test` CLI talk only to your loopback API. The hosted [`QA-army/cli`](https://github.com/QA-army/cli) and [`QA-army/mcp`](https://github.com/QA-army/mcp) connect to QA.army Cloud and do not reach a self-hosted installation.
+
 Point your agent's stdio MCP client at `apps/cli/local-mcp.mjs` in this QA.army OSS checkout after `npm ci`. The agent reads the developer-configured Git checkout, selects saved Tests and approved Project Memory, and submits to the loopback QA.army API. The ordinary local Temporal worker runs the browser. Your editor or coding agent can use its existing model.
 
 Keep the job, build record, coverage file, and context directory outside the PR checkout's control. The build record and coverage file use the formats above. A build record must be refreshed for a different candidate. If a path has no specific rule, an optional top-level `unmatched` object in the trusted coverage file can select approved `memory` pins to create a dynamic Test for those paths. Its assertions still come from the approved sources. Without a fallback, a completely unmatched diff stops for coverage review.
@@ -305,7 +307,7 @@ Create a local job JSON. Set the absolute paths, repository-relative PR identity
 }
 ```
 
-Add this entry to your MCP client's local configuration and ask it to **test this diff**. Set `QA_ARMY_API` to the local API port. The server exposes `inspect_current_diff`, `test_current_diff`, and `read_diff_run`. Inspection returns the selected approved Memory text to your coding agent, so choose the revisions you intend the agent to see. Test Accounts are opaque IDs. Use the Run path and receipt for the browser verdict.
+Add this entry to your MCP client's local configuration and ask it to **test this diff**. Set `QA_ARMY_API` to the local API port. The server exposes `inspect_current_diff`, `test_current_diff`, and `read_diff_run`. Inspection lists the applicable saved Tests and returns the selected approved Memory text to your coding agent, so choose the revisions you intend the agent to see. Test Accounts are opaque IDs. `read_diff_run` follows each Run to its verdict and returns its receipt path. Fetch the evidence and receipt from the API and verify them offline. CI runs this exact agent journey on every pull request.
 
 ```json
 {
