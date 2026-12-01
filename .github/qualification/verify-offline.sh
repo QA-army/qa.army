@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 QA.army
 set -euo pipefail
-# Run inside the extracted, hash-verified public bundle on a fresh, ordinary Linux/amd64 host.
+# Run inside the extracted, hash-verified public bundle on a fresh, ordinary Linux host of the bundle's architecture (QA_ARMY_ARCH, default amd64).
 root="$PWD"
 proof="${1:?absolute path to an empty proof directory}"
 [[ "$proof" = /* ]]
