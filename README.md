@@ -6,7 +6,7 @@ Built by [Perirun](https://perirun.com) · Cloud platform: [www.qa.army](https:/
 
 > **Status (`v0.1` pre-release):** The local API, durable Temporal worker, OpenAPI contracts, e2e and Midscene Web adapters, offline receipt verifier and web UI run together with Docker Compose. Follow the quickstart below. [Verified at this revision](#verified-at-this-revision) lists exactly what has been proven. Looking for hosted cloud Runs today? Install [`QA-army/cli`](https://github.com/QA-army/cli) and [`QA-army/skills`](https://github.com/QA-army/skills) (`10` saved Tests and `100` one-time Cloud Runs free, no credit card).
 
-Tell your existing coding agent “test this diff” and give it the candidate’s build record and the Project’s coverage rules. The agent reads the checkout, selects applicable saved Tests and uses approved Project Memory to create a Test for changed behavior. It submits them through QA.army OSS using its local CLI, HTTP API or stdio MCP server. The QA Soldier worker runs them in Chromium and records what it observed. Open the Run to compare the assertion, screenshot and replay, or verify its receipt offline. [Connect your coding agent](#test-this-diff-from-your-coding-agent)
+Tell your existing coding agent “test this diff” and give it the candidate’s build record and the Project’s coverage rules. The agent reads the checkout, selects applicable saved Tests and uses approved Project Memory to create a Test for changed behavior. It submits them through QA.army OSS using its local CLI, HTTP API or stdio MCP server. The QA Soldier worker runs them in a local Chromium session allocated by OpenDeviceRouter. In Run detail, open Evidence to read the step transcript and `local-browser-lease.txt`, which records how the browser session ended. Open the Run to compare the assertion, screenshot and replay, or verify its receipt offline. [Connect your coding agent](#test-this-diff-from-your-coding-agent)
 
 For a signed-in journey, reference a Project Test Account by ID in the Test revision. The worker resolves the password from your local secret store. Account-bound Runs retain redacted assertion transcripts and can capture a developer-approved post-login assertion. [Configure Test Accounts](docs/test-accounts.md)
 
@@ -168,7 +168,7 @@ npm run verify:contracts
 npm run verify:receipt
 ```
 
-The workspaces are `apps/{api,worker,ui}` and `packages/{contracts,receipt,runner}`. See the README in each package. Runtime pins: Node 24.22.3, e2e 0.25.0, @midscene/web 1.14.0, Playwright 1.65.1 with its Chromium headless shell and replay encoder, Temporal TypeScript SDK 1.24.0, and OpenDeviceRouter at commit `e43e4a2`. Compose pins every image by digest.
+The workspaces are `apps/{api,worker,ui}` and `packages/{contracts,receipt,runner}`. See the README in each package. Runtime pins: Node 24.22.3, e2e 0.25.0, @midscene/web 1.14.0, Playwright 1.65.1 with its Chromium headless shell and replay encoder, Temporal TypeScript SDK 1.24.0, and OpenDeviceRouter at commit `3b5feff`. Compose pins every image by digest.
 
 ## Verified at this revision
 
@@ -180,7 +180,7 @@ The [self-host verification record](docs/verification.md) lists the exact comman
 - After `docker compose restart`, the same Run reopens, its replay plays, and its receipt is byte-identical and verifies again.
 - With `QA_ARMY_LOOPBACK_FORWARDS`, the worker reaches a model endpoint on the host at its own loopback address, and `GET /v1/engines` lists the Midscene adapter.
 
-Not verified here: Midscene inference with a real vision model, device leases inside Compose, and multi-user or remote deployment.
+Not verified here: Midscene inference with a real vision model, native mobile device leases inside Compose, and multi-user or remote deployment.
 
 ## Why `qa.army` is MIT
 
@@ -278,6 +278,8 @@ The API defaults to `http://127.0.0.1:4400`. Set `QA_ARMY_API` for another loopb
 
 ### Test this diff from your coding agent
 
+This is how you test a diff with your coding agent on QA.army OSS. The local stdio MCP server `qa-army-oss` (`apps/cli/local-mcp.mjs`) and the `pr:test` CLI talk only to your loopback API. The hosted [`QA-army/cli`](https://github.com/QA-army/cli) and [`QA-army/mcp`](https://github.com/QA-army/mcp) connect to QA.army Cloud and do not reach a self-hosted installation.
+
 Point your agent's stdio MCP client at `apps/cli/local-mcp.mjs` in this QA.army OSS checkout after `npm ci`. The agent reads the developer-configured Git checkout, selects saved Tests and approved Project Memory, and submits to the loopback QA.army API. The ordinary local Temporal worker runs the browser. Your editor or coding agent can use its existing model.
 
 Keep the job, build record, coverage file, and context directory outside the PR checkout's control. The build record and coverage file use the formats above. A build record must be refreshed for a different candidate. If a path has no specific rule, an optional top-level `unmatched` object in the trusted coverage file can select approved `memory` pins to create a dynamic Test for those paths. Its assertions still come from the approved sources. Without a fallback, a completely unmatched diff stops for coverage review.
@@ -305,7 +307,7 @@ Create a local job JSON. Set the absolute paths, repository-relative PR identity
 }
 ```
 
-Add this entry to your MCP client's local configuration and ask it to **test this diff**. Set `QA_ARMY_API` to the local API port. The server exposes `inspect_current_diff`, `test_current_diff`, and `read_diff_run`. Inspection returns the selected approved Memory text to your coding agent, so choose the revisions you intend the agent to see. Test Accounts are opaque IDs. Use the Run path and receipt for the browser verdict.
+Add this entry to your MCP client's local configuration and ask it to **test this diff**. Set `QA_ARMY_API` to the local API port. The server exposes `inspect_current_diff`, `test_current_diff`, and `read_diff_run`. Inspection lists the applicable saved Tests and returns the selected approved Memory text to your coding agent, so choose the revisions you intend the agent to see. Test Accounts are opaque IDs. `read_diff_run` follows each Run to its verdict and returns its receipt path. Fetch the evidence and receipt from the API and verify them offline. CI runs this exact agent journey on every pull request.
 
 ```json
 {

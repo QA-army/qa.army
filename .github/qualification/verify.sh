@@ -101,6 +101,9 @@ browser after-restart
 verify "$proof/run" "$digest" > "$proof/offline-after.json"
 cmp "$proof/offline.json" "$proof/offline-after.json"
 
+phase local-agent-overlay
+bash "$harness/verify-agent-overlay.sh" "$proof"
+
 phase existing-installation
 run_id=$(jq -er .runId "$proof/run/receipt.json")
 docker compose down

@@ -8,6 +8,7 @@ import { approvedUrl, readLocalModel, RunnerError } from "./registry.js";
 import { createAttemptScratch, reapAttemptScratch } from "./scratch.js";
 import { captureApprovedObservation, mediaApproval } from "./approved-observation.js";
 import { signInWithTestAccount } from "./test-account.js";
+import { acquireBrowser } from "./local-chromium.js";
 import { startReplay } from "./replay.js";
 
 function localModelConfig(model) {
@@ -47,7 +48,7 @@ async function restrictNetwork(context, origin, scope) {
   };
 }
 
-export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, recordReplay, test, testAccount, resolveCredentials }, cleanup) {
+export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, recordReplay, test, testAccount, resolveCredentials, onLeaseClosed }, cleanup) {
   const modelConfig = adapter === "midscene" ? localModelConfig(localModel) : undefined;
   const ref = { runId, attemptId };
   let scratch;
@@ -57,8 +58,16 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
     if (!["absent", "removed"].includes(result.status)) throw new Error("Scratch ownership unverified.");
   });
   scratch = await createAttemptScratch(ref);
+  signal?.throwIfAborted();
+  const lease = await acquireBrowser(scratch.path, ref);
+  cleanup.push(async () => {
+    const receipt = await lease.release(signal?.aborted ? "cancelled" : "ok");
+    onLeaseClosed(receipt);
+    if (receipt.closure.status !== "verified" || receipt.error || receipt.health.dropped) throw new Error("Local browser closure unconfirmed.");
+  });
+  signal?.throwIfAborted();
   // Configured headers make the pinned web engine block service workers.
-  const engine = web({ headers: { "x-qa-army-runner": "read-only" }, screencast: { size: { width: 800, height: 450 }, quality: 60 } });
+  const engine = web({ connect: { cdpEndpoint: () => lease.handle().cdpEndpoint }, headers: { "x-qa-army-runner": "read-only" }, screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   const host = await openHost({ cwd: scratch.path, signal, target: "web", config: {
     video: "off", targets: [{ engine, app: { url: origin } }]
   } });

@@ -7,7 +7,10 @@ import { checkTestAccount } from "./test-account.js";
 import { openBrowserAttempt } from "./browser.js";
 import { approvedUrl, candidateScope, getAdapter, RunnerError } from "./registry.js";
 export { getAdapter } from "./registry.js";
-export { reapAttemptScratch } from "./scratch.js";
+import { localBrowserEvidence } from "./local-chromium.js";
+import { failureReason } from "./failure-reason.js";
+export { localBrowserEvidence };
+export { recoverInterruptedBrowser, reapAttemptScratch } from "./scratch.js";
 
 function validateSelection(run, test, project) {
   const admission = run.admission;
@@ -52,7 +55,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
   const evidence = [];
   let state = "passed";
   let cleanupState = "complete";
-  let browser;
+  let browser, lifecycle;
   try {
     for (const [index, instruction] of test.steps.entries()) {
       const sequence = index + 1;
@@ -60,13 +63,14 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       let status = "skipped";
       let observed;
       let observedUrl, approvedDocumentSha256, replayOffsetMs;
+      let reason;
       if (signal?.aborted) state = "cancelled";
       if (state === "passed") {
         try {
           if (!browser) {
             const selection = validateSelection(run, test, project);
             checkTestAccount(test, testAccount, project, run.admission.engine.adapter.name, selection.scope);
-            browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials,
+            browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials, onLeaseClosed: receipt => { lifecycle = receipt; },
               recordReplay: recordReplay && run.admission.engine.adapter.capabilities.includes("replay"),
               adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId }, cleanup);
           }
@@ -85,6 +89,11 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           state = signal?.aborted ? "cancelled" : "error";
           observed = signal?.aborted ? "Run cancelled." : error instanceof RunnerError
             ? error.message : "Browser, model, or evidence collection failed.";
+          if (!signal?.aborted) {
+            const detail = failureReason(error);
+            console.error(JSON.stringify({ event: "runner_step_error", runId: run.runId, attemptId: run.attemptId, step: sequence, reason: detail }));
+            if (!(error instanceof RunnerError)) reason = detail;
+          }
         }
         const transcript = test.testAccountId ? [
           observed, approvedDocumentSha256
@@ -93,7 +102,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
         ].join("\n") : observedUrl ? [
           observed, "Observed URL (query and fragment withheld): " + observedUrl.origin + observedUrl.pathname,
           "Full observed URL SHA-256: " + createHash("sha256").update(observedUrl.href).digest("hex")
-        ].join("\n") : observed;
+        ].join("\n") : reason ? [observed, "Reason: " + reason].join("\n") : observed;
         files.push(evidenceFile(run, instruction, sequence, "transcript", Buffer.from(transcript, "utf8")));
       }
       const step = validateContract("Step", { id: instruction.id, sequence, label: instruction.label,
@@ -120,6 +129,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       }
     }
   }
+  if (lifecycle) evidence.push(localBrowserEvidence(run, lifecycle));
   if (state === "passed" && cleanupState === "error") state = "error";
   if (signal?.aborted) state = "cancelled";
   return { state, steps, evidence, cleanupState, replayState: evidence.some(file => file.descriptor.kind === "video") ? "ready" : "unavailable" };

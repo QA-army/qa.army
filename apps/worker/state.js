@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { evidenceMediaType } from "@qa-army/api/media";
 import { validateContract } from "@qa-army/contracts";
+import { localBrowserEvidence } from "@qa-army/runner";
 import { createReceipt, verifyReceiptBytes } from "@qa-army/receipt";
 
 const open = (run) => run.state === "running" || run.state === "queued";
@@ -232,7 +233,7 @@ export async function recordOutcome(store, ref, test, result) {
   }
 }
 
-export async function finalizeAttempt(store, ref) {
+export async function finalizeAttempt(store, ref, recovered) {
   return store.transaction(async (tx) => {
     const { snapshot: run, cancel_requested: cancelled, outcome } = await lock(tx, ref);
     if (!open(run)) return run.cleanupState === "error";
@@ -246,8 +247,12 @@ export async function finalizeAttempt(store, ref) {
     for (const step of run.steps) {
       if (step.status === "pending" || step.status === "running") step.status = claimed ? "unknown" : "skipped";
     }
+    if (claimed && recovered?.state === "closed") await writeEvidence(tx, run, localBrowserEvidence(run, recovered));
+    const interrupted = recovered?.state === "closed"
+      ? "Worker interrupted. OpenDeviceRouter verified the local browser closed."
+      : "Worker interrupted. Session cleanup could not be confirmed.";
     await finalize(tx, run, cancelled ? "cancelled" : "error", claimed ? "error" : "complete",
-      claimed ? "Worker interrupted. Session cleanup could not be confirmed." : "Execution did not start.");
+      claimed ? interrupted : "Execution did not start.");
     return claimed;
   });
 }

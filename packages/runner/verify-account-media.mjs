@@ -26,15 +26,19 @@ async function verifyFrame(screenshot, video) {
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       const sample = source => { ctx.drawImage(source, 0, 0); return ctx.getImageData(0, 0, canvas.width, canvas.height).data; };
       const still = sample(image);
+      let frames = 0, best = 0;
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("The recorded assertion was not decoded.")), 6000);
+        const timer = setTimeout(() => reject(new Error("The recorded assertion was not decoded. frames=" + frames +
+          " bestMatch=" + best.toFixed(3) + " duration=" + clip.duration + " ended=" + clip.ended + " size=" + clip.videoWidth + "x" + clip.videoHeight)), 6000);
         function frame() {
+          frames++;
           const moving = sample(clip);
           let ink = 0, matchingInk = 0;
           for (let i = 0; i < still.length; i += 4) if (still[i] < 120) {
             ink++;
             if (moving[i] < 160) matchingInk++;
           }
+          if (ink) best = Math.max(best, matchingInk / ink);
           if (ink > 100 && matchingInk / ink > 0.90 && clip.videoWidth === canvas.width && clip.videoHeight === canvas.height) {
             clearTimeout(timer); resolve();
           } else clip.requestVideoFrameCallback(frame);
@@ -112,7 +116,7 @@ export async function verifyAccountMedia(exampleRun, exampleTest, exampleProject
       const result = await runAsMember(allow);
       assert.equal(result.state, "passed", "Protected content was genuinely observed even when media was withheld.");
       assert.equal(result.replayState, "unavailable");
-      assert.deepEqual(result.evidence.map(file => file.descriptor.kind), ["transcript"]);
+      assert.deepEqual(result.evidence.filter(file => file.descriptor.id !== "local-browser-lease").map(file => file.descriptor.kind), ["transcript"]);
       const text = result.evidence[0].bytes.toString("utf8");
       for (const secret of [username, password, session]) assert.equal(text.includes(secret), false);
     }

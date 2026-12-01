@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 QA.army
+import { validateContract } from "@qa-army/contracts";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { lstat, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { chromium } from "playwright";
+import { openLocalChromium, recoverLocalChromium } from "opendevicerouter";
+
+const exec = promisify(execFile);
+const ownerFlag = id => "--odr-local-reservation=" + id;
+const markerFile = "browser-owner.json";
+
+async function readMarker(root) {
+  try { return JSON.parse(await readFile(join(root, markerFile), "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+async function persist(root, data) {
+  const file = join(root, markerFile);
+  const next = file + ".tmp";
+  await writeFile(next, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+  await rename(next, file);
+}
+
+// Chromium writes DevToolsActivePort after the browser is already reachable by the
+// launcher, so a read right after launch can race it. Wait briefly for a complete file.
+async function localEndpoint(profile, waitMs = 10000) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    let data;
+    try { data = await readFile(join(profile, "DevToolsActivePort"), "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    const match = data && /^(\d{1,5})\n(\/devtools\/browser\/[A-Fa-f0-9-]{36})\s*$/.exec(data);
+    if (match && +match[1] >= 1 && +match[1] <= 65535) return "ws://127.0.0.1:" + match[1] + match[2];
+    if (Date.now() >= deadline) throw new Error("Local browser endpoint unavailable.");
+    await delay(50);
+  }
+}
+
+async function processGroup(pid) {
+  if (process.platform === "linux") {
+    const data = await readFile("/proc/" + pid + "/stat", "utf8");
+    return Number(data.slice(data.lastIndexOf(")") + 2).split(" ")[2]);
+  }
+  const { stdout } = await exec("ps", ["-p", String(pid), "-o", "pgid="], { timeout: 2000 });
+  return Number(stdout.trim());
+}
+
+async function groupAbsent(group) {
+  if (!Number.isSafeInteger(group) || group < 2) return false;
+  try { process.kill(-group, 0); }
+  catch (error) { return error.code === "ESRCH"; }
+  if (process.platform !== "linux") return false;
+  // Some container init processes leave defunct children in the group. A
+  // zombie cannot run browser code or hold a connection. A live member wins.
+  let found = false;
+  for (const pid of await readdir("/proc")) {
+    if (!/^\d+$/.test(pid)) continue;
+    let stat;
+    try { stat = await readFile("/proc/" + pid + "/stat", "utf8"); }
+    catch (error) { if (error.code === "ENOENT" || error.code === "ESRCH") continue; return false; }
+    const [state, , pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (Number(pgid) !== group) continue;
+    if (!["Z", "X"].includes(state)) return false;
+    found = true;
+  }
+  return found;
+}
+
+function host(root, ref) {
+  const profile = join(root, "chromium-profile");
+  let context, endpoint, liveId;
+  async function identity(browser, id) {
+    const control = await browser.newBrowserCDPSession();
+    try {
+      const { arguments: args } = await control.send("Browser.getBrowserCommandLine");
+      const { processInfo } = await control.send("SystemInfo.getProcessInfo");
+      const pid = processInfo.find(row => row.type === "browser")?.id;
+      if (!args.includes(ownerFlag(id)) || !args.includes("--user-data-dir=" + profile) ||
+          !Number.isSafeInteger(pid) || pid < 2 || await processGroup(pid) !== pid) throw new Error("Local Chromium ownership differs.");
+      return pid;
+    } finally { await control.detach().catch(() => {}); }
+  }
+  async function absent(id) {
+    const marker = await readMarker(root);
+    return marker?.reservation === id && await groupAbsent(marker.group);
+  }
+  async function waitClosed(id) {
+    for (let attempts = 0; attempts < 50; attempts++) {
+      if (await absent(id)) return true;
+      await delay(100);
+    }
+    return false;
+  }
+  return {
+    home: join(root, "odr"), ...ref,
+    async start(id) {
+      if (!["linux", "darwin"].includes(process.platform)) throw new Error("Local Chromium requires macOS or Linux (including Docker).");
+      await persist(root, { reservation: id });
+      context = await chromium.launchPersistentContext(profile, {
+        headless: true, chromiumSandbox: process.platform !== "linux", timeout: 20000,
+        args: ["--enable-automation", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", ownerFlag(id)],
+        handleSIGINT: false, handleSIGTERM: false,
+      });
+      const group = await identity(context.browser(), id);
+      await persist(root, { reservation: id, group });
+      endpoint = await localEndpoint(profile);
+      liveId = id;
+    },
+    async alive(id) {
+      if (id !== liveId || !context?.browser().isConnected()) return false;
+      return (await readMarker(root))?.group === await identity(context.browser(), id);
+    },
+    endpoint(id) {
+      if (id !== liveId || !endpoint) throw new Error("Local Chromium lease unavailable.");
+      return endpoint;
+    },
+    absent,
+    async stop(id) {
+      let marker = await readMarker(root);
+      if (!marker) return false;
+      if (marker.reservation !== id) return false;
+      if (context) {
+        try { await context.close(); } catch { /* Verify independently below. */ }
+      } else if (!await groupAbsent(marker.group)) {
+        // A dead worker may leave its browser alive. Never send a signal to
+        // a stored PID; prove the reservation and profile over CDP first.
+        let client;
+        try {
+          client = await chromium.connectOverCDP(await localEndpoint(profile, 0), { timeout: 1500, noDefaults: true });
+          const group = await identity(client, id);
+          if (marker.group !== undefined && marker.group !== group) return false;
+          if (!marker.group) {
+            marker = { reservation: id, group };
+            await persist(root, marker);
+          }
+          const control = await client.newBrowserCDPSession();
+          await control.send("Browser.close").catch(() => {});
+        } catch { /* The browser may already have exited. */ }
+        finally { await client?.close().catch(() => {}); }
+      }
+      return waitClosed(id);
+    },
+  };
+}
+
+export async function acquireBrowser(root, ref) {
+  try { return await openLocalChromium(host(root, ref)); }
+  catch (error) { throw new Error("Local Chromium allocation could not be verified.", { cause: error }); }
+}
+
+export async function recoverBrowser(root, ref) {
+  try {
+    const ledger = await lstat(join(root, "odr")).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!ledger) return (await readMarker(root)) ? { state: "unverified" } : { state: "absent" };
+    if (!ledger.isDirectory() || ledger.uid !== process.getuid() || (ledger.mode & 0o077)) return { state: "unverified" };
+    const result = await recoverLocalChromium(host(root, ref));
+    if (result.state === "absent" && await readMarker(root)) return { state: "unverified" };
+    return result;
+  }
+  catch { return { state: "unverified" }; }
+}
+
+export function localBrowserEvidence(run, record) {
+  const bytes = Buffer.from(JSON.stringify(record), "utf8");
+  return { descriptor: validateContract("Evidence", { id: "local-browser-lease", workspaceId: run.workspaceId,
+    projectId: run.projectId, runId: run.runId, attemptId: run.attemptId, kind: "transcript", file: "local-browser-lease.txt",
+    mediaType: "text/plain", bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }), bytes };
+}

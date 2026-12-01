@@ -8,10 +8,13 @@ import { join } from 'node:path';
 
 const { chromium } = createRequire(join(process.cwd(), 'package.json'))('playwright');
 const stage = process.argv[2];
-const ui = 'http://127.0.0.1:4300';
+const ui = process.env.QA_ARMY_UI || 'http://127.0.0.1:4300';
 const project = `${ui}/v1/workspaces/local/projects/sample-app`;
 const receipt = await readFile('/proof/run/receipt.json');
 const { runId, admission, attemptId } = JSON.parse(receipt);
+assert.equal(admission.engine.adapter.name, 'e2e');
+assert.equal(admission.spend.units, 0);
+assert.equal(admission.testAccountId, undefined);
 const response = await fetch(`${project}/runs/${runId}/receipt`);
 assert.equal(response.status, 200);
 assert.deepEqual(Buffer.from(await response.arrayBuffer()), receipt);
@@ -76,6 +79,15 @@ try {
   await page.getByRole('button', { name: 'Close Run' }).click();
   await page.waitForURL(url => url.pathname === '/workspace' && url.searchParams.has('test'));
   assert.deepEqual(errors, []);
+  // OpenDeviceRouter's local Chromium lease belongs to this attempt and closed verified.
+  const leaseItem = JSON.parse(receipt).evidence.find(row => row.file === 'local-browser-lease.txt');
+  assert.equal(leaseItem?.attemptId, attemptId);
+  const leaseBytes = await readFile('/proof/run/evidence/local-browser-lease.txt');
+  assert.equal(createHash('sha256').update(leaseBytes).digest('hex'), leaseItem.sha256);
+  const lease = JSON.parse(leaseBytes);
+  assert.equal(lease.route.provider, 'local-chromium');
+  assert.equal(lease.closure.status, 'verified');
+  assert.equal(lease.health.dropped, false);
   const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
   await writeFile(`/proof/${stage}.json`, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));

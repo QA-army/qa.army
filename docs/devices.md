@@ -1,6 +1,8 @@
 # Device sessions with OpenDeviceRouter (optional)
 
-The runner package includes [OpenDeviceRouter](https://github.com/QA-army/open-device-router), pinned at commit `e43e4a2cddf759a96689ddf6b39be0c7a778ad5f`, for leasing a simulator, emulator or free-tier cloud device. At this revision, a device lease covers only session acquisition and closure. It produces a device receipt and no Test verdict. Saved Tests run through the Web adapters only, and Compose doesn't start device sessions.
+The runner pins OpenDeviceRouter at commit `3b5feff13644d6fa34cd8b066d28cb73908ea655`. On macOS and Linux, each local Web attempt uses an ODR Chromium session. QA.army checks the saved Test and stores its verdict. Open **Run → Evidence → local-browser-lease.txt** to inspect the session closure and local cost. The Run receipt includes the lifecycle log’s digest. [OpenDeviceRouter source](https://github.com/QA-army/open-device-router/tree/3b5feff13644d6fa34cd8b066d28cb73908ea655)
+
+Simulator, emulator and free-tier cloud device leases are optional. They return their own device lifecycle receipts. Saved Tests currently run through the Web adapters. Native mobile leases require a configured device provider.
 
 ## Prerequisites
 
