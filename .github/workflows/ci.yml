@@ -140,6 +140,94 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  install-arm64:
+    # The same one-command journey on a fresh arm64 VM: compose up, first Run, tamper refusals,
+    # restart, down/up cycles and 2 and 5 Runs at once.
+    name: Self-host install on arm64, parallel Runs and offline receipt
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Fresh public clone of the exact candidate and the acceptance harness
+        run: |
+          set -euo pipefail
+          git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git init --quiet acceptance
+          git -C acceptance fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C acceptance checkout --quiet --detach FETCH_HEAD
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: npm ci
+        working-directory: candidate
+        run: npm ci --no-audit --no-fund
+      - name: docker compose up --build --wait, Runs, tamper checks, restart and parallel Runs
+        working-directory: candidate
+        env:
+          QA_ARMY_PROOF: ${{ github.workspace }}/proof
+          QA_ARMY_HARNESS: ${{ github.workspace }}/acceptance/.github/qualification
+        run: |
+          bash "$QA_ARMY_HARNESS/verify.sh"
+          grep -F 'linux/arm64' "$QA_ARMY_PROOF/images.txt"
+      - name: Store Run evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: install-arm64-evidence-${{ env.CANDIDATE_SHA }}
+          path: proof/
+          retention-days: 7
+          if-no-files-found: warn
+
+  receipt-macos:
+    # A fresh macOS machine installs only the package and verifies the receipts the Linux
+    # install produced, and refuses tampered copies, with no network access to the stack.
+    name: Offline receipt verification on macOS
+    needs: install
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Fresh public clone of the exact candidate
+        run: |
+          set -euo pipefail
+          git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: npm ci
+        working-directory: candidate
+        run: npm ci --no-audit --no-fund
+      - name: Download the Linux Run evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: install-evidence-${{ env.CANDIDATE_SHA }}
+          path: proof
+      - name: Verify every receipt and refuse tampered copies
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          digest=$(shasum -a 256 docs/quickstart/sample-app/index.html | cut -d' ' -f1)
+          verify() { ./node_modules/.bin/qa-army-verify-receipt --receipt "$1/receipt.json" --evidence "$1/evidence" --revision "$CANDIDATE_SHA" --artifact-digest "$digest"; }
+          count=0
+          for dir in ../proof/run ../proof/run-2 ../proof/parallel-2/*/ ../proof/parallel-5/*/; do
+            verify "${dir%/}" | grep -F '"integrity":"verified"'
+            count=$((count + 1))
+          done
+          test "$count" -eq 9
+          cp -R ../proof/run tampered
+          printf x >> tampered/evidence/step-1-transcript.txt
+          if verify tampered > refused.txt 2>&1; then echo "accepted a changed transcript" >&2; exit 1; fi
+          grep -Fx 'Unexpected evidence file size or type' refused.txt
+          rm -rf tampered && cp -R ../proof/run tampered
+          python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[-1]^=1; open(p,"wb").write(b)' tampered/evidence/step-1-screenshot.png
+          if verify tampered > refused.txt 2>&1; then echo "accepted a changed screenshot" >&2; exit 1; fi
+          grep -Fx 'Hash or size mismatch for step-1-screenshot.png' refused.txt
+          echo "macOS verified $count receipts and refused 2 tampered copies"
+
   receive:
     name: Load the exact build offline and repeat the journey
     needs: install
@@ -231,7 +319,7 @@ jobs:
   required:
     name: required
     if: always()
-    needs: [packages, install, receive, project-tabs]
+    needs: [packages, install, install-arm64, receipt-macos, receive, project-tabs]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed on the exact candidate
