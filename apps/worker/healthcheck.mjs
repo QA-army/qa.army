@@ -3,8 +3,9 @@
 // Copyright (c) 2026 QA.army
 //
 // Compose healthcheck for the worker container. Healthy only when:
-//   1. Temporal reports a recent workflow poller AND a recent activity poller from this
-//      container (identity "<pid>@<hostname>") on the configured task queue, and
+//   1. Temporal reports a recent workflow poller AND a recent activity poller from each of
+//      this container's QA_ARMY_PARALLEL_RUNS worker processes (identity "<pid>@<hostname>")
+//      on the configured task queue, and
 //   2. every QA_ARMY_LOOPBACK_FORWARDS listener accepts on 127.0.0.1, and each port in
 //      QA_ARMY_WORKER_READY_RELAYS (default 8081, the bundled sample app) relays an HTTP
 //      response end to end.
@@ -13,6 +14,7 @@
 import { connect } from "node:net";
 import { hostname } from "node:os";
 import { Connection } from "@temporalio/client";
+import { parallelRuns } from "./parallel.js";
 
 const address = process.env.TEMPORAL_ADDRESS ?? "temporal:7233";
 const namespace = process.env.TEMPORAL_NAMESPACE ?? "default";
@@ -62,8 +64,11 @@ let connection;
 try {
   connection = await Connection.connect({ address, connectTimeout: 2000 });
   // TaskQueueType 1 = workflow, 2 = activity.
-  if (!(await pollers(connection, 1)).length) fail("no workflow poller from this container on " + taskQueue);
-  if (!(await pollers(connection, 2)).length) fail("no activity poller from this container on " + taskQueue);
+  const processes = parallelRuns();
+  const distinct = list => new Set(list.map(p => p.identity)).size;
+  const workflow = distinct(await pollers(connection, 1)), activity = distinct(await pollers(connection, 2));
+  if (workflow < processes) fail(`${workflow} of ${processes} workflow pollers from this container on ` + taskQueue);
+  if (activity < processes) fail(`${activity} of ${processes} activity pollers from this container on ` + taskQueue);
   for (const port of forwards) await tcp(port, relays.has(port));
 } catch (error) {
   fail(error?.message ?? String(error));

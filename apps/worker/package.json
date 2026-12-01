@@ -11,7 +11,7 @@
     ".": "./service.js"
   },
   "scripts": {
-    "start": "node main.js",
+    "start": "node pool.js",
     "verify:restart": "node verify-restart.mjs"
   },
   "dependencies": {

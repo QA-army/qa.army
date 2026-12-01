@@ -8,7 +8,7 @@ import { executeRun } from "@qa-army/runner";
 const result = await executeRun({ run, test, project, signal, onStep });
 ```
 
-Web attempts on macOS and Linux (including local Docker) acquire a free, attempt-scoped Chromium reservation through OpenDeviceRouter. The e2e adapter attaches to that browser over loopback and applies the Test’s existing origin and evidence policy. A completed session includes a `local-browser-lease.txt` lifecycle receipt. Its closure and local cost can be checked offline with the other Run evidence. OpenDeviceRouter reads the browser process identity for health checks. The e2e adapter owns screenshots and replay.
+Web attempts on macOS and Linux (including local Docker) acquire a free, attempt-scoped Chromium reservation through OpenDeviceRouter. Each Run attempt opens its own e2e host. Its BrowserProvider acquires the ODR reservation during host preparation and releases it at host close. The adapter connects over loopback and applies the Test’s origin and evidence policy. A completed session includes a `local-browser-lease.txt` lifecycle receipt. Its closure and local cost can be checked offline with the other Run evidence. OpenDeviceRouter reads the browser process identity for health checks. The e2e adapter owns screenshots and replay.
 
 After worker loss, the replacement checks the recorded reservation, Run, attempt and browser process group before retiring the profile. A recovered closure appears in the interrupted Run’s evidence. The Test retains its interrupted outcome.
 
@@ -36,7 +36,9 @@ Each attempt gets a private recording and artifact workspace. On the same host a
 
 `@qa-army/runner/devices` exports `deviceProviders()` and `withDeviceSession(options, consume)`. A device session needs a connected provider, a native platform, a duration and an appropriate driver. Set `provider: "local"` and `model` to the exact simulator name to select it from the local inventory. Remote provider profiles use ODR's own model-matching rules. Supply `launch` as a bundle or package identifier, or use `true` to launch an installed build. The SDK returns the confirmed `session.device.device_id`. The free-only lease is released after the consumer returns or throws.
 
-For a real local iOS lease check, install the optional `agent-device@0.21.44` driver, connect `local` in an isolated `ODR_HOME`, and provide a device set that contains only your disposable shutdown simulator. Run `node packages/runner/verify-device.mjs <udid> "<exact simulator name>"` from the workspace root. The check verifies inventory before allocation, opens Settings, validates an actual PNG, and checks the driver's closure receipt and shutdown state.
+For a real local iOS lease check, install the pinned dependencies with `npm ci`, connect `local` in an isolated `ODR_HOME`, and provide a device set that contains only your disposable shutdown simulator. Run `node packages/runner/verify-device.mjs <udid> "<exact simulator name>"` from the workspace root. The check verifies inventory before allocation, opens Settings, validates an actual PNG, and checks the driver's closure receipt and shutdown state.
+
+`withNativeDeviceEngine(options, consume)` opens the installed app on an exact, stopped local simulator or emulator through the e2e mobile engine. OpenDeviceRouter owns the device until the engine finishes and its closure is verified. The consumer receives the upstream `app`, `screen`, and `device` fixtures. Throw on a failed assertion. The consumer error remains available as the rejection cause and the verified lifecycle receipt is attached separately. See the [device guide](../../docs/devices.md) for prerequisites and the `--engine` verifier.
 
 To verify the adapters locally, install dependencies in the workspace and run:
 
