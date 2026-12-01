@@ -7,6 +7,9 @@ import pg from "pg";
 export async function openStore({ connectionString, pglite } = {}) {
   if (!pglite && !connectionString) throw new Error("DATABASE_URL is required");
   const pool = pglite ? undefined : new pg.Pool({ connectionString });
+  // An idle client can be closed by PostgreSQL (restart, admin action). Without a listener the
+  // pool's error event crashes the process; the pool already discards that client.
+  pool?.on("error", error => console.error("QA.army database connection closed:", error.message));
   const store = {
     query: (sql, params = []) => (pglite ?? pool).query(sql, params),
     async transaction(fn) {
