@@ -31,3 +31,5 @@ npm run verify:restart --workspace @qa-army/worker
 ```
 
 The journey admits saved Tests through HTTP, terminates a worker at an observed boundary and starts its replacement on the same queue. It checks a passing assertion, a caught mismatch, malformed adapter output and interruption during navigation. It also exercises late cancellation, duplicate dispatch, byte verification and browser replay through the scoped Run URL.
+
+Newly dispatched Tests use Temporal workflow type `testRunWorkflow`. The worker also registers `qaRun` to finish existing histories. Both use the original Run/attempt workflow ID and the same execution and finalization activities. An unacknowledged dispatch recovers the original execution. On a shared queue, finish replacing older pollers before dispatching the new type. The single-worker Compose service replaces its old container during upgrade. Drain active work before rolling back to a worker that only registers `qaRun`.

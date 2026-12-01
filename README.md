@@ -1,14 +1,14 @@
-# QA.army
+# QA.army OSS
 
-**The Agentic QA Platform for everyone — self-host plain-language web and mobile tests with a web UI, run memory, durable Temporal orchestration, and offline-verifiable run evidence. MIT-licensed.**
+**QA.army OSS is The Agentic QA Platform.**
 
 Built by [Perirun](https://perirun.com) · Cloud platform: [www.qa.army](https://www.qa.army/) · Device router: [opendevicerouter.com](https://opendevicerouter.com) · Docs: [docs.qa.army](https://docs.qa.army)
 
 > **Status (`v0.1` pre-release):** The local API, durable Temporal worker, OpenAPI contracts, e2e and Midscene Web adapters, offline receipt verifier and web UI run together with Docker Compose. Follow the quickstart below. [Verified at this revision](#verified-at-this-revision) lists exactly what has been proven. Looking for hosted cloud Runs today? Install [`QA-army/cli`](https://github.com/QA-army/cli) and [`QA-army/skills`](https://github.com/QA-army/skills) (`10` saved Tests and `100` one-time Cloud Runs free, no credit card).
 
-This repository runs QA.army on one machine with Docker Compose. You save a grounded Test and run it in a real browser. Ordinary Web Runs record their expected and observed results, a screenshot, a replay video and an offline-verifiable receipt.
+Tell your existing coding agent “test this diff” and give it the candidate’s build record and the Project’s coverage rules. The agent reads the checkout, selects applicable saved Tests and uses approved Project Memory to create a Test for changed behavior. It submits them through QA.army OSS using its local CLI, HTTP API or stdio MCP server. The QA Soldier worker runs them in Chromium and records what it observed. Open the Run to compare the assertion, screenshot and replay, or verify its receipt offline. [Connect your coding agent](#test-this-diff-from-your-coding-agent)
 
-Project [Test Accounts](docs/test-accounts.md) let a saved Test reference a staging account by name and resolve its password from the local worker secret store. Account-bound Runs retain redacted assertion transcripts and can capture a developer-approved post-login assertion.
+For a signed-in journey, reference a Project Test Account by ID in the Test revision. The worker resolves the password from your local secret store. Account-bound Runs retain redacted assertion transcripts and can capture a developer-approved post-login assertion. [Configure Test Accounts](docs/test-accounts.md)
 
 ## Prerequisites
 
@@ -16,9 +16,9 @@ Project [Test Accounts](docs/test-accounts.md) let a saved Test reference a stag
 - Node.js 24.8 or later with npm 11. Node runs the quickstart script and the offline receipt verifier on your machine.
 - Git.
 
-No model key, paid service or mobile device is required.
+The deterministic Web journey runs on your machine with local Temporal and Chromium. It requires no Hermes installation, QA.army Cloud account or EC2 instance. Your coding agent uses its own model configuration.
 
-## Start QA.army
+## Start QA.army OSS
 
 ```bash
 git clone https://github.com/QA-army/qa.army.git
@@ -42,7 +42,7 @@ The first build takes a few minutes. `--wait` returns when every service is heal
 | :-- | :-- | :-- |
 | `ui` | Web UI. It proxies same-origin `/v1` to the API and also serves the quickstart sample app. | http://127.0.0.1:4300 (sample app at http://127.0.0.1:4301) |
 | `api` | Local QA.army HTTP API ([OpenAPI](packages/contracts/openapi.json)) | http://127.0.0.1:4400 |
-| `worker` | Temporal worker. It runs Chromium with the e2e and Midscene adapters. | not published |
+| `worker` | QA Soldier, the Temporal worker that runs Chromium with the e2e and Midscene adapters. | not published |
 | `postgres` | PostgreSQL 17 for Workspaces, Memory, Tests, Runs, evidence and Temporal | not published |
 | `temporal` | Temporal server 1.32 | not published |
 | `temporal-ui` | Read-only Temporal UI | http://127.0.0.1:8233 |
@@ -79,6 +79,10 @@ Open http://127.0.0.1:4300/run/1b2f…
 Step 1 passed: expected "All checks passed" observed "Expected text was visible."
 Run passed in 1.0s · evidence ready · replay ready · receipt available
 ```
+
+### Save and run a Test in the Workspace
+
+Open a Project in the Workspace and select a Test Group. Use **New Test** to save an assertion grounded in an observation of your target. Choose **Run Test**, enter the matching build revision, artifact digest and preview URL, then select **Start Run**. Each Test in the group shows its latest Run result. Open that Run to inspect what passed or failed.
 
 ## Inspect the Run
 
@@ -199,7 +203,7 @@ Teams adopting coding agents write features faster than selector-based test suit
 
 - **Agent Skills (`SKILL.md`):** [`QA-army/skills`](https://github.com/QA-army/skills) — `gh skill install QA-army/skills` for Claude Code, Codex, Cursor, and GitHub Copilot
 - **CLI (`qa-army` / `qa`):** [`QA-army/cli`](https://github.com/QA-army/cli) — terminal setup, Test Group runs, and evidence downloads (`https://api.qa.army` today; local `qa.army` `--api-url` target planned)
-- **MCP Server (`stdio`):** [`QA-army/mcp`](https://github.com/QA-army/mcp) — typed Model Context Protocol tools for coding agents
+- **Hosted MCP server:** [`QA-army/mcp`](https://github.com/QA-army/mcp) connects a coding agent to QA.army Cloud. The [source-local stdio MCP server](#test-this-diff-from-your-coding-agent) connects to this self-hosted installation.
 - **Device Router (`odr`):** [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) — standalone `$0` browser and mobile session router
 
 | Rung | Surface | Included | Price |
@@ -241,3 +245,88 @@ Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md) before opening a pull request
 QA.army's own code is [MIT](LICENSE). Third-party components keep their own licenses. See [docs/third-party-notices.md](docs/third-party-notices.md).
 
 Built by [Perirun](https://perirun.com) and maintained by [QA.army](https://www.qa.army/).
+
+## Local pull request Tests
+
+Use a Git patch from the PR base to the candidate head, its trusted build record, and coverage rules from the trusted base checkout. The local CLI asks the API to run pinned saved Tests and saves a separate dynamic Test for the affected paths. Its assertions use the visible text excerpts and URLs from approved Project Memory sources. Choose Memory sources whose excerpts are suitable exact-text checks. The diff supplies filenames only. Rules can match exact files or directory prefixes ending in a slash.
+
+For example, after the quickstart, a coverage file can select its first Test and Memory revisions:
+
+```json
+{
+  "workspaceId": "local",
+  "projectId": "sample-app",
+  "rules": [{
+    "paths": ["docs/quickstart/sample-app/"],
+    "tests": [{"id": "release-checklist", "revision": 1}],
+    "memory": [{"id": "release-vocabulary", "revision": 1}]
+  }]
+}
+```
+
+A rule can also include a `skills` array of approved Project skill pins in the same `{id, revision}` format. Review a proposal in **Memory → Skill review** before adding its approved revision. The local planner reads the selected skill as planning data and records its version on the dynamic Run. The browser assertion comes from the selected fact’s observed source. Redelivering an already admitted plan reopens its Runs after archival. A new candidate needs eligible pins.
+
+Supply a build record with the canonical `revision` (full Git SHA), `artifactDigest` (SHA-256), `previewUrl` on the approved Project origin, and `diffDigest` (SHA-256 of the exact patch bytes). Bind these to the artifact actually served by the preview. Keep the build record and coverage file outside the candidate's control.
+
+```sh
+git diff --binary --no-ext-diff "$BASE_SHA" "$HEAD_SHA" > changes.patch
+npm run --silent pr:test -- --pr 'owner/repository#42' \
+  --diff changes.patch --candidate build.json --coverage coverage.json
+```
+
+The API defaults to `http://127.0.0.1:4400`. Set `QA_ARMY_API` for another loopback port. Each result includes the Run and attempt IDs and its canonical Run path. The command reports admission; follow each Run to its receipt to obtain the browser verdict. A retry on the same PR, candidate, diff and coverage reuses admitted Runs, including after a partial submission while the selected revisions remain eligible. If eligibility changes after a partial submission, the command reports the admitted Run paths and stops. A new head or a verified change to the diff produces fresh Runs.
+
+### Test this diff from your coding agent
+
+Point your agent's stdio MCP client at `apps/cli/local-mcp.mjs` in this QA.army OSS checkout after `npm ci`. The agent reads the developer-configured Git checkout, selects saved Tests and approved Project Memory, and submits to the loopback QA.army API. The ordinary local Temporal worker runs the browser. Your editor or coding agent can use its existing model.
+
+Keep the job, build record, coverage file, and context directory outside the PR checkout's control. The build record and coverage file use the formats above. A build record must be refreshed for a different candidate. If a path has no specific rule, an optional top-level `unmatched` object in the trusted coverage file can select approved `memory` pins to create a dynamic Test for those paths. Its assertions still come from the approved sources. Without a fallback, a completely unmatched diff stops for coverage review.
+
+For a host-process API, create a private directory and set `QA_ARMY_PR_CONTEXT_DIR` to its absolute path in the API's environment. For a Compose API, start the ordinary stack first, then enable its read-only context mount. On Linux Docker, the proxy IP below is the exact local bridge gateway for the published loopback API port.
+
+```sh
+export QA_ARMY_PR_CONTEXT_DIR="$HOME/.local/share/qa-army/pr-context"
+mkdir -p -m 700 "$QA_ARMY_PR_CONTEXT_DIR"
+export QA_ARMY_PR_UID="$(id -u)" QA_ARMY_PR_GID="$(id -g)"
+export QA_ARMY_PR_LOOPBACK_PROXY_IP="$(docker inspect "$(docker compose ps -q api)" --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}')"
+docker compose -f compose.yaml -f compose.pr-agent.yaml up -d --wait api
+```
+
+Create a local job JSON. Set the absolute paths, repository-relative PR identity, and full base commit for your Project. The build record supplies the exact head and patch digest.
+
+```json
+{
+  "repository": "/absolute/path/to/app",
+  "pr": "team/app#7",
+  "baseRevision": "0123456789abcdef0123456789abcdef01234567",
+  "candidate": "/absolute/path/to/trusted/build.json",
+  "coverage": "/absolute/path/to/trusted/coverage.json",
+  "contextDirectory": "/absolute/path/to/private/pr-context"
+}
+```
+
+Add this entry to your MCP client's local configuration and ask it to **test this diff**. Set `QA_ARMY_API` to the local API port. The server exposes `inspect_current_diff`, `test_current_diff`, and `read_diff_run`. Inspection returns the selected approved Memory text to your coding agent, so choose the revisions you intend the agent to see. Test Accounts are opaque IDs. Use the Run path and receipt for the browser verdict.
+
+```json
+{
+  "mcpServers": {
+    "qa-army-oss": {
+      "command": "node",
+      "args": ["/absolute/path/to/qa.army/apps/cli/local-mcp.mjs"],
+      "env": {
+        "QA_ARMY_PR_JOB": "/absolute/path/to/trusted/job.json",
+        "QA_ARMY_API": "http://127.0.0.1:4400"
+      }
+    }
+  }
+}
+```
+
+For direct HTTP, prepare the same diff with the CLI. The command writes only the PR identity, immutable candidate, patch digest, counts and selected revision IDs to the private directory. The API accepts the resulting content digest and checks eligibility again before admission.
+
+```sh
+node apps/cli/pr-diff.mjs --pr team/app#7 --diff changes.patch \
+  --candidate build.json --coverage coverage.json --prepare "$QA_ARMY_PR_CONTEXT_DIR" > prepared.json
+jq '{deliveryId}' prepared.json | curl --fail-with-body -sS -H 'Content-Type: application/json' \
+  --data-binary @- "http://127.0.0.1:4400/v1/workspaces/$(jq -r .workspaceId prepared.json)/projects/$(jq -r .projectId prepared.json)/pr-diff-runs"
+```

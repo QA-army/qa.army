@@ -24,3 +24,6 @@ export async function qaRun(ref) {
   }
   await CancellationScope.nonCancellable(() => recovery.finalizeAttempt(ref));
 }
+
+// Keep the original export so an upgraded worker can replay a qaRun history.
+export { qaRun as testRunWorkflow };

@@ -5,9 +5,9 @@
 //   /workspace?workspace=W&project=P&test=T
 //   /run/:runId
 
-export type ProjectTab = "overview" | "accounts" | "memory";
+export type ProjectTab = "overview" | "accounts" | "memory" | "skill-review";
 export type Route =
-  | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null; tab: ProjectTab }
+  | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab }
   | { name: "run"; runId: string }
   | { name: "notfound"; path: string };
 
@@ -20,10 +20,12 @@ export function parseRoute(url: URL): Route {
     const tab = url.searchParams.get("tab");
     return {
       name: "workspace",
-      tab: tab === "accounts" || tab === "memory" ? tab : "overview",
+      tab: tab === "memory" && url.searchParams.get("view") === "skills" ? "skill-review"
+        : tab === "accounts" || tab === "memory" ? tab : "overview",
       workspaceId: id(url.searchParams.get("workspace")),
       projectId: id(url.searchParams.get("project")),
       testId: id(url.searchParams.get("test")),
+      groupId: id(url.searchParams.get("group")),
     };
   }
   const run = /^\/run\/([^/]+)$/.exec(path);
@@ -35,12 +37,14 @@ export function parseRoute(url: URL): Route {
   return { name: "notfound", path };
 }
 
-export function workspaceHref(workspaceId?: string | null, projectId?: string | null, testId?: string | null, tab: ProjectTab = "overview") {
+export function workspaceHref(workspaceId?: string | null, projectId?: string | null, testId?: string | null, tab: ProjectTab = "overview", groupId?: string | null) {
   const params = new URLSearchParams();
   if (workspaceId) params.set("workspace", workspaceId);
   if (projectId) params.set("project", projectId);
   if (testId) params.set("test", testId);
-  if (tab !== "overview") params.set("tab", tab);
+  if (groupId) params.set("group", groupId);
+  if (tab !== "overview") params.set("tab", tab === "skill-review" ? "memory" : tab);
+  if (tab === "skill-review") params.set("view", "skills");
   const query = params.toString();
   return `/workspace${query ? `?${query}` : ""}`;
 }

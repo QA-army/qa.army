@@ -13,9 +13,12 @@ export type WorkspaceView = Schemas["WorkspaceView"];
 export type Project = Schemas["Project"];
 export type TestAccount = Schemas["TestAccount"];
 export type TestAccountInput = Schemas["TestAccountInput"];
+export type TestGroup = Schemas["TestGroup"];
 export type TestVersion = Schemas["TestVersion"];
 export type Memory = Schemas["Memory"];
 export type Run = Schemas["Run"];
+export type Admission = Schemas["Admission"];
+export type Candidate = Schemas["Candidate"];
 export type RunEvent = Schemas["RunEvent"];
 export type Receipt = Schemas["Receipt"];
 export type Evidence = Schemas["Evidence"];
@@ -109,6 +112,13 @@ export const api = {
   revokeTestAccount: (account: TestAccount) =>
     request<TestAccount>(`/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`,
       { method: "DELETE" }),
+  listTestGroups: (workspaceId: string, projectId: string) => request<TestGroup[]>(
+    `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`),
+  saveTestGroup: (project: Project, id: string, body: Schemas["TestGroupInput"]) => request<TestGroup>(
+    `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/test-groups/${seg(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  assignTestGroup: (project: Project, testId: string, groupId: string, previousGroupId: string, previousRevision: number) => request<Schemas["TestGroupAssignment"]>(
+    `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/tests/${seg(testId)}/group`,
+    { method: "PUT", body: JSON.stringify({ groupId, previousGroupId, previousRevision }) }),
   listTests: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests`, {}, signal),
@@ -121,6 +131,11 @@ export const api = {
   listMemory: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/memory", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/memory`, {}, signal),
+  listEngines: () => request<Ok<"/v1/engines", "get">>("/v1/engines"),
+  submitRun: (admission: Admission) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "post">>(
+      `/v1/workspaces/${seg(admission.workspaceId)}/projects/${seg(admission.projectId)}/runs`,
+      { method: "POST", body: JSON.stringify(admission) }),
   listRuns: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs`, {}, signal),

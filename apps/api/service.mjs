@@ -5,6 +5,9 @@ import { isDeepStrictEqual } from "node:util";
 import { candidateScope, getConfiguredAdapters } from "@qa-army/runner/registry";
 import { validateContract } from "@qa-army/contracts";
 
+import { readPrContext } from "./pr-context.mjs";
+import { admitPrCoverage } from "./pr-coverage.mjs";
+
 export class Problem extends Error {
   constructor(status, code, message) {
     super(message);
@@ -85,6 +88,14 @@ const versions = {
   Memory: { table: "qa_memory", idParam: "memoryId" },
 };
 
+// Shared by the planner projection and the transactional Run admission check.
+const eligibleMemory = `m.document->>'state'='approved'
+  AND NOT EXISTS (
+    SELECT 1 FROM qa_memory newer WHERE newer.workspace_id=m.workspace_id
+      AND newer.project_id=m.project_id AND newer.id=m.id AND newer.revision>m.revision
+      AND newer.document->>'state' IN ('approved','archived','superseded')
+  )`;
+
 async function validateMemoryWrite(db, p, body) {
   const scope = scopeOf(p);
   // Admission takes the matching shared lock so archiving and new admissions have a stable order.
@@ -99,6 +110,18 @@ async function validateMemoryWrite(db, p, body) {
   const head = await first(db, "SELECT document FROM qa_memory WHERE " + belongs + " AND id=$3 ORDER BY revision DESC LIMIT 1", keys);
   if (body.revision !== (head?.document.revision ?? 0) + 1) throw conflict("Memory changed. Reload its latest revision.");
   if (head?.document.state === "archived") throw conflict("This Memory has been archived.");
+  if (head && head.document.kind !== body.kind) throw conflict("A Memory revision cannot change its kind.");
+  if (body.kind === "hermes_skill") {
+    if (!body.text.trim() || [...body.text].length > 16384 || !body.provenance?.runId || !body.provenance.attemptId) {
+      throw invalid("A skill needs bounded text and its generating Run and attempt.");
+    }
+    if (head && (!isDeepStrictEqual(body.provenance, head.document.provenance) ||
+        !isDeepStrictEqual(body.sources, head.document.sources))) throw conflict("A skill retains its generating evidence.");
+    if ((!head && body.state !== "proposed") || body.state === "superseded" ||
+        (body.state === "approved" && head?.document.state !== "proposed")) {
+      throw conflict("Submit the skill for review before approval.");
+    }
+  }
   if (body.state === "archived" || (body.state === "approved" && head?.document.state === "proposed")) {
     if (!head || body.text !== head.document.text || !isDeepStrictEqual(body.sources, head.document.sources) ||
         !isDeepStrictEqual(body.provenance, head.document.provenance)) {
@@ -113,6 +136,7 @@ async function validateMemoryWrite(db, p, body) {
     if (source.runId) {
       const row = await getRun(db, { ...p, runId: source.runId });
       const admission = row.snapshot.admission;
+      if (source.attemptId && source.attemptId !== row.snapshot.attemptId) throw invalid("The source Run and attempt must match.");
       if (admission.testId !== source.testId || admission.testRevision !== source.testRevision) {
         throw invalid("The source Run and Test revision must match.");
       }
@@ -140,7 +164,24 @@ async function saveVersion(db, p, body, type) {
   await db.query("INSERT INTO " + table + "(workspace_id,project_id,id,revision,document) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [...keys, JSON.stringify(body)]);
   const { document } = await first(db, "SELECT document FROM " + table + " WHERE " + belongs + " AND id=$3 AND revision=$4", keys);
   if (!isDeepStrictEqual(body, document)) throw conflict("This revision already identifies different immutable content.");
+  if (type === "TestVersion") {
+    await db.query(`INSERT INTO qa_test_group_memberships(workspace_id,project_id,test_id,group_id)
+      SELECT workspace_id,project_id,$3,id FROM qa_test_groups WHERE ` + belongs +
+      " AND is_default ON CONFLICT(workspace_id,project_id,test_id) DO NOTHING", [...scopeOf(p), body.id]);
+  }
   return document;
+}
+
+async function readGroups(db, p, id = null) {
+  const { rows } = await db.query(`SELECT g.id,g.name,g.description,g.is_default,
+      COALESCE(array_agg(m.test_id ORDER BY m.test_id) FILTER (WHERE m.test_id IS NOT NULL), ARRAY[]::text[]) AS tests,
+      COALESCE(jsonb_object_agg(m.test_id,m.membership_revision) FILTER (WHERE m.test_id IS NOT NULL), '{}'::jsonb) AS membership_revisions
+    FROM qa_test_groups g LEFT JOIN qa_test_group_memberships m
+      ON m.workspace_id=g.workspace_id AND m.project_id=g.project_id AND m.group_id=g.id
+    WHERE g.workspace_id=$1 AND g.project_id=$2 AND ($3::text IS NULL OR g.id=$3)
+    GROUP BY g.workspace_id,g.project_id,g.id ORDER BY g.is_default DESC,g.name,g.id`, [...scopeOf(p), id]);
+  return rows.map(row => ({ id: row.id, workspaceId: p.workspaceId, projectId: p.projectId, name: row.name,
+    ...(row.description ? { description: row.description } : {}), isDefault: row.is_default, testIds: row.tests, membershipRevisions: row.membership_revisions }));
 }
 
 async function admit(db, p, body, engines) {
@@ -193,12 +234,7 @@ async function admit(db, p, body, engines) {
       FROM qa_memory m
       JOIN jsonb_to_recordset($3::jsonb) AS pin(id text, revision bigint)
         ON m.id=pin.id AND m.revision=pin.revision
-      WHERE m.workspace_id=$1 AND m.project_id=$2 AND m.document->>'state'='approved'
-        AND NOT EXISTS (
-          SELECT 1 FROM qa_memory newer WHERE newer.workspace_id=m.workspace_id
-            AND newer.project_id=m.project_id AND newer.id=m.id AND newer.revision>m.revision
-            AND newer.document->>'state' IN ('approved','archived','superseded')
-        )
+      WHERE m.workspace_id=$1 AND m.project_id=$2 AND ${eligibleMemory}
     `, [...scope, JSON.stringify(test.memoryRevisions)]);
     if (row.approved !== test.memoryRevisions.length) throw conflict("Every Memory pin must resolve to the current approved revision in this Project.");
   }
@@ -237,12 +273,67 @@ export function operations(store, workspaceId, env) {
   const engines = getConfiguredAdapters(env).map((adapter) => validateContract("Engine", {
     name: "temporal", version: "1.24.0", adapter,
   }));
+  async function listEligible(p, skills) {
+    await project(store, p);
+    const kind = skills ? "m.document->>'kind'='hermes_skill'" : "m.document->>'kind' IS NULL";
+    return documents(store, `SELECT m.document FROM qa_memory m WHERE m.workspace_id=$1 AND m.project_id=$2
+      AND ($3::text IS NULL OR m.id=$3) AND ${kind} AND ${eligibleMemory} ORDER BY m.id`, [...scopeOf(p), p.id ?? null]);
+  }
+
   async function listVersions(table, p) {
     await project(store, p);
     return documents(store, "SELECT document FROM " + table + " WHERE " + belongs + " ORDER BY id,revision DESC", scopeOf(p));
   }
-  return {
+  const actions = {
+    async admitPreparedPrDiff(p,{deliveryId}) {
+      let context;
+      try { context=await readPrContext(env.QA_ARMY_PR_CONTEXT_DIR,deliveryId); }
+      catch { throw notFound(); }
+      if(context.workspaceId!==p.workspaceId || context.projectId!==p.projectId) throw notFound();
+      try {
+        return await admitPrCoverage(context,{
+          readTest: pin=>actions.getTestVersion({...p,testId:pin.id,revision:pin.revision}),
+          facts: id=>actions.listEligibleFacts({...p,id}), skills:id=>actions.listEligibleSkills({...p,id}),
+          engines: actions.listEngines, byKey: key=>actions.listRuns({...p,idempotencyKey:key}),
+          saveTest: test=>actions.saveTestVersion({...p,testId:test.id,revision:test.revision},test),
+          admit: input=>actions.admitRun(p,validateContract("Admission",input)),
+        });
+      } catch(error) {
+        if(error instanceof Problem && !error.partialAdmission?.runs?.length) throw error;
+        const ids = error.admittedRunIds ?? error.partialAdmission?.runs.map(run => run.runId) ?? [];
+        const paths = ids.map(id => "/v1/workspaces/"+p.workspaceId+"/projects/"+p.projectId+"/runs/"+id);
+        const problem = conflict("Prepared diff admission is ineligible." + (paths.length ? " Already admitted: "+paths.join(", ") : ""));
+        if (ids.length) problem.admittedRunIds = ids;
+        throw problem;
+      }
+    },
     listEngines: () => engines,
+    async listTestGroups(p) { await project(store, p); return readGroups(store, p); },
+    putTestGroup: (p, body) => store.transaction(async db => {
+      await project(db,p);
+      const name = body.name.trim(), description = body.description?.trim() || null;
+      if (!name) throw invalid("A Test Group name is required.");
+      await db.query("INSERT INTO qa_test_groups(workspace_id,project_id,id,name,description) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+        [...scopeOf(p), p.groupId, name, description]);
+      const [group] = await readGroups(db, p, p.groupId);
+      if (!group || group.name !== name || (group.description ?? null) !== description) throw conflict("This Test Group ID identifies different content.");
+      return group;
+    }),
+    assignTestGroup: (p, body) => store.transaction(async db => {
+      const scope = scopeOf(p);
+      const group = await first(db, "SELECT id FROM qa_test_groups WHERE " + belongs + " AND id=$3", [...scope, body.groupId]);
+      if (!group) throw notFound();
+      const current = await first(db, "SELECT group_id,membership_revision FROM qa_test_group_memberships WHERE " + belongs + " AND test_id=$3 FOR UPDATE", [...scope,p.testId]);
+      if (!current) throw notFound();
+      const { groupId, previousGroupId, previousRevision } = body;
+      const currentRevision = current.membership_revision;
+      if (current.group_id === groupId && (currentRevision === previousRevision || currentRevision === previousRevision + 1)) return body;
+      if (current.group_id !== previousGroupId || currentRevision !== previousRevision) {
+        throw conflict("The Test group assignment changed. Refresh before moving it.");
+      }
+      await db.query("UPDATE qa_test_group_memberships SET group_id=$4,membership_revision=membership_revision+1 WHERE " + belongs + " AND test_id=$3", [...scope,p.testId,groupId]);
+      return body;
+    }),
     async listTestAccounts(p) {
       await project(store, p);
       const { rows } = await store.query("SELECT document,revoked FROM qa_test_accounts WHERE " + belongs +
@@ -301,16 +392,34 @@ export function operations(store, workspaceId, env) {
         if (!ws) throw notFound();
         const row = await first(db, "INSERT INTO qa_projects(workspace_id,id,document) VALUES($1,$2,$3) ON CONFLICT(workspace_id,id) DO UPDATE SET document=excluded.document WHERE qa_projects.document->>'origin'=excluded.document->>'origin' RETURNING document", [...scopeOf(p), JSON.stringify(document)]);
         if (!row) throw conflict("A registered Project origin is immutable.");
+        await db.query(`INSERT INTO qa_test_groups(workspace_id,project_id,id,name,is_default)
+          VALUES($1,$2,$3,'Default',true) ON CONFLICT DO NOTHING`, [...scopeOf(p), "tgr_" + randomUUID().replaceAll("-","")]);
         return row.document;
       });
     },
     saveTestVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "TestVersion")),
+    proposeSkill: (p, { id, text, runId }) => store.transaction(async (tx) => {
+      const { snapshot } = await getRun(tx, { ...p, runId });
+      const { testId, testRevision } = snapshot.admission;
+      return saveVersion(tx, { ...p, memoryId: id, revision: 1 }, {
+        ...p, id, revision: 1, state: "proposed", kind: "hermes_skill", text, sources: [],
+        provenance: { testId, testRevision, runId, attemptId: snapshot.attemptId },
+      }, "Memory");
+    }),
+    listEligibleSkills: (p) => listEligible(p, true),
+    listEligibleFacts: (p) => listEligible(p, false),
+    async getTestVersion(p) {
+      const row = await first(store, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4",
+        [...scopeOf(p), p.testId, p.revision]);
+      if (!row) throw notFound();
+      return row.document;
+    },
     saveMemoryVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "Memory")),
     listTests: (p) => listVersions("qa_tests", p),
     listMemory: (p) => listVersions("qa_memory", p),
     async listRuns(p) {
       await project(store, p);
-      return (await store.query("SELECT snapshot FROM qa_runs WHERE " + belongs + " ORDER BY snapshot->>'createdAt' DESC,run_id", scopeOf(p))).rows.map((r) => r.snapshot);
+      return (await store.query("SELECT snapshot FROM qa_runs WHERE " + belongs + " AND ($3::text IS NULL OR idempotency_key=$3) ORDER BY snapshot->>'createdAt' DESC,run_id", [...scopeOf(p), p.idempotencyKey ?? null])).rows.map((r) => r.snapshot);
     },
     admitRun: (p, body) => store.transaction((tx) => admit(tx, p, body, engines)),
     getRun: async (p) => (await getRun(store, p)).snapshot,
@@ -352,4 +461,5 @@ export function operations(store, workspaceId, env) {
       return { workspaceId: row.workspace_id, projectId: row.project_id, runId: p.runId };
     },
   };
+  return actions;
 }
