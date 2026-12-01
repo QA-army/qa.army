@@ -145,8 +145,24 @@
             "runId": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+            },
+            "attemptId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
             }
+          },
+          "dependentRequired": {
+            "attemptId": [
+              "runId"
+            ]
           }
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "hermes_skill"
+          ],
+          "description": "A Hermes-generated skill held as Project data. Omitted for ordinary Memory facts."
         }
       }
     },
@@ -1080,6 +1096,384 @@
         },
         "revoked": {
           "type": "boolean"
+        }
+      }
+    },
+    "SkillProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "runId",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "runId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        }
+      },
+      "description": "Proposal-only input. Use a stable ID on retry. The server derives the Test revision and attempt from the scoped source Run."
+    },
+    "PrDiffContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pr",
+        "diffDigest",
+        "changedFileCount",
+        "uncoveredFileCount",
+        "workspaceId",
+        "projectId",
+        "candidate",
+        "testPins",
+        "facts",
+        "skills"
+      ],
+      "properties": {
+        "pr": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)*#[1-9][0-9]*$",
+          "maxLength": 255
+        },
+        "diffDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "changedFileCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncoveredFileCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "candidate": {
+          "$ref": "#/$defs/Candidate"
+        },
+        "testPins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        }
+      }
+    },
+    "PreparedDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deliveryId"
+      ],
+      "properties": {
+        "deliveryId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "PrDiffAdmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pr",
+        "diffDigest",
+        "changedFileCount",
+        "uncoveredFileCount",
+        "revision",
+        "artifactDigest",
+        "runs"
+      ],
+      "properties": {
+        "pr": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)*#[1-9][0-9]*$",
+          "maxLength": 255
+        },
+        "diffDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "changedFileCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncoveredFileCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+        },
+        "artifactDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "skillRevisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "testId",
+              "testRevision",
+              "runId",
+              "attemptId",
+              "runPath"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "regression",
+                  "dynamic"
+                ]
+              },
+              "testId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "testRevision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "runId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "attemptId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "runPath": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "PrDiffConflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "admittedRunIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    },
+    "TestGroupInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "TestGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "workspaceId",
+        "projectId",
+        "name",
+        "isDefault",
+        "testIds",
+        "membershipRevisions"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^tgr_[0-9a-f]{32}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "testIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+          }
+        },
+        "membershipRevisions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    "TestGroupAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "previousGroupId",
+        "previousRevision"
+      ],
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "pattern": "^tgr_[0-9a-f]{32}$"
+        },
+        "previousGroupId": {
+          "type": "string",
+          "pattern": "^tgr_[0-9a-f]{32}$"
+        },
+        "previousRevision": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

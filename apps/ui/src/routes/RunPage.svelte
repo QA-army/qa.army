@@ -21,7 +21,7 @@
   let heading = $state<HTMLElement | null>(null);
   let now = $state(Date.now());
   let selectedEvidence = $state<string | null>(null);
-  let context = $state<{ view: WorkspaceView | null; test: TestVersion | null; problem: string | null }>({ view: null, test: null, problem: null });
+  let context = $state<{ view: WorkspaceView | null; test: TestVersion | null; groupId: string | null; problem: string | null }>({ view: null, test: null, groupId: null, problem: null });
   let cancel = $state<{ state: 'idle' | 'sending' | 'sent'; error: string | null }>({ state: 'idle', error: null });
   const clock = setInterval(() => { now = Date.now(); }, 5_000);
 
@@ -45,11 +45,13 @@
     contextFor = key;
     const { workspaceId, projectId } = run;
     const { testId, testRevision } = run.admission;
-    Promise.allSettled([api.getWorkspace(workspaceId), api.listTests(workspaceId, projectId)]).then(([view, tests]) => {
+    Promise.allSettled([api.getWorkspace(workspaceId), api.listTests(workspaceId, projectId), api.listTestGroups(workspaceId, projectId)]).then(([view, tests, groups]) => {
       const test = tests.status === 'fulfilled' ? tests.value.find((item) => item.id === testId && item.revision === testRevision) ?? null : null;
       const problem = tests.status === 'rejected' ? describeFailure(tests.reason, 'the saved Test').title
         : test ? null : `Saved Test ${testId} revision ${testRevision} is not listed for this Project.`;
-      context = { view: view.status === 'fulfilled' ? view.value : null, test, problem };
+      if (contextFor !== key) return;
+      const groupId = groups.status === 'fulfilled' ? groups.value.find(group => group.testIds.includes(testId))?.id ?? null : null;
+      context = { groupId, view: view.status === 'fulfilled' ? view.value : null, test, problem };
     });
   });
 
@@ -156,7 +158,7 @@
       <ol>
         <li><a href={workspaceHref(run.workspaceId)} onclick={follow}>{context.view?.workspace.name ?? run.workspaceId}</a></li>
         <li><a href={workspaceHref(run.workspaceId, run.projectId)} onclick={follow}>{project?.name ?? run.projectId}</a></li>
-        <li><a href={workspaceHref(run.workspaceId, run.projectId, run.admission.testId)} onclick={follow}>{title}</a></li>
+        <li><a href={workspaceHref(run.workspaceId, run.projectId, run.admission.testId, 'overview', context.groupId)} onclick={follow}>{title}</a></li>
         <li aria-current="page" class="mono">{run.runId}</li>
       </ol>
     </nav>
@@ -216,7 +218,7 @@
               <div><dt>Project Memory</dt><dd>
                 {#if run.suppliedMemory}
                   {#each run.suppliedMemory as fact}
-                    <p><strong>{fact.id} · revision {fact.revision}</strong><br />{fact.text}</p>
+                    <p><strong>{fact.kind === 'hermes_skill' ? 'Hermes skill · ' : ''}{fact.id} · revision {fact.revision}</strong><br />{fact.text}</p>
                   {/each}
                   <small>Supplied to this Run’s worker</small>
                 {:else}
