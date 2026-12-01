@@ -1,0 +1,5 @@
+/node_modules/
+.env
+/first-run/
+/tampered/
+/qa-army-runs/
