@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+**/dist-synthetic
+**/.DS_Store
+.git
+.env
+.env.*
+!.env.example
+*.log
+receipt.json
+evidence

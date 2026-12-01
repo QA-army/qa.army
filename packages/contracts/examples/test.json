@@ -1,0 +1,28 @@
+{
+  "id": "catalog-label",
+  "workspaceId": "workshop",
+  "projectId": "catalog",
+  "revision": 1,
+  "name": "Read available titles",
+  "contextDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+  "steps": [
+    {
+      "id": "read-title",
+      "label": "Read the inventory heading",
+      "url": "https://catalog.example.test/items",
+      "expectedText": "Available titles",
+      "source": {
+        "url": "https://catalog.example.test/items",
+        "excerpt": "Available titles",
+        "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "observedAt": "2026-01-01T12:00:00Z"
+      }
+    }
+  ],
+  "memoryRevisions": [
+    {
+      "id": "vocabulary",
+      "revision": 1
+    }
+  ]
+}

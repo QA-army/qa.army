@@ -1,0 +1,16 @@
+{
+  "id": "vocabulary",
+  "workspaceId": "workshop",
+  "projectId": "catalog",
+  "revision": 1,
+  "state": "approved",
+  "text": "The catalog labels its inventory Available titles.",
+  "sources": [
+    {
+      "url": "https://catalog.example.test/items",
+      "excerpt": "Available titles",
+      "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "observedAt": "2026-01-01T12:00:00Z"
+    }
+  ]
+}
