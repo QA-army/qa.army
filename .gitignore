@@ -3,3 +3,7 @@
 /first-run/
 /tampered/
 /qa-army-runs/
+/apps/ui/test-results/
+/apps/ui/playwright-report/
+/apps/ui/dist/
+/apps/ui/dist-synthetic/

@@ -14,9 +14,11 @@
     "build": "vite build",
     "build:synthetic": "vite build --mode synthetic --outDir dist-synthetic",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings"
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.1",
     "@qa-army/contracts": "0.1.0",
     "@sveltejs/vite-plugin-svelte": "7.3.1",
     "svelte": "5.57.3",

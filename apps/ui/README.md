@@ -34,3 +34,9 @@ The dev and preview servers proxy `/v1` to `http://127.0.0.1:4400`. Set `QA_ARMY
 ## Design
 
 Square corners at every size, borderless buttons, the QA.army platform color tokens in light and dark themes, visible keyboard focus and a single-column layout below 960px. Fonts fall back to system faces so the UI makes no external requests.
+
+## Run page
+
+`/run/:runId` renders the shared QA.army Run page (`src/run-page/`, the same Svelte workbench the hosted product uses): an execution transcript with attempts and substeps, Live View when the Run offers it, a replay with step seek, screenshots, Run facts and the receipt. `src/run-page/local-run.ts` maps the local `/v1` Run record and events onto that page. Steps, outcomes, offsets and screenshots come only from the Run record. Screenshot and replay bytes are used only after their size and SHA-256 match it.
+
+`npm run test:e2e --workspace @qa-army/ui` runs the Playwright E2E against the synthetic preview.
