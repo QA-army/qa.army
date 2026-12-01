@@ -59,9 +59,15 @@ while (runs.size < count) {
 }
 
 const windows = [];
+// Keep every Run's final record and events, so a failed Run explains itself in the evidence.
+await mkdir(out, { recursive: true });
+for (const id of ids) {
+  const events = await json("GET", `${proj}/runs/${id}/events`);
+  await writeFile(join(out, `${id}.run.json`), JSON.stringify({ run: runs.get(id), events }, null, 2) + "\n");
+}
 for (const id of ids) {
   const run = runs.get(id);
-  if (run.state !== "passed" || run.receiptState !== "available") throw new Error(`Run ${id} ended ${run.state}, receipt ${run.receiptState}.`);
+  if (run.state !== "passed" || run.receiptState !== "available") throw new Error(`Run ${id} ended ${run.state}, receipt ${run.receiptState}, cleanup ${run.cleanupState}.`);
   const events = await json("GET", `${proj}/runs/${id}/events`);
   const at = type => events.filter(e => e.type === type).map(e => Date.parse(e.at));
   const [start, end] = [Math.min(...at("started")), Math.max(...at("terminal"))];
