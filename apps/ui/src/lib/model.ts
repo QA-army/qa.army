@@ -178,3 +178,10 @@ export function runDuration(run: Run, events: readonly RunEvent[], now: number):
   const to = ended ? Date.parse(ended) : now;
   return Number.isFinite(from) && Number.isFinite(to) && to >= from ? to - from : null;
 }
+
+/** A replay position with tenths, so steps a second apart stay distinguishable. */
+export function formatOffset(milliseconds: number) {
+  const tenths = Math.max(0, Math.floor(milliseconds / 100));
+  const seconds = Math.floor(tenths / 10);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${tenths % 10}`;
+}

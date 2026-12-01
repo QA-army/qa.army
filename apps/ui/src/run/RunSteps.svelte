@@ -2,12 +2,14 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
   import type { Run, TestVersion } from '../lib/api';
-  import { formatDuration, isTerminal, pathWithin, stepLabel } from '../lib/model';
+  import { formatDuration, formatOffset, isTerminal, pathWithin, stepLabel } from '../lib/model';
   import StatusBadge from '../components/StatusBadge.svelte';
 
-  let { run, test, origin, durationMs, selectedEvidence, onSelectEvidence }: {
+  let { run, test, origin, durationMs, selectedEvidence, onSelectEvidence, onSeek = null }: {
     run: Run; test: TestVersion | null; origin: string | null; durationMs: number | null;
     selectedEvidence: string | null; onSelectEvidence: (id: string) => void;
+    /** Present only while a finalized replay can play. Runs recorded before offsets existed have none to seek. */
+    onSeek?: ((ms: number) => void) | null;
   } = $props();
 
   // Recorded steps are the truth. Saved-Test steps that have no record yet are shown as
@@ -46,12 +48,16 @@
       {#each rows.recorded as step (step.id)}
         {@const saved = definition(step.id)}
         {@const isOpen = open(step.id)}
+        {@const offset = onSeek && typeof step.replayOffsetMs === 'number' ? step.replayOffsetMs : null}
         <li class="step step--{step.status}" data-step-id={step.id}>
-          <button class="step__row" type="button" aria-expanded={isOpen} aria-controls="step-detail-{step.id}" onclick={() => { expanded[step.id] = !isOpen; }}>
+          <div class="step__line">
+          <button class="step__row" type="button" aria-expanded={isOpen} aria-controls="step-detail-{step.id}" onclick={() => { expanded[step.id] = !isOpen; if (offset !== null) onSeek?.(offset); }}>
             <span class="step__number">{step.sequence}</span>{' '}
             <span class="step__title"><span class="kind" title="Opens the page and verifies its visible text">Verify</span>{' '}<span class="step__label">{step.label}</span></span>{' '}
             <StatusBadge size="sm" label={stepLabel(step.status)} prefix="Step status" />
           </button>
+          {#if offset !== null}<button class="step__seek" type="button" aria-label="Play step {step.sequence} from {formatOffset(offset)} in the replay" onclick={() => onSeek?.(offset)}>▶ {formatOffset(offset)}</button>{/if}
+          </div>
           {#if isOpen}
             <div class="step__detail" id="step-detail-{step.id}">
               {#if saved && origin}<p class="mono muted">{pathWithin(saved.url, origin)}</p>{/if}
@@ -122,6 +128,10 @@
   .step--failed, .step--error { box-shadow: inset 3px 0 0 var(--error); }
   .step__row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: start; gap: 10px; width: 100%; min-height: 44px; padding: 10px 16px; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
   .step__row:hover { background: var(--surface-subtle); }
+  .step__line { display: flex; align-items: stretch; }
+  .step__line .step__row { flex: 1 1 auto; min-width: 0; }
+  .step__seek { flex: 0 0 auto; min-height: 44px; padding: 0 12px; border: 0; border-left: 1px solid var(--line-soft); box-shadow: none; background: transparent; color: var(--muted); font: 600 11px / 1 var(--font-mono); cursor: pointer; }
+  .step__seek:hover { background: var(--surface-subtle); color: var(--ink); }
   .step__number { padding-top: 2px; color: var(--muted); font: 500 12px / 1.4 var(--font-mono); }
   .step__title { min-width: 0; color: var(--ink); font: 500 14px / 1.5 var(--font-body); overflow-wrap: anywhere; }
   .step__title.is-pending { color: var(--muted); }

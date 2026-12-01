@@ -21,12 +21,15 @@ export async function startReplay(session, enabled) {
   const stop = () => stopped ??= app.stopRecording().catch(() => []);
   const timer = setTimeout(() => { expired = true; void stop(); }, maxMs);
   timer.unref();
-  return async function finish(retain) {
+  async function finish(retain) {
     clearTimeout(timer);
     const segments = await stop();
     if (!retain || expired || performance.now() - started > maxMs || segments.length !== 1 || !segments[0].path) return;
     return readBoundedReplay(join(session.artifactsDir, "recordings"), segments[0].path);
-  };
+  }
+  // Position on this recording's clock, for step-linked seeking. Undefined once recording stopped.
+  finish.offsetMs = () => stopped || expired ? undefined : Math.max(0, Math.round(performance.now() - started));
+  return finish;
 }
 
 export async function readBoundedReplay(directory, filePath) {

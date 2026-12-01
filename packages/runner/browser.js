@@ -137,5 +137,6 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
     assertTarget();
     return { matches, screenshot, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined };
   }
-  return { observe, finishReplay: retain => approvedReplay && retain ? approvedReplay : finishReplay(retain) };
+  // Main-session recording clock only: approved account observations record a separate replay.
+  return { observe, replayOffsetMs: () => finishReplay.offsetMs?.(), finishReplay: retain => approvedReplay && retain ? approvedReplay : finishReplay(retain) };
 }
