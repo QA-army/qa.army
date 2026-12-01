@@ -66,6 +66,16 @@ try {
     return frame;
   });
   assert.deepEqual(decoded, [800, 450]);
+  // A step's replay offset seeks the replay to that step without changing the verdict.
+  const seekButton = run.getByRole('button', { name: /^Play step 1 from / });
+  await seekButton.waitFor();
+  const runJson = await (await fetch(`${ui}/v1/workspaces/local/projects/sample-app/runs/${runId}`)).json();
+  const offsetMs = runJson.steps.find(step => step.sequence === 1)?.replayOffsetMs;
+  assert(Number.isFinite(offsetMs) && offsetMs >= 0, 'Step 1 has no replay offset');
+  await page.locator('video').first().evaluate(video => { video.pause(); video.currentTime = Math.max(0, video.duration - 0.05); });
+  await seekButton.click();
+  await page.waitForFunction(ms => Math.abs(document.querySelector('video').currentTime - ms / 1000) < 0.25, offsetMs);
+  const seek = { step: 1, offsetMs, currentTime: await page.locator('video').first().evaluate(video => video.currentTime) };
   await page.screenshot({ path: `/proof/${stage}.png`, fullPage: true });
   await page.reload();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
@@ -88,7 +98,7 @@ try {
   assert.equal(lease.route.provider, 'local-chromium');
   assert.equal(lease.closure.status, 'verified');
   assert.equal(lease.health.dropped, false);
-  const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, keyboardSplit: [45, 47, 45], mobileWidth: 390 };
+  const result = { stage, runId, attemptId, revision: admission.candidate.revision, receiptSha256: createHash('sha256').update(receipt).digest('hex'), decoded, memoryRevision: memory.revision, keyboardSplit: [45, 47, 45], mobileWidth: 390, seek };
   await writeFile(`/proof/${stage}.json`, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
 } finally {
