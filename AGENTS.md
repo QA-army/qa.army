@@ -2,6 +2,8 @@
 
 Operating contract for coding agents and contributors working in the MIT self-hosted `QA-army/qa.army` platform (built by [Perirun](https://perirun.com)). Read [SOUL.md](SOUL.md) first.
 
+For the UI https://svelte.dev/llms.txt is non-negotiable.
+
 ## Scope
 
 This repository owns the **Rung 0 (`$0` MIT)** self-hosted Agentic QA Platform:
