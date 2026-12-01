@@ -16,6 +16,14 @@ Every port binds to `127.0.0.1`. PostgreSQL and Temporal gRPC are reachable only
 
 The API accepts requests whose `Host` is a loopback name, or `api` inside the network. A browser `Origin` must match the host it called. Use `http://127.0.0.1:4300` or `http://localhost:4300` as-is. If a gateway serves the UI under another hostname, set `QA_ARMY_PUBLIC_ORIGIN` to that browser origin.
 
+## Parallel Runs
+
+| Setting | Default | Notes |
+| :-- | :-- | :-- |
+| `QA_ARMY_PARALLEL_RUNS` | `2` | Runs that execute at the same time, from `1` to `5`. The worker container starts this many worker processes. Each runs one Run at a time in its own Chromium session from OpenDeviceRouter. Further Runs wait in the queue. |
+
+The worker container's shared memory is 1 GB. The worker is healthy only after every process polls Temporal. If one process exits, the container restarts and interrupted attempts are recovered as after any restart.
+
 ## Data
 
 | Volume | Contents |

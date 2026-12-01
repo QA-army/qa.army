@@ -7,7 +7,8 @@
 #   compose up --build --wait → first Run through the public API → offline receipt (pass, wrong
 #   digest, changed transcript, changed screenshot) → Run page with replay, transcript and
 #   screenshot → restart → the same Run, replay and byte-identical receipt → down/up of the
-#   existing installation → a second Run.
+#   existing installation → a second Run → 2 Runs at once with the default worker → 5 Runs at
+#   once with QA_ARMY_PARALLEL_RUNS=5, each receipt verified offline.
 # Inputs: CANDIDATE_SHA, QA_ARMY_PROOF (empty output directory), QA_ARMY_HARNESS (this directory).
 set -euo pipefail
 : "${CANDIDATE_SHA:?}" "${QA_ARMY_PROOF:?}" "${QA_ARMY_HARNESS:?}"
@@ -126,6 +127,19 @@ for cycle in 1 2 3 4 5; do
   test "$(jq -er .verdict "$proof/cycle-$cycle/receipt.json")" = passed
 done
 
+parallel() {
+  node "$harness/parallel-runs.mjs" "$1" "$proof/parallel-$1" | tee "$proof/parallel-$1.log"
+  for dir in "$proof/parallel-$1"/*/; do verify "${dir%/}" "$digest" > "${dir%/}/offline.json"; done
+  test "$(find "$proof/parallel-$1" -name offline.json | wc -l)" -eq "$1"
+}
+phase parallel-default
+docker compose exec -T worker printenv QA_ARMY_PARALLEL_RUNS | grep -Fx 2
+parallel 2
+phase parallel-five
+QA_ARMY_PARALLEL_RUNS=5 docker compose up -d --wait worker
+docker compose exec -T worker printenv QA_ARMY_PARALLEL_RUNS | grep -Fx 5
+parallel 5
+
 touch "$proof/.profile-done"
 wait "$profile_pid"
 test -s "$proof/resource-profile.json"
@@ -133,7 +147,8 @@ jq -n --arg revision "$CANDIDATE_SHA" --arg runId "$run_id" --arg second "$(jq -
   --arg receipt "$(sha256sum "$proof/run/receipt.json" | cut -d' ' -f1)" --arg digest "$digest" \
   '{revision:$revision, artifactDigest:$digest, runId:$runId, receiptSha256:$receipt, secondRunId:$second,
     refused:["wrong-artifact-digest","wrong-revision","changed-transcript","changed-screenshot"],
-    restart:"same Run reopened; replay decoded; receipt byte-identical", existingInstallation:"Run listed after down/up; second Run verified", downUpCycles:5}' \
+    restart:"same Run reopened; replay decoded; receipt byte-identical", existingInstallation:"Run listed after down/up; second Run verified", downUpCycles:5,
+    parallelRuns:[2,5]}' \
   > "$proof/journey.json"
 cat "$proof/journey.json"
 trap 'docker compose logs --no-color --timestamps > "$proof/compose.log" 2>&1 || true; docker compose down -v --remove-orphans' EXIT

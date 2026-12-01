@@ -172,6 +172,8 @@ services:
       # The e2e adapter accepts plain HTTP only on loopback. Relay 127.0.0.1:PORT inside the
       # worker to each target: the bundled sample app, your dev server, a local model.
       QA_ARMY_LOOPBACK_FORWARDS: ${QA_ARMY_LOOPBACK_FORWARDS:-8081=sample-app:8081}
+      # Runs that execute at the same time, one worker process and browser each (1-5).
+      QA_ARMY_PARALLEL_RUNS: ${QA_ARMY_PARALLEL_RUNS:-2}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["sh", "docker/worker-entrypoint.sh"]
@@ -185,7 +187,7 @@ services:
       start_period: 20s
     volumes:
       - worker-scratch:/var/lib/qa-army/scratch
-    shm_size: 512mb
+    shm_size: 1gb
     stop_grace_period: 30s
     restart: unless-stopped
     logging: *logging
