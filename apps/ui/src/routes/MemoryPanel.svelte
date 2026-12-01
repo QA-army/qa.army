@@ -1,0 +1,168 @@
+<!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api, describeFailure, type Memory, type Project, type Run, type TestVersion } from '../lib/api';
+  import { follow, runHref, workspaceHref } from '../lib/router.svelte';
+
+  let { project }: { project: Project } = $props();
+  let memories = $state<Memory[]>([]);
+  let tests = $state<TestVersion[]>([]);
+  let runs = $state<Run[]>([]);
+  let pending = $state(true);
+  let busy = $state(false);
+  let problem = $state('');
+  let message = $state('');
+  let factText = $state('');
+  let proposalId = crypto.randomUUID();
+  let sourceTest = $state('');
+  let sourceRun = $state('');
+  let correcting = $state<Memory | null>(null);
+  let correction = $state('');
+  let pinTest = $state('');
+  const testKey = (test: TestVersion) => test.id + '/' + test.revision;
+
+  const records = $derived.by(() => {
+    const grouped = new Map<string, Memory[]>();
+    for (const fact of [...memories].sort((a, b) => b.revision - a.revision)) {
+      const history = grouped.get(fact.id) ?? [];
+      history.push(fact);
+      grouped.set(fact.id, history);
+    }
+    return [...grouped.values()].map((history) => {
+      const effective = history.find((fact) => fact.state !== 'proposed');
+      return { head: history[0]!, approved: effective?.state === 'approved' ? effective : null, history };
+    });
+  });
+  const latestTests = $derived([...new Map([...tests].sort((a,b) => a.revision-b.revision).map((test) => [test.id, test])).values()]);
+  const selected = $derived(tests.find((test) => testKey(test) === sourceTest));
+  const matchingRuns = $derived(runs.filter((run) => run.admission.testId === selected?.id && run.admission.testRevision === selected?.revision));
+
+  async function reload() {
+    pending = true;
+    try {
+      [memories, tests, runs] = await Promise.all([
+        api.listMemory(project.workspaceId, project.id), api.listTests(project.workspaceId, project.id),
+        api.listRuns(project.workspaceId, project.id),
+      ]);
+    } finally { pending = false; }
+  }
+  async function act(operation: () => Promise<void>) {
+    if (busy) return;
+    busy = true; problem = ''; message = '';
+    try { await operation(); }
+    catch (e) { const failure = describeFailure(e, 'Project Memory'); problem = failure.detail; }
+    finally { busy = false; }
+  }
+  onMount(() => { void act(reload); });
+
+  async function propose() {
+    if (!selected || !factText.trim()) return;
+    const test = selected;
+    const provenance = { testId: test.id, testRevision: test.revision, ...(sourceRun ? { runId: sourceRun } : {}) };
+    await api.saveMemory({ id: proposalId, workspaceId: project.workspaceId, projectId: project.id,
+      revision: 1, state: 'proposed', text: factText.trim(), sources: test.steps.map((s) => s.source), provenance });
+    proposalId = crypto.randomUUID(); factText = ''; sourceRun = ''; await reload(); message = 'Proposal saved for review.';
+  }
+
+  async function revise(head: Memory, state: Memory['state'], text: string) {
+    if (!text.trim()) return;
+    await api.saveMemory({ ...head, revision: head.revision + 1, state, text: state === 'proposed' ? text.trim() : head.text });
+    correcting = null; correction = ''; await reload();
+    message = state === 'archived' ? 'Archived for future Runs.' : state === 'approved' ? 'Revision approved.' : 'Correction saved for review.';
+  }
+
+  async function pin(fact: Memory) {
+    const test = latestTests.find((item) => item.id === pinTest);
+    if (!test) return;
+    if (test.memoryRevisions.some((pin) => pin.id === fact.id && pin.revision === fact.revision)) {
+      message = 'This Test already pins the approved revision.'; return;
+    }
+    const pins = [...test.memoryRevisions.filter((pin) => pin.id !== fact.id), { id: fact.id, revision: fact.revision }];
+    const bytes = new TextEncoder().encode(JSON.stringify({ previous: test.contextDigest, memoryRevisions: pins }));
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const contextDigest = [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const saved = await api.saveTestRevision({ ...test, revision: test.revision + 1, memoryRevisions: pins, contextDigest });
+    await reload(); message = 'Saved ' + saved.name + ' revision ' + saved.revision + ' with this Memory.';
+  }
+</script>
+
+<section class="memory panel" aria-labelledby="project-memory-heading">
+  <header class="panel__head"><h3 id="project-memory-heading">Memory</h3>
+    <button type="button" disabled={busy} onclick={() => void act(reload)}>Refresh Memory</button></header>
+  {#if problem}<p role="alert">{problem}</p>{/if}
+  {#if message}<p role="status">{message}</p>{/if}
+  {#if pending}<p role="status">Loading Project Memory…</p>{:else}
+    <form onsubmit={(e) => { e.preventDefault(); void act(propose); }}>
+      <label>Proposed fact <textarea bind:value={factText} required rows="2"></textarea></label>
+      <label>Source Test
+        <select bind:value={sourceTest} onchange={() => { sourceRun = ''; }} required>
+          <option value="">Choose a saved Test revision</option>
+          {#each tests as test}<option value={testKey(test)}>{test.name} · revision {test.revision}</option>{/each}
+        </select>
+      </label>
+      {#if matchingRuns.length}
+        <label>Source Run <select bind:value={sourceRun}><option value="">Test only</option>
+          {#each matchingRuns as run}<option value={run.runId}>{run.runId} · {run.state}</option>{/each}
+        </select></label>
+      {/if}
+      <button type="submit" disabled={busy || !selected || !factText.trim()}>Propose fact</button>
+    </form>
+    {#if !tests.length}<p>Save a Test to use it as the source of a fact.</p>{/if}
+    {#if !records.length}<p>No Project Memory yet.</p>{/if}
+    {#if records.some((r) => r.approved) && latestTests.length}
+      <label>Test for approved facts <select bind:value={pinTest}><option value="">Choose a Test</option>
+        {#each latestTests as test}<option value={test.id}>{test.name} · revision {test.revision}</option>{/each}
+      </select></label>
+    {/if}
+    {#each records as record (record.head.id)}
+      {@const head = record.head}
+      <article>
+        <h4>{head.text}</h4>
+        <p>{head.state === 'proposed' ? 'Needs review' : head.state === 'approved' ? 'Approved' : head.state === 'archived' ? 'Archived' : 'Superseded'} · revision {head.revision}</p>
+        {#if head.provenance}
+          <a href={workspaceHref(project.workspaceId, project.id, head.provenance.testId)} onclick={follow}>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</a>
+          {#if head.provenance.runId}<a href={runHref(head.provenance.runId)} onclick={follow}>Source Run {head.provenance.runId}</a>{/if}
+        {:else if head.sources.length}
+          {#each head.sources as source}<p>Observed at {source.url} · {source.excerpt}</p>{/each}
+        {/if}
+        <div class="actions">
+          {#if head.state === 'proposed'}<button disabled={busy} onclick={() => void act(() => revise(head, 'approved', head.text))}>Approve revision</button>{/if}
+          {#if head.state !== 'archived' && head.state !== 'superseded'}
+            <button disabled={busy} onclick={() => { correcting = head; correction = head.text; }}>Correct fact</button>
+            <button disabled={busy} onclick={() => void act(() => revise(head, 'archived', head.text))}>Archive fact</button>
+          {/if}
+          {#if record.approved && pinTest}
+            {@const approved = record.approved}
+            <button disabled={busy} onclick={() => void act(() => pin(approved))}>Pin approved revision {approved.revision} to Test</button>
+          {/if}
+        </div>
+        {#if correcting?.id === head.id}
+          <form onsubmit={(e) => { e.preventDefault(); if (correcting) void act(() => revise(correcting!, 'proposed', correction)); }}>
+            <label>Corrected fact <textarea bind:value={correction} required></textarea></label>
+            <button disabled={busy || !correction.trim()}>Submit correction</button>
+            <button type="button" onclick={() => { correcting = null; }}>Cancel correction</button>
+          </form>
+        {/if}
+        <details><summary>Revision history ({record.history.length})</summary>
+          <ol>{#each record.history as revision}
+            <li>Revision {revision.revision} · {revision.state} · {revision.text}
+              {#each runs.filter((run) => run.suppliedMemory?.some((m) => m.id === head.id && m.revision === revision.revision)) as run}
+                <a href={runHref(run.runId)} onclick={follow}>Supplied to Run {run.runId}</a>
+              {/each}
+            </li>
+          {/each}</ol>
+        </details>
+      </article>
+    {/each}
+  {/if}
+</section>
+<style>
+  .memory { display: grid; gap: 1rem; padding: 1rem; }
+  form, label { display: grid; gap: .4rem; }
+  form, article { border-block-start: 1px solid currentColor; padding-block-start: .8rem; }
+  button { justify-self: start; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .6rem; }
+  article p, article h4 { margin-block: .3rem; overflow-wrap: anywhere; }
+  article a { display: block; overflow-wrap: anywhere; }
+  textarea, select { width: 100%; min-width: 0; }
+</style>

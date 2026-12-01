@@ -1,0 +1,79 @@
+{
+  "workspaceId": "workshop",
+  "projectId": "catalog",
+  "runId": "run-example",
+  "attemptId": "attempt-example",
+  "admission": {
+    "workspaceId": "workshop",
+    "projectId": "catalog",
+    "testId": "catalog-label",
+    "testRevision": 1,
+    "contextDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "memoryRevisions": [
+      {
+        "id": "vocabulary",
+        "revision": 1
+      }
+    ],
+    "candidate": {
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifactDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "previewUrl": "https://catalog.example.test/items"
+    },
+    "engine": {
+      "name": "temporal",
+      "version": "example-1",
+      "adapter": {
+        "name": "e2e",
+        "version": "example-1",
+        "target": "web",
+        "capabilities": [
+          "navigate",
+          "assertText"
+        ]
+      }
+    },
+    "spend": {
+      "unit": "run",
+      "units": 0,
+      "reservationId": "local-example"
+    },
+    "idempotencyKey": "catalog-label-on-candidate"
+  },
+  "state": "passed",
+  "createdAt": "2026-01-01T12:00:00Z",
+  "updatedAt": "2026-01-01T12:00:00Z",
+  "steps": [
+    {
+      "id": "read-title",
+      "sequence": 1,
+      "label": "Read the inventory heading",
+      "expected": "Available titles",
+      "status": "passed",
+      "observed": "Available titles",
+      "evidenceIds": [
+        "transcript"
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "transcript",
+      "workspaceId": "workshop",
+      "projectId": "catalog",
+      "runId": "run-example",
+      "attemptId": "attempt-example",
+      "stepId": "read-title",
+      "kind": "transcript",
+      "file": "observation.txt",
+      "mediaType": "text/plain",
+      "bytes": 17,
+      "sha256": "81985a131cea4f23c761831843051470f0eee33bea646b286876e2e1df79f2ec"
+    }
+  ],
+  "evidenceState": "ready",
+  "replayState": "unavailable",
+  "cleanupState": "complete",
+  "receiptState": "available",
+  "lastSequence": 6
+}

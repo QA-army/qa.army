@@ -26,6 +26,13 @@ This repository owns the **Rung 0 (`$0` MIT)** self-hosted Agentic QA Platform:
 7. **Opt-in or zero telemetry.** Local runs make zero unrequested phone-home network calls to QA.army Cloud.
 8. **Truthful documentation.** Clearly separate built and verified packages from `planned` or `pre-release` surfaces in `README.md` and package docs.
 
+## Delivery
+
+- Own each change through acceptance criteria, implementation, review, merge, release, and live verification of the affected journey. Report blockers and keep the work open until the released revision is verified.
+- Every pull request requires a genuine passing QA.army check on the exact PR head and its matching candidate artifact, alongside all other required CI. A missing, skipped, pending, stale, or failed result blocks merge and release. Never bypass the QA.army check or substitute another check for it.
+- Author and commit only as `engineering@qa.army` or `coding@qa.army`. Verify both identities before pushing.
+- Root `package.json` and `package-lock.json` have one writer per change. Change dependencies in the `apps/*` and `packages/*` manifests, then reconcile the lockfile with `npm install`.
+
 ## Validation before completion
 
-Run every workspace package check (`contracts`, `receipt`, `runner`, `api`, `worker`) and ensure offline verification scripts pass cleanly on a fresh checkout before marking a task or pull request ready.
+Run every workspace package check (`contracts`, `receipt`, `runner`, `api`, `worker`, `ui`). Then, on a fresh checkout, follow the self-host journey in [README.md](README.md): `npm ci`, `docker compose up -d --build --wait`, a first Run, offline receipt verification, `docker compose restart`, and reopening the same Run. Do this before you mark a task or pull request ready. Use the [/qa skill](skills/qa/SKILL.md) to write and run Tests against the stack.

@@ -1,0 +1,11 @@
+{
+  "name": "@qa-army/api",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.22.3" },
+  "exports": { ".": "./http.mjs", "./store": "./store.mjs", "./media": "./media.mjs" },
+  "scripts": { "start": "node main.mjs", "test": "node --test test/*.mjs" },
+  "dependencies": { "@qa-army/contracts": "0.1.0", "@qa-army/runner": "0.1.0", "pg": "8.23.1" },
+  "devDependencies": { "@electric-sql/pglite": "0.5.10" }
+}
