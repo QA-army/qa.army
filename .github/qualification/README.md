@@ -15,7 +15,7 @@ Update `browser.mjs` in the same pull request as any Workspace or Run page chang
 
 CI never reports the QA.army check. The genuine check comes only from the QA.army GitHub App, on the exact head, against the matching build.
 
-1. `install` uploads `qa-army-candidate-<sha>-linux-amd64`. It contains `qa-army-compose-linux-amd64.tar.zst`, `SHA256SUMS` and `runtime-manifest.json` with `source_revision`, image IDs and the service mapping.
+1. `install` runs on amd64 and arm64 and uploads `qa-army-candidate-<sha>-linux-<arch>` for each. It contains `qa-army-compose-linux-<arch>.tar.zst`, `SHA256SUMS` and `runtime-manifest.json` with `source_revision`, image IDs and the service mapping.
 2. A receiver downloads that artifact, verifies `SHA256SUMS` and `source_revision`, runs `load-offline.py`, and starts the stack with `compose.offline.json` and `--pull never`. Then it publishes a GitHub Deployment for the same SHA, with the receiver URL as the environment URL.
 3. The QA.army Project watching this repository runs its saved and dynamic Tests against that Deployment and reports the QA.army check on the same SHA.
 

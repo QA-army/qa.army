@@ -32,7 +32,7 @@ while not (proof / ".profile-done").exists():
                 memory = int((group / "memory.current").read_text())
                 cpu = int(dict(line.split() for line in (group / "cpu.stat").read_text().splitlines())["usage_usec"])
                 break
-            except FileNotFoundError:
+            except OSError:  # The container can disappear between listing and reading (ENOENT, ENODEV).
                 continue
         else:
             continue
