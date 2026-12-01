@@ -8,9 +8,9 @@
 //   node docs/quickstart/first-run.mjs
 //
 // Environment (all optional):
-//   QA_ARMY_API            API base URL as seen from this machine   (default http://127.0.0.1:4400)
-//   QA_ARMY_UI             UI base URL as seen from this machine    (default http://127.0.0.1:4300)
-//   QA_ARMY_SAMPLE_URL     Sample app URL as seen from this machine (default http://127.0.0.1:4301/)
+//   QA_ARMY_API            API base URL as seen from this machine   (default http://127.0.0.1:$QA_ARMY_API_PORT, port 4400)
+//   QA_ARMY_UI             UI base URL as seen from this machine    (default http://127.0.0.1:$QA_ARMY_UI_PORT, port 4300)
+//   QA_ARMY_SAMPLE_URL     Sample app URL as seen from this machine (default http://127.0.0.1:$QA_ARMY_SAMPLE_PORT/, port 4301)
 //   QA_ARMY_TARGET_URL     Sample app URL as seen from the worker   (default http://127.0.0.1:8081/)
 //   CANDIDATE_SHA          Candidate revision  (default: git rev-parse HEAD)
 //   CANDIDATE_DIGEST       Candidate artifact SHA-256 (default: SHA-256 of docs/quickstart/sample-app/index.html)
@@ -23,9 +23,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const api = (process.env.QA_ARMY_API ?? "http://127.0.0.1:4400").replace(/\/$/, "");
-const ui = (process.env.QA_ARMY_UI ?? "http://127.0.0.1:4300").replace(/\/$/, "");
-const sampleUrl = process.env.QA_ARMY_SAMPLE_URL ?? "http://127.0.0.1:4301/";
+// Follow the same port overrides as compose.yaml and .env.
+const port = (name, fallback) => /^\d{1,5}$/.test(process.env[name] ?? "") ? process.env[name] : fallback;
+const api = (process.env.QA_ARMY_API ?? `http://127.0.0.1:${port("QA_ARMY_API_PORT", "4400")}`).replace(/\/$/, "");
+const ui = (process.env.QA_ARMY_UI ?? `http://127.0.0.1:${port("QA_ARMY_UI_PORT", "4300")}`).replace(/\/$/, "");
+const sampleUrl = process.env.QA_ARMY_SAMPLE_URL ?? `http://127.0.0.1:${port("QA_ARMY_SAMPLE_PORT", "4301")}/`;
 const targetUrl = process.env.QA_ARMY_TARGET_URL ?? "http://127.0.0.1:8081/";
 const origin = new URL(targetUrl).origin;
 const expectedText = "All checks passed";
