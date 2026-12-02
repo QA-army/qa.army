@@ -196,7 +196,7 @@ jobs:
     # A fresh macOS machine installs only the package and verifies the receipts the Linux
     # install produced, and refuses tampered copies, with no network access to the stack.
     name: Offline receipt verification on macOS
-    needs: install
+    needs: [scope, install]
     if: needs.scope.outputs.runtime == 'true'
     runs-on: macos-15
     timeout-minutes: 15
@@ -243,7 +243,7 @@ jobs:
 
   receive:
     name: Load the exact build offline and repeat the journey${{ matrix.arch == 'arm64' && ' (arm64)' || '' }}
-    needs: install
+    needs: [scope, install]
     if: needs.scope.outputs.runtime == 'true'
     strategy:
       fail-fast: false

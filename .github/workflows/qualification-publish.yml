@@ -28,16 +28,20 @@ jobs:
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     environment: qualification-publish
     timeout-minutes: 20
     concurrency:
-      group: qualification-publish-${{ github.event.workflow_run.head_sha }}
+      group: qualification-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
     steps:
       - name: Checkout trusted main scripts
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
 
       - name: Resolve same-repo non-draft PR for exact CI head SHA
         id: pr
@@ -48,10 +52,11 @@ jobs:
           RECEIVER_DEPLOY_ROLE_ARN: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
           RECEIVER_STAGING_BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
           RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
+          RECEIVER_PROFILE_SHA256: ${{ vars.RECEIVER_PROFILE_SHA256 }}
         run: |
           set -euo pipefail
           [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
-          pr_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" | jq -c --arg sha "$HEAD_SHA" '[.[] | select(.head.sha == $sha and .draft == false and .head.repo.id == .base.repo.id)]')"
+          pr_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" | jq -sc --arg sha "$HEAD_SHA" '[.[][] | select(.head.sha == $sha and .base.ref == "main" and .draft == false and .head.repo.id == .base.repo.id)]')"
           count="$(jq 'length' <<< "$pr_json")"
           if [ "$count" -ne 1 ]; then
             echo "Skipping qualification publish: found $count open non-draft same-repo PR(s) at head $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -61,7 +66,11 @@ jobs:
           : "${RECEIVER_INSTANCE_ID:?RECEIVER_INSTANCE_ID environment variable is required}"
           : "${RECEIVER_DEPLOY_ROLE_ARN:?RECEIVER_DEPLOY_ROLE_ARN environment variable is required}"
           : "${RECEIVER_STAGING_BUCKET:?RECEIVER_STAGING_BUCKET environment variable is required}"
-          : "${RECEIVER_DOMAIN:?RECEIVER_DOMAIN environment variable is required}"
+          [[ "$RECEIVER_DOMAIN" == oss-preview.qa.army ]]
+          [[ "$RECEIVER_PROFILE_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
+            echo "Set the reviewed, installed isolation profile digest in qualification-publish to enable publication." >&2
+            exit 1
+          }
 
           pr_number="$(jq -r '.[0].number' <<< "$pr_json")"
           [[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number: $pr_number" >&2; exit 1; }
@@ -73,28 +82,47 @@ jobs:
           echo "preview_url=https://pr-${pr_number}-${sha12}.${RECEIVER_DOMAIN}/" >> "$GITHUB_OUTPUT"
           echo "deployment_env=qualification/pr-${pr_number}/${HEAD_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Download exact-head arm64 candidate bundle
-        if: steps.pr.outputs.publish == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: qa-army-candidate-${{ steps.pr.outputs.head_sha }}-linux-arm64
-          path: transport
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ github.event.workflow_run.id }}
-
-      - name: Verify downloaded candidate checksum and source revision
+      - name: Verify exact CI artifact and bundle
         id: verify
         if: steps.pr.outputs.publish == 'true'
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          cd transport
-          sha256sum --check SHA256SUMS
-          test "$(jq -er .source_revision runtime-manifest.json)" = "$HEAD_SHA"
-          bundle_sha256="$(sha256sum qa-army-compose-linux-arm64.tar.zst | awk '{print $1}')"
-          [[ "$bundle_sha256" =~ ^[a-f0-9]{64}$ ]]
+          expected_name="qa-army-candidate-${HEAD_SHA}-linux-arm64"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/artifacts?name=$expected_name" > artifacts.json
+          artifact_id="$(jq -er --arg name "$expected_name" --arg sha "$HEAD_SHA" --arg run "$CI_RUN_ID" '
+            [.artifacts[] | select(.name == $name and .expired == false and
+              .workflow_run.head_sha == $sha and (.workflow_run.id | tostring) == $run)] |
+            select(length == 1) | .[0].id' artifacts.json)"
+          artifact_digest="$(jq -er --argjson id "$artifact_id" '.artifacts[] | select(.id == $id) | .digest' artifacts.json)"
+          [[ "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > candidate.zip
+          printf '%s  candidate.zip\n' "${artifact_digest#sha256:}" | sha256sum --check --status
+          bundle_sha256="$(python3 .github/qualification/read-candidate.py candidate.zip "$HEAD_SHA" transport)"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+          echo "artifact_digest=$artifact_digest" >> "$GITHUB_OUTPUT"
           echo "bundle_sha256=$bundle_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Verify any existing deployment still identifies this artifact
+        id: existing
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          DEPLOYMENT_ENV: ${{ steps.pr.outputs.deployment_env }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          gh api -X GET "repos/$GITHUB_REPOSITORY/deployments" -f sha="$HEAD_SHA" -f environment="$DEPLOYMENT_ENV" > existing.json
+          if ! jq -e 'length == 0' existing.json >/dev/null; then
+            id="$(jq -er --arg sha "$HEAD_SHA" --arg digest "$BUNDLE_SHA256" '
+              select(length == 1) | .[0] | select(.creator.login == "github-actions[bot]" and
+                .task == "deploy:oss-qualification" and .sha == $sha and .payload.bundle_sha256 == $digest) | .id' existing.json)"
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Configure AWS credentials via OIDC
         if: steps.pr.outputs.publish == 'true'
@@ -127,11 +155,13 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
           RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
+          RECEIVER_PROFILE_SHA256: ${{ vars.RECEIVER_PROFILE_SHA256 }}
         run: |
           set -euo pipefail
+          umask 077
           bundle_url="$(aws s3 presign "s3://${BUCKET}/${S3_KEY}" --region us-west-2 --expires-in 600)"
           script_b64="$(base64 -w 0 .github/qualification/receiver-deploy.sh)"
-          runner_cmd="set -euo pipefail; f=\$(mktemp /tmp/qa-deploy-XXXXXX.sh); trap 'rm -f \"\$f\"' EXIT; printf '%s' '${script_b64}' | base64 -d > \"\$f\"; chmod 0700 \"\$f\"; PR_NUMBER='${PR_NUMBER}' HEAD_SHA='${HEAD_SHA}' BUNDLE_SHA256='${BUNDLE_SHA256}' BUNDLE_URL='${bundle_url}' RECEIVER_DOMAIN='${RECEIVER_DOMAIN}' bash \"\$f\""
+          runner_cmd="set -euo pipefail; f=\$(mktemp /tmp/qa-deploy-XXXXXX.sh); trap 'rm -f \"\$f\"' EXIT; printf '%s' '${script_b64}' | base64 -d > \"\$f\"; chmod 0700 \"\$f\"; PR_NUMBER='${PR_NUMBER}' HEAD_SHA='${HEAD_SHA}' BUNDLE_SHA256='${BUNDLE_SHA256}' BUNDLE_URL='${bundle_url}' RECEIVER_DOMAIN='${RECEIVER_DOMAIN}' RECEIVER_PROFILE_SHA256='${RECEIVER_PROFILE_SHA256}' bash \"\$f\""
           jq -n --arg cmd "$runner_cmd" '{commands: [$cmd]}' > ssm-params.json
 
           command_id="$(aws ssm send-command \
@@ -154,13 +184,10 @@ jobs:
             status="$(jq -r '.Status // "Pending"' <<< "$inv")"
             case "$status" in
               Success)
-                jq -r '.StandardOutputContent // ""' <<< "$inv"
                 exit 0
                 ;;
               Failed|TimedOut|Cancelled|Cancelling)
                 echo "SSM command ended with status: $status" >&2
-                jq -r '.StandardOutputContent // ""' <<< "$inv"
-                jq -r '.StandardErrorContent // ""' <<< "$inv" >&2
                 exit 1
                 ;;
             esac
@@ -174,7 +201,7 @@ jobs:
           BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
           S3_KEY: ${{ steps.stage.outputs.s3_key }}
         run: |
-          aws s3 rm "s3://${BUCKET}/${S3_KEY}" --region us-west-2 --only-show-errors || true
+          aws s3 rm "s3://${BUCKET}/${S3_KEY}" --region us-west-2 --only-show-errors
 
       - name: Publish GitHub Deployment and success status
         if: steps.pr.outputs.publish == 'true'
@@ -185,22 +212,34 @@ jobs:
           SHA12: ${{ steps.pr.outputs.sha12 }}
           PREVIEW_URL: ${{ steps.pr.outputs.preview_url }}
           DEPLOYMENT_ENV: ${{ steps.pr.outputs.deployment_env }}
+          DEPLOYMENT_ID: ${{ steps.existing.outputs.id }}
+          ARTIFACT_ID: ${{ steps.verify.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.verify.outputs.artifact_digest }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
         run: |
           set -euo pipefail
-          dep_id="$(jq -n \
-            --arg ref "$HEAD_SHA" \
-            --arg env "$DEPLOYMENT_ENV" \
-            --arg desc "OSS qualification candidate for PR #${PR_NUMBER} (${SHA12})" \
-            '{
-              ref: $ref,
-              task: "deploy:oss-qualification",
-              auto_merge: false,
-              required_contexts: [],
-              environment: $env,
-              description: $desc,
-              transient_environment: true,
-              production_environment: false
-            }' | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments" --input - --jq '.id')"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e --arg sha "$HEAD_SHA" '
+            .state == "open" and .draft == false and .head.sha == $sha and
+            .head.repo.id == .base.repo.id and .base.ref == "main"' >/dev/null
+          dep_id="$DEPLOYMENT_ID"
+          if [ -z "$dep_id" ]; then
+            dep_id="$(jq -n \
+              --arg ref "$HEAD_SHA" \
+              --argjson artifact "$ARTIFACT_ID" --arg zip "$ARTIFACT_DIGEST" --arg bundle "$BUNDLE_SHA256" \
+              --arg env "$DEPLOYMENT_ENV" \
+              --arg desc "OSS qualification candidate for PR #${PR_NUMBER} (${SHA12})" \
+              '{
+                ref: $ref,
+                task: "deploy:oss-qualification",
+                payload: {source_revision: $ref, artifact_id: $artifact, artifact_digest: $zip, bundle_sha256: $bundle},
+                auto_merge: false,
+                required_contexts: [],
+                environment: $env,
+                description: $desc,
+                transient_environment: true,
+                production_environment: false
+              }' | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments" --input - --jq '.id')"
+          fi
 
           jq -n \
             --arg url "$PREVIEW_URL" \
@@ -225,11 +264,15 @@ jobs:
     runs-on: ubuntu-24.04
     environment: qualification-publish
     timeout-minutes: 10
+    concurrency:
+      group: qualification-${{ github.event.pull_request.head.repo.id }}-${{ github.event.pull_request.head.ref }}
+      cancel-in-progress: false
     steps:
       - name: Checkout trusted main cleanup script
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
@@ -267,11 +310,9 @@ jobs:
             status="$(jq -r '.Status // "Pending"' <<< "$inv")"
             case "$status" in
               Success)
-                jq -r '.StandardOutputContent // ""' <<< "$inv"
                 exit 0
                 ;;
               Failed|TimedOut|Cancelled|Cancelling)
-                jq -r '.StandardErrorContent // ""' <<< "$inv" >&2
                 exit 1
                 ;;
             esac
@@ -290,5 +331,5 @@ jobs:
             | jq -r --arg p "$prefix" '.[] | select(.environment | startswith($p)) | .id')"
           for dep_id in $dep_ids; do
             jq -n '{state: "inactive", description: "Pull request closed"}' \
-              | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments/${dep_id}/statuses" --input - >/dev/null || true
+              | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments/${dep_id}/statuses" --input - >/dev/null
           done

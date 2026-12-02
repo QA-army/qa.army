@@ -1,148 +1,39 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 QA.army
-#
-# Trusted deployment script executed via AWS SSM on the OSS qualification receiver host.
-# Downloads and verifies a candidate bundle, loads its six arm64 images offline, boots
-# Compose on an isolated local slot, registers Caddy HTTPS, and checks health.
+# Trusted SSM entry point. Only the installed receiver profile may open a
+# candidate bundle. Its reviewed digest is pinned in the main-only environment.
 set -euo pipefail
 
-: "${PR_NUMBER:?}" "${HEAD_SHA:?}" "${BUNDLE_SHA256:?}" "${BUNDLE_URL:?}" "${RECEIVER_DOMAIN:?}"
+: "${PR_NUMBER:?}" "${HEAD_SHA:?}" "${BUNDLE_SHA256:?}" "${BUNDLE_URL:?}" "${RECEIVER_DOMAIN:?}" "${RECEIVER_PROFILE_SHA256:?}"
+[[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+[[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ && "$RECEIVER_PROFILE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+[[ "$BUNDLE_URL" == https://* && "$RECEIVER_DOMAIN" == oss-preview.qa.army ]]
 
-[[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR_NUMBER" >&2; exit 1; }
-[[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid HEAD_SHA" >&2; exit 1; }
-[[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid BUNDLE_SHA256" >&2; exit 1; }
-[[ "$RECEIVER_DOMAIN" =~ ^[a-z0-9.-]+$ ]] || { echo "Invalid RECEIVER_DOMAIN" >&2; exit 1; }
-[[ "$BUNDLE_URL" == https://* ]] || { echo "Invalid BUNDLE_URL" >&2; exit 1; }
-
-SHA12="${HEAD_SHA:0:12}"
-STACK_NAME="qual-pr-${PR_NUMBER}-${SHA12}"
-HOST="pr-${PR_NUMBER}-${SHA12}.${RECEIVER_DOMAIN}"
-STACKS_ROOT="/opt/qa-oss-receiver/stacks"
-SITES_ROOT="/etc/caddy/sites"
-STACK_DIR="${STACKS_ROOT}/${STACK_NAME}"
-CADDY_FILE="${SITES_ROOT}/${STACK_NAME}.caddy"
-
-mkdir -p "$STACKS_ROOT" "$SITES_ROOT" /var/lock
-
-TMP_DIR="$(mktemp -d "/tmp/qa-qual-${STACK_NAME}.XXXXXX")"
-BOOTED=0
-cleanup() {
-  local rc=$?
-  rm -rf "$TMP_DIR"
-  if [ "$rc" -ne 0 ] && [ "$BOOTED" -eq 1 ]; then
-    if [ -f "$STACK_DIR/candidate/compose.yaml" ] && [ -f "$STACK_DIR/compose.offline.json" ]; then
-      docker compose --project-name "$STACK_NAME" \
-        -f "$STACK_DIR/candidate/compose.yaml" \
-        -f "$STACK_DIR/compose.offline.json" \
-        down -v --remove-orphans >/dev/null 2>&1 || true
-    fi
-    rm -f "$CADDY_FILE"
-    rm -rf "$STACK_DIR"
-    systemctl reload caddy >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT
-
-curl -fsSL --retry 3 --max-time 300 "$BUNDLE_URL" -o "$TMP_DIR/bundle.tar.zst"
-printf '%s  %s\n' "$BUNDLE_SHA256" "$TMP_DIR/bundle.tar.zst" | sha256sum --check -
-
-mkdir -p "$TMP_DIR/extracted"
-tar --zstd -xf "$TMP_DIR/bundle.tar.zst" -C "$TMP_DIR/extracted"
-rm -f "$TMP_DIR/bundle.tar.zst"
-
-(
-  cd "$TMP_DIR/extracted"
-  sha256sum --check SHA256SUMS
-  test "$(jq -er .source_revision runtime-manifest.json)" = "$HEAD_SHA"
-  QA_ARMY_ARCH=arm64 python3 load-offline.py
-)
-
-exec 200>/var/lock/qa-oss-receiver.lock
-flock -w 180 200
-
-# Replace any existing stack for this PR or SHA so a single PR never leaks old slots.
-for old_dir in "${STACKS_ROOT}/qual-pr-${PR_NUMBER}-"*; do
-  [ -d "$old_dir" ] || continue
-  old_stack="$(basename "$old_dir")"
-  if [ -f "$old_dir/candidate/compose.yaml" ] && [ -f "$old_dir/compose.offline.json" ]; then
-    docker compose --project-name "$old_stack" \
-      -f "$old_dir/candidate/compose.yaml" \
-      -f "$old_dir/compose.offline.json" \
-      down -v --remove-orphans || true
-  fi
-  rm -f "${SITES_ROOT}/${old_stack}.caddy"
-  rm -rf "$old_dir"
-done
-
-slot=""
-for candidate_slot in $(seq 0 19); do
-  in_use=0
-  for slot_file in "${STACKS_ROOT}"/*/slot; do
-    [ -f "$slot_file" ] || continue
-    if [ "$(cat "$slot_file" 2>/dev/null || true)" = "$candidate_slot" ]; then
-      in_use=1
-      break
-    fi
-  done
-  [ "$in_use" -eq 0 ] || continue
-
-  ui_p=$((14300 + candidate_slot))
-  sample_p=$((14400 + candidate_slot))
-  api_p=$((14500 + candidate_slot))
-  temporal_p=$((14600 + candidate_slot))
-  if ss -ltn | awk '{print $4}' | grep -Eq ":(${ui_p}|${sample_p}|${api_p}|${temporal_p})$"; then
-    continue
-  fi
-  slot="$candidate_slot"
-  break
-done
-
-if [ -z "$slot" ]; then
-  echo "No free receiver slot available (0..19 occupied)" >&2
+profile=/opt/qa-oss-receiver/bin/publish-candidate
+if [ ! -x "$profile" ] || [ ! -f "$profile" ] || [ -L "$profile" ]; then
+  echo 'The receiver has no installed, reviewed candidate isolation profile.' >&2
   exit 1
 fi
-
-mv "$TMP_DIR/extracted" "$STACK_DIR"
-date +%s > "$STACK_DIR/created_at"
-echo "$slot" > "$STACK_DIR/slot"
-
-export QA_ARMY_PROJECT="$STACK_NAME"
-export COMPOSE_PROJECT_NAME="$STACK_NAME"
-export QA_ARMY_REVISION="$HEAD_SHA"
-export QA_ARMY_IMAGE_TAG="$SHA12"
-export QA_ARMY_WORKSPACE_ID="local"
-export QA_ARMY_PUBLIC_ORIGIN="https://${HOST}"
-export QA_ARMY_PARALLEL_RUNS="1"
-export QA_ARMY_UI_PORT="$((14300 + slot))"
-export QA_ARMY_SAMPLE_PORT="$((14400 + slot))"
-export QA_ARMY_API_PORT="$((14500 + slot))"
-export QA_ARMY_TEMPORAL_UI_PORT="$((14600 + slot))"
-export COMPOSE_FILE="${STACK_DIR}/candidate/compose.yaml:${STACK_DIR}/compose.offline.json"
-
-BOOTED=1
-docker compose up --detach --no-build --pull never --wait
-
-cat <<CADDY > "$CADDY_FILE"
-${HOST} {
-  reverse_proxy 127.0.0.1:${QA_ARMY_UI_PORT}
-}
-CADDY
-systemctl reload caddy
-flock -u 200
-
-curl -fsS --max-time 10 "http://127.0.0.1:${QA_ARMY_UI_PORT}/v1/workspaces/local/projects/sample-app/tests" >/dev/null
-
-ready=0
-for _ in $(seq 1 30); do
-  if curl -fsS --max-time 10 "https://${HOST}/v1/workspaces/local/projects/sample-app/tests" >/dev/null 2>&1; then
-    ready=1
-    break
-  fi
-  sleep 3
+# Check the file and its full directory chain. Candidate containers must never
+# be able to replace the profile (or its path) between verification and use.
+node="$profile"
+while [ "$node" != / ]; do
+  [ ! -L "$node" ] && [ "$(stat -c '%u' "$node")" = 0 ] && [ -z "$(find "$node" -maxdepth 0 -perm /022 -print)" ] || exit 1
+  node="$(dirname "$node")"
 done
-if [ "$ready" -ne 1 ]; then
-  curl -fsS --max-time 10 "https://${HOST}/v1/workspaces/local/projects/sample-app/tests" >/dev/null
-fi
+printf '%s  %s\n' "$RECEIVER_PROFILE_SHA256" "$profile" | sha256sum --check --status
 
-echo "Published ${STACK_NAME} at https://${HOST}/ (slot ${slot}, ui port ${QA_ARMY_UI_PORT})"
+# The trusted profile receives the established deployment inputs via its
+# environment and writes a receipt only after verifying the running candidate.
+umask 077
+receipt="$(mktemp)"
+trap 'rm -f "$receipt"' EXIT
+env -i PATH=/usr/bin:/bin HOME=/root PR_NUMBER="$PR_NUMBER" HEAD_SHA="$HEAD_SHA" \
+  BUNDLE_URL="$BUNDLE_URL" BUNDLE_SHA256="$BUNDLE_SHA256" RECEIVER_DOMAIN="$RECEIVER_DOMAIN" \
+  "$profile" >"$receipt"
+host="pr-${PR_NUMBER}-${HEAD_SHA:0:12}.${RECEIVER_DOMAIN}"
+jq -e --arg sha "$HEAD_SHA" --arg digest "$BUNDLE_SHA256" --arg url "https://$host/" \
+  '.head_sha == $sha and .bundle_sha256 == $digest and .preview_url == $url' "$receipt" >/dev/null
+curl --fail --silent --show-error --max-time 15 "https://$host/v1/workspaces/local/projects/sample-app/tests" >/dev/null
+printf 'Verified receiver head %s and bundle %s\n' "$HEAD_SHA" "$BUNDLE_SHA256"
