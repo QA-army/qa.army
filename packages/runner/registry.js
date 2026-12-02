@@ -16,6 +16,11 @@ export function getAdapter(name, target) {
   return Object.freeze({ name, version: versions.get(name), target, capabilities });
 }
 
+export function getAdapterTaskQueue(name = "e2e", target = "web") {
+  if (name === "midscene") return `tq-midscene-${target}`;
+  return `tq-e2e-${target}`;
+}
+
 export function readLocalModel(env = process.env) {
   const name = env.QA_ARMY_LOCAL_MODEL_NAME?.trim();
   const family = env.QA_ARMY_LOCAL_MODEL_FAMILY?.trim();

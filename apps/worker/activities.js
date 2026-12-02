@@ -29,6 +29,12 @@ async function writeWithRetry(write) {
 }
 
 export function makeActivities(store, { runner = executeRun, localModel } = {}) {
+  let busy = Promise.resolve();
+  const serialize = (fn) => {
+    const next = busy.then(fn, fn);
+    busy = next.catch(() => {});
+    return next;
+  };
   async function execute(ref) {
     const context = Context.current();
     context.heartbeat();
@@ -78,7 +84,7 @@ export function makeActivities(store, { runner = executeRun, localModel } = {}) 
   }
   return {
     async executeAttempt(ref) {
-      try { await execute(ref); }
+      try { await serialize(() => execute(ref)); }
       catch { throw new Error("Attempt execution was interrupted."); }
     },
     async finalizeAttempt(ref) {

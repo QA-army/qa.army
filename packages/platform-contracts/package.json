@@ -1,0 +1,35 @@
+{
+  "name": "@qa-army-platform/contracts",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "The shapes qa-army-platform's parts agree on: the tester.army v1 API (pinned OpenAPI), and the types shared across Temporal workflows, backend, and UI.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./tester-army-v1": {
+      "types": "./src/tester-army-v1.d.ts"
+    },
+    "./openapi/tester-army-v1.json": "./openapi/tester-army-v1.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "openapi",
+    "lifecycle",
+    "tsconfig.json",
+    "tsconfig.build.json"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node -e \"import('node:fs').then(fs=>fs.copyFileSync('src/tester-army-v1.d.ts','dist/tester-army-v1.d.ts'))\"",
+    "spec:types": "openapi-typescript openapi/tester-army-v1.json -o src/tester-army-v1.d.ts",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "openapi-typescript": "7.10.1",
+    "typescript": "5.9.3"
+  }
+}

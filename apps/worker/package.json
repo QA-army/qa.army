@@ -15,10 +15,12 @@
     "verify:restart": "node verify-restart.mjs"
   },
   "dependencies": {
+    "@qa-army-platform/contracts": "0.1.0",
     "@qa-army/api": "0.1.0",
     "@qa-army/contracts": "0.1.0",
     "@qa-army/receipt": "0.1.0",
     "@qa-army/runner": "0.1.0",
+    "@qa-army/workflow": "0.1.0",
     "@temporalio/activity": "1.24.0",
     "@temporalio/client": "1.24.0",
     "@temporalio/worker": "1.24.0",

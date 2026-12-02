@@ -1,0 +1,31 @@
+/* Accessibility overrides for the run page (ui/run-page): older fixes, kept outside run-page.
+   New fixes go into run-page directly.
+   Every status hue stays exactly as run-page ships it. Two things change, on run-page class names:
+   the Passed chip's text colour, and a 1px inset ring on the dots that are too faint on their
+   background. main.ts imports this file after run-page's CSS, and each rule is one step more
+   specific than the run-page rule it overrides, so neither load order nor scoping decides it.
+   Contrast figures: WCAG 2.x relative luminance; recomputed in the ui/README.md table. */
+
+/* 1. Passed chip, 10px text (1.4.3 needs 4.5:1). White on #079447 is 3.94:1; #0b0b0e is 4.99:1. */
+/* Run header chip. run-page: `.run-shell .run-badge--passed` (0,2,0) in run-workbench.css. */
+:root .run-shell .run-badge--passed { color: #0b0b0e; }
+/* StatusBadge (RunsList). run-page: `.badge.svelte-<hash>` (0,2,0) sets the white text. */
+:root .badge.passed { color: #0b0b0e; }
+
+/* 2. Header status dots (1.4.11 needs 3:1 against the background). Light theme: the ring is the
+   dot's own hue mixed 55% with #0b0b0e. Ratios are ring vs #f2efe9 (ring vs the #ffffff header).
+   Error  #ffe500 1.11:1 -> ring #796d08 4.57:1 (5.24:1)
+   Mocked #e09b14 2.06:1 -> ring #6b4c11 6.86:1 (7.87:1)
+   Flaky  #4eada3 2.34:1 -> ring #295451 7.37:1 (8.46:1)
+   Ready  #8b93a0 2.70:1 -> ring #454850 7.97:1 (9.15:1)
+   run-page: `.run-shell .run-status-dot--<status>` (0,2,0); these are (0,4,0). */
+:root:not([data-theme='dark']) .run-shell .run-status-dot--error { box-shadow: inset 0 0 0 1px #796d08; }
+:root:not([data-theme='dark']) .run-shell .run-status-dot--mocked { box-shadow: inset 0 0 0 1px #6b4c11; }
+:root:not([data-theme='dark']) .run-shell .run-status-dot--flaky { box-shadow: inset 0 0 0 1px #295451; }
+:root:not([data-theme='dark']) .run-shell .run-status-dot--ready { box-shadow: inset 0 0 0 1px #454850; }
+
+/* Dark theme, on the #1e1f24 header: Queued #59616e is 2.63:1 and Provisioning #3a4250 is 1.63:1.
+   The ring is the hue mixed 50% with #f4f1eb. Queued -> #a7a9ad 6.99:1; Provisioning -> #979a9e 5.82:1.
+   Provisioning also spins; the ring turns with it. */
+:root[data-theme='dark'] .run-shell .run-status-dot--queued { box-shadow: inset 0 0 0 1px #a7a9ad; }
+:root[data-theme='dark'] .run-shell .run-status-dot--provisioning { box-shadow: inset 0 0 0 1px #979a9e; }

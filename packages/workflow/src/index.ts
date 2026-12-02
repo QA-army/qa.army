@@ -1,0 +1,59 @@
+// Public package entry for @qa-army/workflow (used by apps/worker and QA-army/platform Bridge).
+export * from './temporal/shared.ts';
+export * from './temporal/activities.ts';
+export * from './temporal/workflows.ts';
+export * from './runs/engine.ts';
+export * from './runs/lifecycle.ts';
+export * from './runs/evidence.ts';
+export * from './runs/manifest.ts';
+export {
+  STATUS_RULES,
+  STATUSES,
+  STATUS_LABEL,
+  UNKNOWN_EVIDENCE,
+  DEFAULT_GATE_POLICY,
+  asEvidenceFacts,
+  asStatusStamp,
+  statusOf,
+  lifecycleOf,
+  verdictOf,
+  stampRun,
+  statusOfRun,
+  aggregateStatus,
+  passesReleaseGate,
+  statusReason,
+  parseGatePolicy,
+  checkConclusion,
+  commitStatusState,
+} from './status/run-status.ts';
+export type {
+  RunStatus,
+  Verdict as RunStatusVerdict,
+  Lifecycle,
+  MockedFacts,
+  EvidenceFacts,
+  RunFacts,
+  StatusStamp,
+  GatePolicy,
+  GatePolicyInput,
+} from './status/run-status.ts';
+export type * from './store/store.ts';
+
+/** Canonical Temporal task queues per architecture research (e2e default, Midscene specialist). */
+export const ADAPTER_TASK_QUEUES = {
+  e2e: {
+    web: 'tq-e2e-web',
+    mobile: 'tq-e2e-mobile',
+  },
+  midscene: {
+    web: 'tq-midscene-web',
+    desktop: 'tq-midscene-desktop',
+    bridge: 'tq-midscene-bridge',
+  },
+} as const;
+
+export function taskQueueForAdapter(adapterName: string, target = 'web'): string {
+  if (adapterName === 'midscene') return `tq-midscene-${target}`;
+  if (adapterName === 'e2e') return `tq-e2e-${target}`;
+  return `tq-${adapterName}-${target}`;
+}

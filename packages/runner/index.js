@@ -6,10 +6,10 @@ import { validateContract } from "@qa-army/contracts";
 import { checkTestAccount } from "./test-account.js";
 import { openBrowserAttempt } from "./browser.js";
 import { approvedUrl, candidateScope, getAdapter, RunnerError } from "./registry.js";
-export { getAdapter } from "./registry.js";
-import { localBrowserEvidence } from "./local-chromium.js";
+export { getAdapter, getAdapterTaskQueue } from "./registry.js";
+import { localBrowserEvidence, sweepAttemptOdr } from "./local-chromium.js";
 import { failureReason } from "./failure-reason.js";
-export { localBrowserEvidence };
+export { localBrowserEvidence, sweepAttemptOdr };
 export { recoverInterruptedBrowser, reapAttemptScratch } from "./scratch.js";
 
 function validateSelection(run, test, project) {
