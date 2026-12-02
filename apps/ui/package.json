@@ -12,6 +12,8 @@
     ".": "./src/index.ts",
     "./run-page": "./src/run-page/index.ts",
     "./platform": "./src/platform/index.ts",
+    "./platform/global/overview.css": "./src/platform/global/overview.css",
+    "./platform/global/qa-overview.css": "./src/platform/global/qa-overview.css",
     "./routes": "./src/platform/lib/routes.ts"
   },
   "files": [
