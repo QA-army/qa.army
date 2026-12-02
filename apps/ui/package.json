@@ -11,6 +11,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./run-page": "./src/run-page/index.ts",
+    "./workspace": "./src/platform/global/index.ts",
     "./platform": "./src/platform/index.ts",
     "./platform/global/overview.css": "./src/platform/global/overview.css",
     "./platform/global/qa-overview.css": "./src/platform/global/qa-overview.css",
