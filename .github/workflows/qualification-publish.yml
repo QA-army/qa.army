@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 QA.army
+#
+# Publishes each same-repo PR's exact-head arm64 offline Compose bundle onto the
+# dedicated OSS qualification receiver and creates a non-production GitHub Deployment
+# so the QA.army GitHub App verifies the exact candidate build.
+name: Qualification Publish
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  # pull_request_target runs against the base branch (main) so cleanup satisfies the
+  # main-only deployment branch protection on qualification-publish without checking out PR code.
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  actions: read
+  contents: read
+  deployments: write
+  id-token: write
+  pull-requests: read
+
+jobs:
+  publish:
+    name: Publish PR candidate to OSS qualification receiver
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    environment: qualification-publish
+    timeout-minutes: 20
+    concurrency:
+      group: qualification-publish-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted main scripts
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      - name: Resolve same-repo non-draft PR for exact CI head SHA
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RECEIVER_INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          RECEIVER_DEPLOY_ROLE_ARN: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
+          RECEIVER_STAGING_BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
+          RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
+          pr_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" | jq -c --arg sha "$HEAD_SHA" '[.[] | select(.head.sha == $sha and .draft == false and .head.repo.id == .base.repo.id)]')"
+          count="$(jq 'length' <<< "$pr_json")"
+          if [ "$count" -ne 1 ]; then
+            echo "Skipping qualification publish: found $count open non-draft same-repo PR(s) at head $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          : "${RECEIVER_INSTANCE_ID:?RECEIVER_INSTANCE_ID environment variable is required}"
+          : "${RECEIVER_DEPLOY_ROLE_ARN:?RECEIVER_DEPLOY_ROLE_ARN environment variable is required}"
+          : "${RECEIVER_STAGING_BUCKET:?RECEIVER_STAGING_BUCKET environment variable is required}"
+          : "${RECEIVER_DOMAIN:?RECEIVER_DOMAIN environment variable is required}"
+
+          pr_number="$(jq -r '.[0].number' <<< "$pr_json")"
+          [[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number: $pr_number" >&2; exit 1; }
+          sha12="${HEAD_SHA:0:12}"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "sha12=$sha12" >> "$GITHUB_OUTPUT"
+          echo "preview_url=https://pr-${pr_number}-${sha12}.${RECEIVER_DOMAIN}/" >> "$GITHUB_OUTPUT"
+          echo "deployment_env=qualification/pr-${pr_number}/${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Download exact-head arm64 candidate bundle
+        if: steps.pr.outputs.publish == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: qa-army-candidate-${{ steps.pr.outputs.head_sha }}-linux-arm64
+          path: transport
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Verify downloaded candidate checksum and source revision
+        id: verify
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          cd transport
+          sha256sum --check SHA256SUMS
+          test "$(jq -er .source_revision runtime-manifest.json)" = "$HEAD_SHA"
+          bundle_sha256="$(sha256sum qa-army-compose-linux-arm64.tar.zst | awk '{print $1}')"
+          [[ "$bundle_sha256" =~ ^[a-f0-9]{64}$ ]]
+          echo "bundle_sha256=$bundle_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials via OIDC
+        if: steps.pr.outputs.publish == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Stage candidate bundle to ephemeral S3 key
+        id: stage
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          SHA12: ${{ steps.pr.outputs.sha12 }}
+        run: |
+          set -euo pipefail
+          key="candidates/pr-${PR_NUMBER}-${SHA12}/qa-army-compose-linux-arm64.tar.zst"
+          aws s3 cp transport/qa-army-compose-linux-arm64.tar.zst "s3://${BUCKET}/${key}" --region us-west-2 --only-show-errors
+          echo "s3_key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy candidate on receiver host via SSM using trusted main script
+        id: ssm
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
+          S3_KEY: ${{ steps.stage.outputs.s3_key }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+          RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
+        run: |
+          set -euo pipefail
+          bundle_url="$(aws s3 presign "s3://${BUCKET}/${S3_KEY}" --region us-west-2 --expires-in 600)"
+          script_b64="$(base64 -w 0 .github/qualification/receiver-deploy.sh)"
+          runner_cmd="set -euo pipefail; f=\$(mktemp /tmp/qa-deploy-XXXXXX.sh); trap 'rm -f \"\$f\"' EXIT; printf '%s' '${script_b64}' | base64 -d > \"\$f\"; chmod 0700 \"\$f\"; PR_NUMBER='${PR_NUMBER}' HEAD_SHA='${HEAD_SHA}' BUNDLE_SHA256='${BUNDLE_SHA256}' BUNDLE_URL='${bundle_url}' RECEIVER_DOMAIN='${RECEIVER_DOMAIN}' bash \"\$f\""
+          jq -n --arg cmd "$runner_cmd" '{commands: [$cmd]}' > ssm-params.json
+
+          command_id="$(aws ssm send-command \
+            --region us-west-2 \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --timeout-seconds 600 \
+            --comment "OSS qualification PR #${PR_NUMBER} (${HEAD_SHA:0:12})" \
+            --parameters file://ssm-params.json \
+            --query 'Command.CommandId' \
+            --output text)"
+          rm -f ssm-params.json
+          echo "Dispatched SSM command $command_id to $INSTANCE_ID"
+
+          status="Pending"
+          for _ in $(seq 1 120); do
+            sleep 5
+            inv="$(aws ssm get-command-invocation --region us-west-2 --command-id "$command_id" --instance-id "$INSTANCE_ID" --output json 2>/dev/null || true)"
+            [ -n "$inv" ] || continue
+            status="$(jq -r '.Status // "Pending"' <<< "$inv")"
+            case "$status" in
+              Success)
+                jq -r '.StandardOutputContent // ""' <<< "$inv"
+                exit 0
+                ;;
+              Failed|TimedOut|Cancelled|Cancelling)
+                echo "SSM command ended with status: $status" >&2
+                jq -r '.StandardOutputContent // ""' <<< "$inv"
+                jq -r '.StandardErrorContent // ""' <<< "$inv" >&2
+                exit 1
+                ;;
+            esac
+          done
+          echo "Timed out waiting for SSM command $command_id (last status: $status)" >&2
+          exit 1
+
+      - name: Delete ephemeral staged bundle from S3
+        if: always() && steps.stage.outcome == 'success'
+        env:
+          BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
+          S3_KEY: ${{ steps.stage.outputs.s3_key }}
+        run: |
+          aws s3 rm "s3://${BUCKET}/${S3_KEY}" --region us-west-2 --only-show-errors || true
+
+      - name: Publish GitHub Deployment and success status
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          SHA12: ${{ steps.pr.outputs.sha12 }}
+          PREVIEW_URL: ${{ steps.pr.outputs.preview_url }}
+          DEPLOYMENT_ENV: ${{ steps.pr.outputs.deployment_env }}
+        run: |
+          set -euo pipefail
+          dep_id="$(jq -n \
+            --arg ref "$HEAD_SHA" \
+            --arg env "$DEPLOYMENT_ENV" \
+            --arg desc "OSS qualification candidate for PR #${PR_NUMBER} (${SHA12})" \
+            '{
+              ref: $ref,
+              task: "deploy:oss-qualification",
+              auto_merge: false,
+              required_contexts: [],
+              environment: $env,
+              description: $desc,
+              transient_environment: true,
+              production_environment: false
+            }' | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments" --input - --jq '.id')"
+
+          jq -n \
+            --arg url "$PREVIEW_URL" \
+            --arg log "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --arg desc "OSS candidate ${SHA12} healthy on qualification receiver" \
+            '{
+              state: "success",
+              environment_url: $url,
+              log_url: $log,
+              description: $desc,
+              auto_inactive: false
+            }' | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments/${dep_id}/statuses" --input - >/dev/null
+
+          echo "Published Deployment ${dep_id} (${DEPLOYMENT_ENV}) -> ${PREVIEW_URL}" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    name: Clean up closed PR receiver stack and deployments
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    runs-on: ubuntu-24.04
+    environment: qualification-publish
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted main cleanup script
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Tear down PR stacks on receiver host via SSM
+        env:
+          INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR_NUMBER" >&2; exit 1; }
+          script_b64="$(base64 -w 0 .github/qualification/receiver-cleanup.sh)"
+          runner_cmd="set -euo pipefail; f=\$(mktemp /tmp/qa-cleanup-XXXXXX.sh); trap 'rm -f \"\$f\"' EXIT; printf '%s' '${script_b64}' | base64 -d > \"\$f\"; chmod 0700 \"\$f\"; PR_NUMBER='${PR_NUMBER}' bash \"\$f\""
+          jq -n --arg cmd "$runner_cmd" '{commands: [$cmd]}' > ssm-cleanup.json
+
+          command_id="$(aws ssm send-command \
+            --region us-west-2 \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --timeout-seconds 180 \
+            --comment "OSS qualification cleanup PR #${PR_NUMBER}" \
+            --parameters file://ssm-cleanup.json \
+            --query 'Command.CommandId' \
+            --output text)"
+          rm -f ssm-cleanup.json
+
+          status="Pending"
+          for _ in $(seq 1 36); do
+            sleep 5
+            inv="$(aws ssm get-command-invocation --region us-west-2 --command-id "$command_id" --instance-id "$INSTANCE_ID" --output json 2>/dev/null || true)"
+            [ -n "$inv" ] || continue
+            status="$(jq -r '.Status // "Pending"' <<< "$inv")"
+            case "$status" in
+              Success)
+                jq -r '.StandardOutputContent // ""' <<< "$inv"
+                exit 0
+                ;;
+              Failed|TimedOut|Cancelled|Cancelling)
+                jq -r '.StandardErrorContent // ""' <<< "$inv" >&2
+                exit 1
+                ;;
+            esac
+          done
+          echo "Timed out waiting for cleanup SSM command $command_id (last status: $status)" >&2
+          exit 1
+
+      - name: Mark PR qualification deployments inactive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          prefix="qualification/pr-${PR_NUMBER}/"
+          dep_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/deployments?per_page=100" \
+            | jq -r --arg p "$prefix" '.[] | select(.environment | startswith($p)) | .id')"
+          for dep_id in $dep_ids; do
+            jq -n '{state: "inactive", description: "Pull request closed"}' \
+              | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments/${dep_id}/statuses" --input - >/dev/null || true
+          done
