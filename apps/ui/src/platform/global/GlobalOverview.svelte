@@ -28,11 +28,13 @@
   import WorkspaceCard from './WorkspaceCard.svelte';
   import type { LiveTest } from './boards.ts';
   import type { CreateRequest, CreateResult } from './create-dialog.ts';
-  import type { PageView } from './global-view.ts';
+  import { toPageView, type PageView } from './global-view.ts';
+  import { provideWorkspaceHost, type GlobalWorkspaceHost } from './host.ts';
   import { REFRESH_MS, loadGlobal } from './live.ts';
 
   /** The test a #/workspaces?test= link points at, or null. */
-  let { focus = null }: { focus?: string | null } = $props();
+  let { focus = null, host }: { focus?: string | null; host?: GlobalWorkspaceHost } = $props();
+  provideWorkspaceHost(() => host);
 
   // The client teams' getting-started guide, a two-minute read; CONTRIBUTING.md has the details.
   const GUIDE_HREF = 'https://wiki.qa.army/internal/qa-army-soldier-design';
@@ -65,7 +67,7 @@
     if (refreshTimer) clearTimeout(refreshTimer);
     if (live.state !== 'ready') live = { state: 'loading' };
     try {
-      const next = await loadGlobal();
+      const next = host ? toPageView(await host.loadGlobal()) : await loadGlobal();
       if (!alive || mine !== generation) return;
       live = { state: 'ready', view: next, stale: null };
     } catch (error) {
@@ -186,7 +188,7 @@
             expanded={!!expanded[card.slug]}
             onToggle={() => toggle(card.slug)}
             onRun={openRun}
-            onCreate={(request) => { creating = request; }}
+            onCreate={(request) => { if (host) host.openCreate(request); else creating = request; }}
           />
         {/each}
         <TicketQaCard boards={view.tickets} registry={view.registry} generatedAt={view.generatedAt} expanded={!!expanded.jira} onToggle={() => toggle('jira')} />

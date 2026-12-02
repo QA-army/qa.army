@@ -11,9 +11,11 @@
   // When a link points at the test (#/workspaces?test=<id>), its square is outlined, scrolled to and
   // focused, so its popup opens.
   import StatusGlyph from './StatusGlyph.svelte';
-  import { cellsOf, liveLabel, startBlocked, viewableRun, type Latest, type LiveTest } from './boards.ts';
+  import { cellsOf, liveLabel, runBlocked, startBlocked, viewableRun, type Latest, type LiveTest } from './boards.ts';
   import { TARGET_LABEL, TARGET_SHORT, TONE_OF, type Env, type Target } from './model.ts';
   import { runHref } from '../lib/routes.ts';
+  import { readWorkspaceHost } from './host.ts';
+  const workspaceHost = readWorkspaceHost();
 
   let { test, latest, env, targets, highlighted, onRun }: {
     test: LiveTest;
@@ -43,8 +45,8 @@
   const open = $derived(!dismissed && (hovered || focused || pinned));
   const popupId = $derived(`qa-pop-${test.id}`);
   const cells = $derived(cellsOf(test, latest, env, targets));
-  const runId = $derived(viewableRun(test, latest, env, targets));
-  const blocked = $derived(startBlocked(test, latest, env, targets));
+  const runId = $derived(workspaceHost() && test.enabled && env === "test" && latest.state === "ready" ? latest.runId : viewableRun(test, latest, env, targets));
+  const blocked = $derived(workspaceHost() && test.enabled && env === "test" ? runBlocked(latest) : startBlocked(test, latest, env, targets));
   // The accessible name: the title and the latest run, as the row's tooltip used to say.
   const label = $derived(liveLabel(test, latest));
 
@@ -135,15 +137,19 @@
 
   {#if open}
     <div class="qa-pop" class:qa-pop--end={alignEnd} id={popupId} role="group" aria-label={test.title}>
+      {#if workspaceHost()}
+        <div {@attach workspaceHost()!.testPreview(test.id, () => { pinned = false; dismissed = true; trigger?.focus(); })}></div>
+      {:else}
       <p class="qa-pop__title">{test.title}</p>
       <ul class="qa-pop__lines">
         {#each cells as cell (cell.target)}
           <li><span class="qa-pop__platform">{TARGET_LABEL[cell.target]}</span> {cell.line}</li>
         {/each}
       </ul>
+      {/if}
       <div class="qa-pop__actions">
         {#if runId}
-          <a class="qa-pop__btn" href={runHref(runId)}>View run</a>
+          <a class="qa-pop__btn" href={workspaceHost()?.runHref(runId) ?? runHref(runId)}>View run</a>
         {:else}
           <span class="qa-pop__btn" aria-disabled="true">View run</span>
         {/if}

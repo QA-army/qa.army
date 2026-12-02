@@ -19,11 +19,13 @@
   // ▷. Run is one test at a time, from its square's popup.
   import { untrack } from 'svelte';
   import TestSquare from './TestSquare.svelte';
+  import { readWorkspaceHost } from './host.ts';
   import { LATEST_LOADING, type BoardGroup, type BoardProject, type Latest, type LiveTest } from './boards.ts';
   import { nameKey, type BoardRef, type CreateRequest } from './create-dialog.ts';
   import { slugify } from './manifest.ts';
   import { ENVS, PLATFORM_CHOICE_LABEL, TARGETS, platformsLabel, plural, type Env, type PlatformChoice } from './model.ts';
 
+  const workspaceHost = readWorkspaceHost();
   let { id, board, project, extraGroups, canCreate, latest, highlight, onRun, onCreate }: {
     /** Unique on the page, for element ids. */
     id: string;
@@ -117,6 +119,9 @@
           </div>
         </div>
       </div>
+      {#if workspaceHost()}
+        <div {@attach workspaceHost()!.projectActions(project.apiId)}></div>
+      {/if}
       {#if project.failure}<p class="qa-empty qa-empty--card qa-empty--failed" role="status">{project.failure}</p>{/if}
 
       <div class="qa-split">
