@@ -36,3 +36,11 @@ This repository owns the **Rung 0 (`$0` MIT)** self-hosted Agentic QA Platform:
 ## Validation before completion
 
 Run every workspace package check (`contracts`, `receipt`, `runner`, `api`, `worker`, `ui`). Then, on a fresh checkout, follow the self-host journey in [README.md](README.md): `npm ci`, `docker compose up -d --build --wait`, a first Run, offline receipt verification, `docker compose restart`, and reopening the same Run. Do this before you mark a task or pull request ready. Use the [/qa skill](skills/qa/SKILL.md) to write and run Tests against the stack.
+
+## Founder launch rules (2026-12-02)
+- Copy private-research word for word; no rewriting, only minimal glue listed in the PR. No invention.
+- The e2e docs (https://e2e.com/docs) are the reference: e2e is the default runner, Midscene a specialist.
+- Route: ODR → OSS → Closed. The code that runs Tests and the UI ship once in OSS; Closed pins and wraps them.
+- Operations go through the qa-army CLI/API, never the browser; add missing operations to the CLI/API.
+- The QA.army check becomes required on platform first, then OSS. Never bypass it.
+- Do not upgrade Hyperbrowser; exhaust free capacity first via ODR and e2e integrations.
