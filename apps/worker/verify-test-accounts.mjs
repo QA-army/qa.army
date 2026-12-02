@@ -199,12 +199,12 @@ try {
   assert.equal(authenticated.accountId,account.id); assert.equal(posts,1); assert.ok(authenticatedPages>0);
   await page.goto(uiOrigin+"/run/"+authenticated.runId);
   await page.getByText("Check protected orders",{exact:true}).first().waitFor();
-  const photo = page.getByRole("img", {name: /Screenshot for step/});
+  const photo = page.getByRole("img", {name: /Run screenshot \d+ of/});
   await photo.waitFor({state: "visible"});
   await photo.evaluate(image => image.decode());
   const screenshot = await photo.evaluate(image => ({width: image.naturalWidth, height: image.naturalHeight}));
   assert.ok(screenshot.width > 0 && screenshot.height > 0);
-  const video = page.locator("#run-media video");
+  const video = page.locator("video").first();
   await video.waitFor({state: "visible"});
   const replay = await video.evaluate(async video => {
     video.muted = true;

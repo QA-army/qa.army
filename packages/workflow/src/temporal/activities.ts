@@ -1,0 +1,376 @@
+// The run workflow's activities (ADR-009). Everything QA-ARMY-specific (which lanes exist, users,
+// pre-flight checks, the engines) comes in through ActivityDeps, so the workflow stays generic.
+// Each activity reads and writes through the store and holds nothing in memory between calls:
+// a run can move between workers, and a worker can die mid-run.
+import { ApplicationFailure, Context } from '@temporalio/activity';
+import type { DeviceFarmName, StepResult } from '@qa-army-platform/contracts';
+import { type AppMapOutcome, appMapWords } from '../runs/app-map.ts';
+import { type Engine, EngineError, type RunJob } from '../runs/engine.ts';
+import { type DeviceLogsOutcome, deviceLogsWords } from '../runs/device-logs.ts';
+import type { EvidenceStore } from '../runs/evidence.ts';
+import { finishRun, markRunning, recordPatch, type RunError, type RunOutcome, runError, saveStepResult, UNLESS_CANCELLED } from '../runs/lifecycle.ts';
+import { checkEvidence, writeManifest } from '../runs/manifest.ts';
+import { type PreviewOutcome, previewWords } from '../runs/recording-preview.ts';
+import { type ScreengraphOutcome, screengraphWords } from '../runs/screengraph.ts';
+import { stampRun } from '../status/run-status.ts';
+import type { Store } from '../store/store.ts';
+import { type AttemptInput, ENGINE_FAILURE, type Lane, type RunPlan, type RunRef, type TestRunInput, type Verdict } from './shared.ts';
+
+/** The TEST account a run used, as its run page names it: never an email or password (qa-army/users.ts). */
+export interface AccountLabel {
+  label: string;
+  /** 1-based: "TEST account #2". */
+  number: number;
+  /** pool: one of the pool's own accounts; shared: Phase 0's one user, every run's. */
+  kind: 'pool' | 'shared';
+}
+
+/** Leases a user for a run and gives it back. Implementations hold credentials; activities pass references only. */
+export interface UserPool {
+  lease(runId: string, job: RunJob): Promise<string | null>;
+  release(runId: string): Promise<void>;
+  /**
+   * A sign of the run's life, so its lease doesn't lapse (qa-army/users.ts): with the ref, a lease the
+   * pool lost (a worker restart) is taken back if it's free. False when another run holds the account.
+   */
+  renew?(runId: string, ref?: string | null): boolean;
+  /** What the run records of its account: label and number, never credentials. */
+  account?(ref: string): AccountLabel | undefined;
+}
+
+export interface ActivityDeps {
+  store: Store;
+  /** The engine behind each lane. A lane with no engine can't run here. */
+  engines: Partial<Record<Lane, Engine>>;
+  now?: () => Date;
+  /**
+   * The lanes a job may use, in order of preference. Default: every lane with an engine, real first (D16).
+   * Whatever it says, a Device Farm job runs on lane devicefarm only, and no other job ever does (farmLanes).
+   */
+  lanesFor?: (job: RunJob) => Lane[];
+  /** Pre-flight per lane, before a device is taken. Throws an EngineError when the lane can't run now. */
+  preflight?: Partial<Record<Lane, (input: AttemptInput) => Promise<void>>>;
+  users?: UserPool;
+  /**
+   * Ends any device session this run left behind, e.g. after its worker died, on the farm the run asked
+   * for (its input.farm: BrowserStack unless set). Farm unset: the run couldn't be read, so every farm's.
+   * Idempotent, and a no-op for a run it doesn't know (sweepByFarm).
+   */
+  sweepDevice?: (runId: string, farm?: DeviceFarmName) => Promise<void>;
+  /** How often runFlow proves it's alive. Keep it well under the workflow's heartbeat timeout. */
+  heartbeatMs?: number;
+  /** The runs' evidence: collectArtifacts writes each run's manifest and checks it. */
+  evidence?: EvidenceStore;
+  /**
+   * Makes the run's recording preview from its stored video (runs/recording-preview.ts
+   * makeRecordingPreview), before the manifest is written. Unset: no previews on this worker.
+   */
+  previewRecording?: (ref: RunRef, signal: AbortSignal) => Promise<PreviewOutcome>;
+  /**
+   * Keeps a BrowserStack run's device log and its log checks (runs/device-logs.ts keepDeviceLogs),
+   * before the manifest is written. Unset: no device logs on this worker. Never called for a Device
+   * Farm run: the relay has no session for it, and the farm keeps its own device log (collect).
+   */
+  deviceLogs?: (job: RunJob, signal: AbortSignal) => Promise<DeviceLogsOutcome>;
+  /**
+   * Builds the run's screengraph from its steps and screen reads (runs/screengraph.ts makeScreengraph),
+   * before the manifest is written. Unset: no screengraphs on this worker.
+   */
+  screengraph?: (job: RunJob, signal: AbortSignal) => Promise<ScreengraphOutcome>;
+  /**
+   * Places the run's screengraph on its team's app map (runs/app-map.ts makeAppMapPlacement), after
+   * the screengraph is built. Unset: no app maps on this worker.
+   */
+  appMap?: (job: RunJob, signal: AbortSignal) => Promise<AppMapOutcome>;
+}
+
+const LANES: readonly Lane[] = ['real', 'mock', 'devicefarm'];
+
+const isDeviceFarmJob = (job: RunJob): boolean => job.farm === 'aws-device-farm';
+
+/** The lanes a job's farm allows: a Device Farm job runs on lane devicefarm only, and any other job never does. */
+const farmLanes = (job: RunJob): readonly Lane[] => (isDeviceFarmJob(job) ? ['devicefarm'] : ['real', 'mock']);
+
+const FARM_UNAVAILABLE: RunError = {
+  code: 'FARM_UNAVAILABLE',
+  message: "this worker has no Device Farm farm (QA_ARMY_DEVICE_FARM_PROJECT_ARN unset), so a Device Farm run can't run here",
+  stage: 'plan',
+  retryable: false,
+};
+
+/**
+ * sweepDevice from each farm's own sweep: a run's sweep goes to its own farm only, so a BrowserStack run
+ * never pages through Device Farm's sessions; with no farm named, every farm's. No sweep at all: undefined.
+ */
+export function sweepByFarm(sweeps: Partial<Record<DeviceFarmName, (runId: string) => Promise<void>>>): ActivityDeps['sweepDevice'] {
+  const every = Object.values(sweeps).filter((sweep) => sweep !== undefined);
+  if (every.length === 0) return undefined;
+  return async (runId, farm) => {
+    const chosen = farm ? [sweeps[farm]].filter((sweep) => sweep !== undefined) : every;
+    await Promise.all(chosen.map((sweep) => sweep(runId)));
+  };
+}
+
+/** An engine error as an activity failure: its type says so, and its details carry the RunError for the workflow. */
+function engineFailure(error: unknown): ApplicationFailure {
+  const runErr: RunError = runError(error);
+  return ApplicationFailure.create({ type: ENGINE_FAILURE, message: runErr.message, details: [runErr], nonRetryable: !runErr.retryable });
+}
+
+export function createActivities(deps: ActivityDeps) {
+  const { store } = deps;
+  const now = deps.now ?? (() => new Date());
+  const lanesFor = deps.lanesFor ?? ((job: RunJob) => LANES.filter((lane) => deps.engines[lane] && farmLanes(job).includes(lane)));
+  const heartbeatMs = deps.heartbeatMs ?? 10_000;
+  /** Keeps the run's account lease alive; an account another run now holds is one warning, and the run goes on. */
+  const renewUser = (runId: string, ref?: string | null) => {
+    if (!deps.users?.renew || deps.users.renew(runId, ref) !== false || !ref) return;
+    const line = `run ${runId}: its test account (${deps.users.account?.(ref)?.label ?? 'unknown'}) is held by another run now; this run goes on with it`;
+    try {
+      Context.current().log.warn(line);
+    } catch {
+      console.warn(line);
+    }
+  };
+
+  return {
+    async planRun(input: TestRunInput): Promise<RunPlan> {
+      // A run that asked for Device Farm runs there or nowhere: never on BrowserStack instead.
+      if (isDeviceFarmJob(input.job) && !deps.engines.devicefarm) return { lanes: [], skip: FARM_UNAVAILABLE };
+      const allowed = farmLanes(input.job);
+      const lanes = lanesFor(input.job).filter((lane) => deps.engines[lane] && allowed.includes(lane));
+      if (lanes.length === 0) {
+        return { lanes, skip: { code: 'NO_LANE', message: 'No device lane can run this test here', stage: 'plan', retryable: false } };
+      }
+      return { lanes, skip: null };
+    },
+
+    async markRunning(ref: RunRef): Promise<boolean> {
+      return markRunning(store, ref.teamId, ref.runId, now());
+    },
+
+    /**
+     * Checks out the run's TEST account and records which one it is (input.testAccount: label and
+     * number, never the email), so the run page names it. All busy: TEST_USER_BUSY, retried.
+     * A Device Farm run takes none: its phone reaches no TEST, so an account would only sit idle.
+     */
+    async provisionUser(input: TestRunInput): Promise<string | null> {
+      if (!deps.users || isDeviceFarmJob(input.job)) return null;
+      let ref: string | null;
+      try {
+        ref = await deps.users.lease(input.runId, input.job);
+      } catch (error) {
+        throw error instanceof EngineError ? engineFailure(error) : error;
+      }
+      const account = ref ? deps.users.account?.(ref) : undefined;
+      if (account) await recordPatch(store, input.teamId, input.runId, { input: { testAccount: account } });
+      return ref;
+    },
+
+    /** Pre-flight only: it takes no device. Retryable failures (no slot yet) are retried by the activity's policy. */
+    async acquireDevice(input: AttemptInput): Promise<void> {
+      renewUser(input.runId, input.userRef);
+      try {
+        await deps.preflight?.[input.lane]?.(input);
+      } catch (error) {
+        throw engineFailure(error);
+      }
+    },
+
+    /** Holds the device for one attempt. Returns the verdict; throws only for infrastructure errors. */
+    async runFlow(input: AttemptInput): Promise<Verdict> {
+      const engine = deps.engines[input.lane];
+      if (!engine) throw engineFailure(new EngineError('NO_LANE', `No engine for the ${input.lane} lane on this worker`, { stage: 'dispatch' }));
+      const context = Context.current();
+      // Each heartbeat carries what the engine last said, so Temporal's UI shows what the run is doing.
+      // (A stuck engine is caught by its own progress watchdog, which ends the attempt retryable.)
+      let doing = '';
+      renewUser(input.runId, input.userRef);
+      const beat = setInterval(() => {
+        context.heartbeat({ lane: input.lane, attempt: input.attempt, doing });
+        renewUser(input.runId, input.userRef);
+      }, heartbeatMs);
+      try {
+        const result = await engine.execute(input.job, {
+          signal: context.cancellationSignal,
+          userRef: input.userRef,
+          ...(input.runAttempt ? { attempt: input.runAttempt } : {}),
+          onStepResult: async (step: StepResult) => {
+            context.heartbeat({ lane: input.lane, attempt: input.attempt, step: step.stepIndex });
+            await saveStepResult(store, input.teamId, input.runId, step).catch((error: unknown) => context.log.warn('step write failed', { error: String(error) }));
+          },
+          record: (patch) => recordPatch(store, input.teamId, input.runId, patch),
+          onProgress: (line) => {
+            doing = line.slice(0, 200);
+          },
+        });
+        return { output: result.output, stepResults: result.stepResults };
+      } catch (error) {
+        if (context.cancellationSignal.aborted) throw context.cancellationSignal.reason;
+        throw engineFailure(error);
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /** Notes a failed infrastructure attempt on the run, so its page shows what was tried before the verdict. */
+    async noteAttempt(input: { ref: RunRef; lane: Lane; attempt: number; error: RunError }): Promise<void> {
+      const run = await store.getRun(input.ref.teamId, input.ref.runId);
+      if (!run) return;
+      const previous = Array.isArray(run.externalRef?.attempts) ? (run.externalRef.attempts as unknown[]) : [];
+      const attempts = [...previous, { lane: input.lane, attempt: input.attempt, code: input.error.code, message: input.error.message, at: now().toISOString() }];
+      await store.patchRun(input.ref.teamId, input.ref.runId, { externalRef: { ...run.externalRef, attempts } }, UNLESS_CANCELLED);
+    },
+
+    /**
+     * The run's recording, made small enough to embed (runs/recording-preview.ts), once the run is
+     * over and before its manifest, so the preview is listed and checked like every other item.
+     * Best effort, all the way down: it never throws, so whatever happens to the preview (no ffmpeg,
+     * too big, a damaged video) is one log line and the run ends exactly as it would have without
+     * it. It heartbeats while ffmpeg works, so a cancel reaches it and a lost worker is noticed.
+     */
+    async previewRecording(ref: RunRef): Promise<string> {
+      if (!deps.previewRecording) return 'off';
+      const context = Context.current();
+      const beat = setInterval(() => {
+        context.heartbeat();
+        renewUser(ref.runId);
+      }, heartbeatMs);
+      try {
+        const outcome = await deps.previewRecording(ref, context.cancellationSignal);
+        // A run with no video, or a preview already made, says nothing: neither is news.
+        if (outcome.kept) context.log.info(previewWords(ref.runId, outcome));
+        else if (outcome.reason !== 'no-recording' && outcome.reason !== 'current') context.log.warn(previewWords(ref.runId, outcome));
+        return outcome.kept ? 'kept' : outcome.reason;
+      } catch (error) {
+        context.log.warn(previewWords(ref.runId, { kept: false, reason: 'failed', detail: String(error).slice(0, 200) }));
+        return 'failed';
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /**
+     * The run's device log from BrowserStack, and the log checks its Verify steps asked for
+     * (runs/device-logs.ts), once the run is over and before its manifest, so both are listed and
+     * checked like every other item. Best effort, as the preview: it never throws, so a log that can't
+     * be had is one log line and the run ends exactly as it would have without it.
+     */
+    async keepDeviceLogs(input: TestRunInput): Promise<string> {
+      // The relay serves BrowserStack sessions only; a Device Farm run's log came with its collect.
+      if (!deps.deviceLogs || isDeviceFarmJob(input.job)) return 'off';
+      const context = Context.current();
+      const beat = setInterval(() => {
+        context.heartbeat();
+        renewUser(input.runId);
+      }, heartbeatMs);
+      try {
+        const outcome = await deps.deviceLogs(input.job, context.cancellationSignal);
+        // A run with no BrowserStack session (an emulator's), or a log already kept, says nothing: neither is news.
+        if (outcome.kept) context.log.info(deviceLogsWords(input.runId, outcome));
+        else if (outcome.reason === 'failed') context.log.warn(deviceLogsWords(input.runId, outcome));
+        return outcome.kept ? 'kept' : outcome.reason;
+      } catch (error) {
+        context.log.warn(deviceLogsWords(input.runId, { kept: false, reason: 'failed', detail: String(error).slice(0, 200) }));
+        return 'failed';
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /**
+     * The run's screengraph (runs/screengraph.ts): its screens and the moves between them, once the run
+     * is over and before its manifest, so it is listed and checked like every other item. Best effort,
+     * as the device log: it never throws, so a graph that can't be built is one log line and the run
+     * ends exactly as it would have without it.
+     */
+    async keepScreengraph(input: TestRunInput): Promise<string> {
+      if (!deps.screengraph) return 'off';
+      const context = Context.current();
+      const beat = setInterval(() => {
+        context.heartbeat();
+        renewUser(input.runId);
+      }, heartbeatMs);
+      try {
+        const outcome = await deps.screengraph(input.job, context.cancellationSignal);
+        // A run with no screen reads (Kape, a coded journey, an old run), or a graph already built, says nothing: neither is news.
+        if (outcome.kept) context.log.info(screengraphWords(input.runId, outcome));
+        else if (outcome.reason === 'failed') context.log.warn(screengraphWords(input.runId, outcome));
+        return outcome.kept ? 'kept' : outcome.reason;
+      } catch (error) {
+        context.log.warn(screengraphWords(input.runId, { kept: false, reason: 'failed', detail: String(error).slice(0, 200) }));
+        return 'failed';
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /**
+     * The run on its team's app map (runs/app-map.ts): each of its screens placed on an app screen,
+     * once the screengraph is built. Best effort, as the screengraph: it never throws, so a placement
+     * that can't be made is one log line and the run ends exactly as it would have without it.
+     */
+    async placeOnAppMap(input: TestRunInput): Promise<string> {
+      if (!deps.appMap) return 'off';
+      const context = Context.current();
+      const beat = setInterval(() => {
+        context.heartbeat();
+        renewUser(input.runId);
+      }, heartbeatMs);
+      try {
+        const outcome = await deps.appMap(input.job, context.cancellationSignal);
+        // A run with no graph or no app, or one already placed, says nothing: none is news. A lost race is.
+        // A placement whose change could not be logged is placed, and a warning: it could be placed again.
+        if (outcome.placed) context.log[outcome.detail ? 'warn' : 'info'](appMapWords(input.runId, outcome));
+        else if (outcome.reason === 'failed' || outcome.reason === 'conflict') context.log.warn(appMapWords(input.runId, outcome));
+        return outcome.placed ? 'placed' : outcome.reason;
+      } catch (error) {
+        context.log.warn(appMapWords(input.runId, { placed: false, reason: 'failed', detail: String(error).slice(0, 200) }));
+        return 'failed';
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /** Evidence is uploaded by the engine as it goes; this is the hook for anything that needs the run to be over. */
+    /**
+     * The run's evidence is final: write its manifest, read every item back against it, and record
+     * the result on the run, so a run with missing or damaged evidence says so on its page.
+     */
+    async collectArtifacts(ref: RunRef): Promise<void> {
+      if (!deps.evidence) return;
+      const items = await deps.evidence.list(ref.teamId, ref.runId);
+      if (items.length === 0) return; // nothing was kept: a run that never reached a device
+      await writeManifest(deps.evidence, ref.teamId, ref.runId, now);
+      const evidenceCheck = await checkEvidence(deps.evidence, ref.teamId, ref.runId, now);
+      await store.patchRun(ref.teamId, ref.runId, { evidenceCheck });
+    },
+
+    async finishRun(input: { ref: RunRef; outcome: RunOutcome }): Promise<boolean> {
+      return finishRun(store, input.ref.teamId, input.ref.runId, input.outcome, now());
+    },
+
+    /** A run cancelled outside the API (say, from Temporal's UI) is marked cancelled here. The API's cancel has already done it. */
+    async markCancelled(ref: RunRef): Promise<void> {
+      const run = await store.getRun(ref.teamId, ref.runId);
+      if (!run || run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') return;
+      const at = now();
+      const statusStamp = stampRun({ status: 'cancelled', output: null }, run.evidenceFacts ?? null);
+      await store.patchRun(ref.teamId, ref.runId, { status: 'cancelled', statusStamp, completedAt: at.toISOString() }, { unlessStatus: ['completed', 'failed', 'cancelled'] });
+    },
+
+    async releaseUser(ref: RunRef): Promise<void> {
+      await deps.users?.release(ref.runId);
+    },
+
+    /** The run's own farm, from its record; a run that can't be read is swept on every farm, so nothing is left billing. */
+    async sweepDevice(ref: RunRef): Promise<void> {
+      if (!deps.sweepDevice) return;
+      const run = await store.getRun(ref.teamId, ref.runId).catch(() => null);
+      const farm: DeviceFarmName | undefined = run ? (run.input?.farm === 'aws-device-farm' ? 'aws-device-farm' : 'browserstack') : undefined;
+      await deps.sweepDevice(ref.runId, farm);
+    },
+  };
+}
+
+export type RunActivities = ReturnType<typeof createActivities>;

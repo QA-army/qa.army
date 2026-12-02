@@ -27,9 +27,9 @@ function fail(reason) {
   process.exit(1);
 }
 
-async function pollers(connection, taskQueueType) {
+async function pollers(connection, queue, taskQueueType) {
   const response = await connection.workflowService.describeTaskQueue({
-    namespace, taskQueue: { name: taskQueue }, taskQueueType,
+    namespace, taskQueue: { name: queue }, taskQueueType,
   });
   const now = Date.now();
   return (response.pollers ?? []).filter(p => {
@@ -66,9 +66,12 @@ try {
   // TaskQueueType 1 = workflow, 2 = activity.
   const processes = parallelRuns();
   const distinct = list => new Set(list.map(p => p.identity)).size;
-  const workflow = distinct(await pollers(connection, 1)), activity = distinct(await pollers(connection, 2));
-  if (workflow < processes) fail(`${workflow} of ${processes} workflow pollers from this container on ` + taskQueue);
-  if (activity < processes) fail(`${activity} of ${processes} activity pollers from this container on ` + taskQueue);
+  const queues = taskQueue === "qa-army-runs" ? [taskQueue, "tq-e2e-web", "tq-midscene-web"] : [taskQueue];
+  for (const queue of queues) {
+    const workflow = distinct(await pollers(connection, queue, 1)), activity = distinct(await pollers(connection, queue, 2));
+    if (workflow < processes) fail(`${workflow} of ${processes} workflow pollers from this container on ` + queue);
+    if (activity < processes) fail(`${activity} of ${processes} activity pollers from this container on ` + queue);
+  }
   for (const port of forwards) await tcp(port, relays.has(port));
 } catch (error) {
   fail(error?.message ?? String(error));

@@ -1,13 +1,25 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { follow, router, workspaceHref } from './lib/router.svelte';
   import WorkspacePage from './routes/WorkspacePage.svelte';
   import RunPage from './routes/RunPage.svelte';
+  import PlatformApp from './platform/App.svelte';
 
   let { synthetic = false }: { synthetic?: boolean } = $props();
   const route = $derived(router.route);
+  const isPlatformHash = (hash: string) => hash.startsWith('#/workspaces') || hash.startsWith('#/runs');
+  let platformMode = $state(typeof window !== 'undefined' && isPlatformHash(window.location.hash));
+  onMount(() => {
+    const sync = () => { platformMode = isPlatformHash(window.location.hash); };
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  });
 </script>
 
+{#if platformMode}
+  <PlatformApp />
+{:else}
 <a class="skip" href="#main">Skip to content</a>
 {#if synthetic}
   <p class="synthetic" role="note"><strong>Synthetic preview.</strong> Data comes from the contract's example fixtures, not a real Run. It proves nothing about real execution or evidence.</p>
@@ -31,6 +43,7 @@
     <p>No QA.army page lives at <code>{route.path}</code>.</p>
     <a class="button" href={workspaceHref()} onclick={follow}>Open Workspace</a>
   </main>
+{/if}
 {/if}
 
 <style>

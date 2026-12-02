@@ -4,20 +4,29 @@
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
-import { NativeConnection, Worker } from "@temporalio/worker";
+import { bundleWorkflowCode, NativeConnection, Worker } from "@temporalio/worker";
+import { getAdapterTaskQueue } from "@qa-army/runner";
+import { ADAPTER_TASK_QUEUES, taskQueueForAdapter } from "@qa-army/workflow";
 import { makeActivities } from "./activities.js";
+
+export { ADAPTER_TASK_QUEUES, getAdapterTaskQueue, taskQueueForAdapter };
 
 // The SQL outbox commits with admission. A crash between Temporal's start and
 // SQL acknowledgement redelivers the same ID, including after workflow closure.
 export async function dispatchPending(store, client, taskQueue) {
   const { rows } = await store.query(
-    "SELECT d.run_id,r.attempt_id FROM qa_dispatch d JOIN qa_runs r ON r.run_id=d.run_id " +
+    "SELECT d.run_id,r.attempt_id,r.snapshot->'admission'->'engine'->'adapter'->>'name' AS adapter_name," +
+    "r.snapshot->'admission'->'engine'->'adapter'->>'target' AS adapter_target " +
+    "FROM qa_dispatch d JOIN qa_runs r ON r.run_id=d.run_id " +
     "WHERE d.dispatched=false ORDER BY d.run_id LIMIT 16");
   for (const row of rows) {
     const ref = { runId: row.run_id, attemptId: row.attempt_id };
+    const targetQueue = taskQueue === "qa-army-runs" && row.adapter_name
+      ? taskQueueForAdapter(row.adapter_name, row.adapter_target ?? "web")
+      : taskQueue;
     try {
       await client.workflow.start("testRunWorkflow", {
-        taskQueue, workflowId: "qa-army/" + ref.runId + "/" + ref.attemptId,
+        taskQueue: targetQueue, workflowId: "qa-army/" + ref.runId + "/" + ref.attemptId,
         workflowIdReusePolicy: "REJECT_DUPLICATE", args: [ref],
       });
     } catch (error) {
@@ -35,16 +44,26 @@ export async function runWorker({ store, address, namespace = "default", taskQue
   try {
     connection = await Connection.connect({ address });
     const client = new Client({ connection, namespace });
-    const worker = await Worker.create({
-      connection: native, namespace, taskQueue,
-      workflowsPath: fileURLToPath(new URL("./workflows.js", import.meta.url)),
-      activities: makeActivities(store, { runner, localModel }),
+    const workflowsPath = fileURLToPath(new URL("./workflows.js", import.meta.url));
+    const activities = makeActivities(store, { runner, localModel });
+    const queues = taskQueue === "qa-army-runs"
+      ? [...new Set([taskQueue, ADAPTER_TASK_QUEUES.e2e.web, ADAPTER_TASK_QUEUES.midscene.web])]
+      : [taskQueue];
+    const workflowBundle = queues.length > 1 ? await bundleWorkflowCode({ workflowsPath }) : undefined;
+    const workers = await Promise.all(queues.map((queue) => Worker.create({
+      connection: native, namespace, taskQueue: queue,
+      ...(workflowBundle ? { workflowBundle } : { workflowsPath }),
+      activities,
       maxConcurrentActivityTaskExecutions: 1,
       shutdownGraceTime: "10 seconds",
-    });
+    })));
     const stop = new AbortController();
-    const shutdown = () => { if (worker.getState() === "RUNNING") worker.shutdown(); };
-    const work = worker.run();
+    const shutdown = () => {
+      for (const worker of workers) {
+        if (worker.getState() === "RUNNING") worker.shutdown();
+      }
+    };
+    const work = Promise.all(workers.map((worker) => worker.run()));
     signal?.addEventListener("abort", shutdown, { once: true });
     if (signal?.aborted) shutdown();
     const dispatch = (async () => {

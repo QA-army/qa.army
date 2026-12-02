@@ -1,0 +1,58 @@
+{
+  "name": "@qa-army/workflow",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Canonical Temporal testRunWorkflow, activities, and runner adapter queues shared across QA.army OSS and Cloud.",
+  "type": "module",
+  "engines": {
+    "node": "^22.22.3 || >=24.8.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./workflows": {
+      "types": "./dist/temporal/workflows.d.ts",
+      "default": "./dist/temporal/workflows.js"
+    },
+    "./activities": {
+      "types": "./dist/temporal/activities.d.ts",
+      "default": "./dist/temporal/activities.js"
+    },
+    "./shared": {
+      "types": "./dist/temporal/shared.d.ts",
+      "default": "./dist/temporal/shared.js"
+    },
+    "./status": {
+      "types": "./dist/status/run-status.d.ts",
+      "default": "./dist/status/run-status.js"
+    },
+    "./runs/engine": {
+      "types": "./dist/runs/engine.d.ts",
+      "default": "./dist/runs/engine.js"
+    },
+    "./runs/lifecycle": {
+      "types": "./dist/runs/lifecycle.d.ts",
+      "default": "./dist/runs/lifecycle.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "tsconfig.json"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@qa-army-platform/contracts": "0.1.0",
+    "@temporalio/activity": "1.24.0",
+    "@temporalio/workflow": "1.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
+  }
+}

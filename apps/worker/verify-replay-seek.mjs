@@ -92,21 +92,21 @@ try {
     const page = await chrome.newPage({ viewport });
     page.setDefaultTimeout(30000);
     await page.goto(origin + "/run/" + run.runId);
-    const video = page.locator("#run-media video");
+    const video = page.locator("video").first();
     await video.waitFor();
-    await page.waitForFunction(() => { const v = document.querySelector("#run-media video"); return v && v.readyState >= 1 && v.duration > 0; });
+    await page.waitForFunction(() => { const v = document.querySelector("video"); return v && v.readyState >= 1 && v.duration > 0; });
     const currentTime = () => video.evaluate(v => v.currentTime);
     // Clicking the step itself seeks the replay to the step's recorded start.
     await page.getByRole("button", { name: /Check checkout/ }).first().click();
-    await page.waitForFunction(ms => Math.abs(document.querySelector("#run-media video").currentTime * 1000 - ms) < 250, offsets[2]);
+    await page.waitForFunction(ms => Math.abs(document.querySelector("video").currentTime * 1000 - ms) < 250, offsets[2]);
     result.seeks.push({ name, step: 3, expectedMs: offsets[2], currentTime: await currentTime() });
     if (keep) await page.screenshot({ path: join(keep, `seek-step-3-${name}.png`) });
     // The ▶ time beside a step seeks there too.
-    await page.getByRole("button", { name: /^Play step 2 from \d+:\d\d\.\d in the replay$/ }).click();
-    await page.waitForFunction(ms => Math.abs(document.querySelector("#run-media video").currentTime * 1000 - ms) < 250, offsets[1]);
+    await page.getByRole("button", { name: /^Go to \d+:\d\d$/ }).nth(1).click();
+    await page.waitForFunction(ms => Math.abs(document.querySelector("video").currentTime * 1000 - ms) < 250, offsets[1]);
     result.seeks.push({ name, step: 2, expectedMs: offsets[1], currentTime: await currentTime() });
     if (keep) await page.screenshot({ path: join(keep, `seek-step-2-${name}.png`) });
-    assert.equal(await page.getByRole("button", { name: /in the replay$/ }).count(), 3);
+    assert.equal(await page.getByRole("button", { name: /^Go to \d+:\d\d$/ }).count(), 3);
     await page.close();
   }
   if (keep) await writeFile(join(keep, "journey.json"), JSON.stringify(result, null, 2));

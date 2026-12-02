@@ -50,6 +50,31 @@ async function restrictNetwork(context, origin, scope) {
 
 export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, recordReplay, test, testAccount, resolveCredentials, onLeaseClosed }, cleanup) {
   const modelConfig = adapter === "midscene" ? localModelConfig(localModel) : undefined;
+  if (adapter === "midscene" && process.env.QA_ARMY_MIDSCENE_CHROME_BRIDGE === "1") {
+    if (testAccount) throw new RunnerError("Midscene Chrome Bridge cannot be combined with Test Account credentials.");
+    const { AgentOverChromeBridge } = await import("@midscene/web/bridge-mode");
+    const port = Number(process.env.QA_ARMY_MIDSCENE_BRIDGE_PORT ?? 3766);
+    const bridge = new AgentOverChromeBridge({ modelConfig, port, generateReport: false, autoPrintReportMsg: false, cache: false });
+    cleanup.push(() => bridge.destroy(false));
+    let connected = false;
+    async function observe(step) {
+      const target = scope.target(step.url);
+      if (!connected) {
+        await bridge.connectNewTabWithUrl(target);
+        connected = true;
+      } else if (bridge.interface?.url) {
+        const currentUrl = await bridge.interface.url();
+        if (currentUrl !== target) await bridge.connectNewTabWithUrl(target);
+      }
+      const matches = await bridge.aiBoolean("Is this literal text visibly present on the page? " + JSON.stringify(step.expectedText),
+        { domIncluded: false, screenshotIncluded: true, abortSignal: signal });
+      if (typeof matches !== "boolean") throw new RunnerError("Model returned no assertion verdict.");
+      const base64 = await bridge.interface.screenshotBase64();
+      const raw = base64.includes(",") ? base64.split(",")[1] : base64;
+      return { matches, screenshot: Buffer.from(raw, "base64"), observedUrl: target, approvedDocumentSha256: undefined };
+    }
+    return { observe, replayOffsetMs: () => undefined, finishReplay: async () => undefined };
+  }
   const ref = { runId, attemptId };
   let scratch;
   cleanup.push(async () => {

@@ -112,16 +112,16 @@ try {
   const runs=await call(scope+"/runs");assert.equal(runs.length,1);const [run]=runs;
   assert.equal(run.state,"queued");assert.deepEqual(requests[0],requests[1]);
   assert.deepEqual(responseIds,[run.runId,run.runId]);assert.ok(page.url().endsWith("/run/"+run.runId));
-  await page.getByRole("heading",{name:"Steps",exact:true}).waitFor();
+  await page.getByText("Execution Transcript",{exact:true}).waitFor();
   if(keep)await page.screenshot({path:join(keep,"queued.png")});
   worker=runWorker({store,address,taskQueue:"workspace-submit-"+randomUUID(),signal:signal.signal});
   await Promise.race([opened.promise,worker]);
-  await page.reload();await page.getByRole("heading",{name:"Steps",exact:true}).waitFor();
-  await page.getByLabel("Run status: Running",{exact:true}).or(page.getByText("Running",{exact:true}).first()).first().waitFor();
+  await page.reload();await page.getByText("Execution Transcript",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Stop Test"}).or(page.getByText("RUNNING",{exact:true}).first()).first().waitFor();
   if(keep)await page.screenshot({path:join(keep,"executing.png")});
   allow.resolve();
-  await page.locator(".step--passed").waitFor();
-  await page.reload();await page.locator(".step--passed").waitFor();
+  await page.locator(".step-outcome--passed").waitFor();
+  await page.reload();await page.locator(".step-outcome--passed").waitFor();
   const replay = page.locator("video").first();
   await replay.waitFor();
   await page.waitForFunction(() => {const video=document.querySelector("video");return video && video.readyState>=1 && video.videoWidth>0;});
@@ -169,7 +169,7 @@ try {
   servedHtml=changedHtml;
   await secondRow.getByLabel("Artifact SHA-256",{exact:true}).fill(hash(changedHtml));
   await secondRow.getByRole("button",{name:"Start Run",exact:true}).click();
-  await page.waitForURL("**/run/*");await page.locator(".step--failed").waitFor();
+  await page.waitForURL("**/run/*");await page.locator(".step-outcome--failed").waitFor();
   // The Run page shows the failed step before the Run finalizes its evidence and receipt.
   const redId=page.url().split("/").at(-1);
   let redReport=await call(scope+"/runs/"+redId);

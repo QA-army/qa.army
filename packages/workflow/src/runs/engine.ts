@@ -1,0 +1,130 @@
+// The seam engines plug into: e2e (with Kape mocks or on BrowserStack), and later Appium and skills. The API doesn't care
+// which engine drives the device; it hands over a job and records what comes back.
+//
+// Two ways a run can end, kept apart on purpose:
+// - The engine returns: that is a verdict. `output.result` is PASS, FAILED or BLOCKED, and
+//   the run's status is `completed`.
+// - The engine throws: the test could not execute (engine error, device timeout, nothing
+//   attached). The run's status is `failed`, with `error` set. Only these fall back.
+import type { DeviceFarmName, DeviceProfile, E2eBinding, RunResponse, StepResult, TestOutput, TestStep, VerifyEvidence } from '@qa-army-platform/contracts';
+import type { BuildPin } from '../qa-army/builds.ts';
+import type { EvidenceFacts } from '../status/run-status.ts';
+
+/**
+ * The build a run must be on (a hotfix run): exactly this FAD release, and, with mergeCommit, only
+ * if it contains that commit. Without one a run takes the app's latest build.
+ */
+export interface RunBuildPin extends BuildPin {
+  /** The fix's merge commit in aiqa-kmp-sdk (full or short SHA): a build without it is refused. */
+  mergeCommit?: string;
+}
+
+export interface RunJob {
+  runId: string;
+  teamId: string;
+  projectId: string;
+  /** Null for a one-line command (a discovery run), which belongs to no test. */
+  testId: string | null;
+  testTitle: string;
+  /** Every step of the test, in order. Engines report disabled steps as `skipped`. */
+  steps: TestStep[];
+  platform: NonNullable<RunResponse['platform']>;
+  deviceModel: RunResponse['deviceModel'];
+  executionMode: 'fast' | 'deep';
+  /** The URL of the environment the run targets, when the project has one. */
+  targetUrl: string | null;
+  appId?: string;
+  projectEnvironmentId?: string;
+  /** The test's settings.e2e, shape-checked only. The e2e engine validates it; other engines ignore it. */
+  e2e?: E2eBinding;
+  /**
+   * The app under test, as a FAD app key ("storefront-android-test"): the test's settings.app, else
+   * its project's setup test's. Unset: the worker's default app.
+   */
+  app?: string;
+  /** Plain-language runs: the project's agentInstructions, what this app calls things. */
+  agentContext?: string;
+  /** Plain-language runs: the project's setup steps, run before the test's own (runs/plain-language.ts). */
+  setup?: TestStep[];
+  /** Plain-language runs: what each Verify step is judged from, the test's settings.verify (runs/plain-language.ts). */
+  verify?: VerifyEvidence[];
+  /** The build the run is pinned to. Only the real lane installs FAD builds, so only it honours one; other engines refuse a pinned job. */
+  build?: RunBuildPin;
+  /** The phone the run asked for (runs/device-profile.ts). Unset: the farm's default. A farm that can't give it refuses the job. */
+  deviceProfile?: DeviceProfile;
+  /** The device farm the run asked for (runs/farm-choice.ts). Unset: BrowserStack. */
+  farm?: DeviceFarmName;
+  /**
+   * The run asked for strict replay (e2e's --strict-cache): a recording that no longer replays fails the
+   * run REPLAY_STALE, not retried, and the run never writes the cache. A step never recorded runs live.
+   * Only the e2e device engine (the real lane) honours it; the run ends on REPLAY_STALE, never on another lane.
+   */
+  strictReplay?: boolean;
+}
+
+/** What an engine adds to its run before the run ends. */
+export interface RunPatch {
+  input?: RunResponse['input'];
+  externalRef?: NonNullable<RunResponse['externalRef']>;
+  /**
+   * What the engine's evidence is: what was mocked, retries, model calls. The run's status is
+   * stamped from these and the verdict when it ends; without them every mocked fact is unknown,
+   * so a pass is MOCKED. Kept off the v1 wire.
+   */
+  facts?: EvidenceFacts;
+}
+
+export interface EngineContext {
+  signal: AbortSignal;
+  /** The test user provisionUser leased for this run, when the lane needs one. */
+  userRef?: string | null;
+  /** This attempt's number over the run, every lane counted (temporal/shared.ts runAttempt). Unset: not known. */
+  attempt?: number;
+  /** Report a step as it finishes, so pollers see progress before the run ends. */
+  onStepResult(result: StepResult): Promise<void>;
+  /** What the engine is doing right now, in its own words (e2e's latest line): the activity heartbeats with it. */
+  onProgress?(line: string): void;
+  /**
+   * Save what the engine learned (the evidence it runs on, the external run it started). The
+   * dispatcher shallow-merges each key of input and externalRef into the stored run, and replaces
+   * its facts, unless the run is already cancelled. Optional: call it as `context.record?.(...)`.
+   */
+  record?(patch: RunPatch): Promise<void>;
+}
+
+export interface EngineResult {
+  output: TestOutput;
+  stepResults: StepResult[];
+}
+
+export interface Engine {
+  readonly name: string;
+  execute(job: RunJob, context: EngineContext): Promise<EngineResult>;
+}
+
+/** Thrown when a run could not execute. Never used for a product failure. */
+export class EngineError extends Error {
+  readonly code: string;
+  readonly stage: string;
+  readonly retryable: boolean;
+
+  constructor(code: string, message: string, options: { stage?: string; retryable?: boolean } = {}) {
+    super(message);
+    this.name = 'EngineError';
+    this.code = code;
+    this.stage = options.stage ?? 'execute';
+    this.retryable = options.retryable ?? false;
+  }
+}
+
+/** The default until an engine is wired in: every run ends `failed`, never a fake pass. */
+export class NoEngine implements Engine {
+  readonly name = 'none';
+
+  async execute(): Promise<EngineResult> {
+    throw new EngineError('ENGINE_UNAVAILABLE', 'No engine is attached to this API instance, so the test could not run.', {
+      stage: 'dispatch',
+      retryable: true,
+    });
+  }
+}

@@ -1,0 +1,299 @@
+/* The QA overview: cards → projects → test groups → status squares.
+   Compact B2B density: 13px base, 28–32px controls, tight 8/12/16px spacing.
+   Built on the run-page tokens: square corners, 1px soft lines, lavender accent.
+   Status colours come from overview.css (--gw-* tones), shared with the create pages.
+   Paragraph rules are scoped under .qa-main so they beat overview.css's `.gw-page p { margin: 0 }`. */
+
+.qa-main { max-width: 1080px; margin: 0 auto; padding: 24px 20px 56px; font-size: 13px; }
+
+.qa-hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.qa-main .qa-eyebrow { margin: 0 0 4px; color: var(--muted); font: 600 10px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; }
+.qa-hero h1 { margin: 0; color: var(--ink); font: 600 20px / 1.25 var(--font-display); letter-spacing: -.01em; }
+.qa-main .qa-lede { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.qa-create { flex: none; padding: 6px 12px; border: 1px solid var(--line-soft); background: var(--surface-raised); color: var(--ink); font-size: 12px; font-weight: 600; text-decoration: none; }
+.qa-create:hover { border-color: var(--accent-strong); }
+.qa-main .qa-meta { margin: 16px 0 8px; color: var(--muted); font: 11px var(--font-mono); }
+.qa-link { padding: 0; border: 0; background: none; color: var(--accent-strong); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+
+/* The space between the page header and the first card, now that the meta line is gone. */
+.qa-cards { display: grid; gap: 8px; margin-top: 24px; }
+
+/* Workspace card */
+.qa-card { border: 1px solid var(--gw-card-line); background: var(--surface-raised); }
+.qa-card__head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+.qa-avatar { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border: 1px solid var(--gw-card-line); background: var(--paper-soft); color: var(--ink); font: 600 12px var(--font-mono); }
+.qa-card--global .qa-avatar { border-color: var(--accent-strong); background: var(--gw-progress-paper); color: var(--gw-progress-ink); }
+.qa-card__name { color: var(--ink); font: 600 14px var(--font-body); }
+.qa-tag { color: var(--muted); font: 500 10px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
+.qa-card__body { margin: 0 14px 12px 52px; border-left: 1px solid var(--line-soft); }
+/* The board's toggle: caret, avatar, name and tag in one button, across the whole head. */
+.qa-card__head .qa-card__toggle { flex: 1 1 auto; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.qa-card__toggle:hover .qa-card__name { text-decoration: underline; text-underline-offset: 3px; }
+
+.qa-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.qa-caret { flex: none; width: 8px; height: 8px; color: var(--muted); transition: transform .12s ease; }
+.qa-toggle[aria-expanded="false"] .qa-caret { transform: rotate(-90deg); }
+.qa-muted { color: var(--muted); font-size: 12px; }
+.qa-count { color: var(--muted); font: 500 11px var(--font-mono); }
+
+/* Project */
+.qa-project { margin-left: 12px; border-bottom: 1px solid var(--line-soft); }
+.qa-project:last-of-type { border-bottom: 0; }
+.qa-project__head { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 9px 0; font-size: inherit; font-weight: inherit; }
+.qa-project__name { font: 600 13px var(--font-body); }
+.qa-project__body { padding-bottom: 10px; }
+
+.qa-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--line-soft); border-bottom: 0; background: var(--paper-soft); }
+.qa-env { display: inline-flex; border: 1px solid var(--line-soft); background: var(--surface-raised); padding: 2px; }
+.qa-env button { min-height: 24px; padding: 2px 10px; border: 0; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.qa-env button:hover { color: var(--ink); }
+.qa-env button[aria-pressed="true"] { background: var(--gw-progress-paper); color: var(--accent-strong); font-weight: 600; }
+:root[data-theme="dark"] .qa-env button[aria-pressed="true"] { color: var(--gw-progress-ink); }
+.qa-actions { display: flex; align-items: center; gap: 2px; }
+/* Manage Tests is a <span> and Run all groups a <button>: the same box model keeps them on one baseline. */
+.qa-action { display: inline-flex; align-items: center; box-sizing: border-box; height: 26px; padding: 0 10px; border: 0; background: transparent; color: var(--ink); font: 600 12px / 1 var(--font-body); cursor: pointer; }
+button.qa-action:hover:not(:disabled) { background: var(--surface-raised); }
+.qa-action:disabled, .qa-action[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
+
+.qa-split { display: grid; grid-template-columns: 200px minmax(0, 1fr); border: 1px solid var(--line-soft); }
+.qa-nav { padding: 8px 0; border-right: 1px solid var(--line-soft); background: var(--paper-soft); }
+.qa-main .qa-nav__title { margin: 0 0 2px; padding: 0 12px; color: var(--muted); font: 600 10px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
+.qa-nav ul, .qa-tests { margin: 0; padding: 0; list-style: none; }
+/* Scoped to the list rows, so it doesn't restyle the "+" in the title. */
+.qa-nav li > button { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; padding: 5px 12px; border: 0; background: none; color: var(--ink); font-size: 12.5px; line-height: 1.35; text-align: left; cursor: pointer; }
+.qa-nav li > button:hover { background: var(--surface-raised); }
+
+.qa-groups { min-width: 0; }
+.qa-group { padding: 9px 12px; border-bottom: 1px solid var(--line-soft); }
+.qa-group:last-child { border-bottom: 0; }
+.qa-group__head { display: flex; align-items: center; gap: 6px; margin: 0 0 7px; font-size: inherit; font-weight: inherit; }
+.qa-group__head .qa-toggle { gap: 6px; font: 600 12.5px var(--font-body); }
+.qa-main .qa-empty { margin: 0; color: var(--muted); font-size: 12px; }
+.qa-main .qa-empty--card { padding: 10px 12px; }
+
+/* Tests: a row of squares, wrapping. Each test's title and actions are in its square's popup. */
+.qa-tests { display: flex; flex-wrap: wrap; gap: 6px; }
+.qa-test { position: relative; display: flex; }
+.gw-square--lg { width: 26px; height: 26px; cursor: help; }
+.gw-square--lg svg { width: 12px; height: 12px; }
+/* 24px: the WCAG 2.2 minimum target size. */
+.qa-run { display: grid; flex: none; place-items: center; width: 24px; height: 24px; margin-left: auto; padding: 0; border: 0; background: none; color: var(--ink); cursor: pointer; }
+.qa-run svg { width: 12px; height: 12px; }
+.qa-run:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--accent-strong); }
+.qa-run:disabled, .qa-run[aria-disabled="true"] { color: var(--muted); opacity: .45; cursor: not-allowed; }
+.qa-run:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+.qa-run--group { width: 18px; height: 18px; color: var(--muted); }
+.qa-run--group svg { width: 10px; height: 10px; }
+
+.qa-new { display: inline-block; margin: 8px 0 0 12px; color: var(--accent-strong); font-size: 12px; font-weight: 600; text-decoration: none; }
+.qa-new:hover { text-decoration: underline; text-underline-offset: 2px; }
+:root[data-theme="dark"] .qa-new, :root[data-theme="dark"] .qa-link { color: var(--gw-progress-ink); }
+
+@media (max-width: 860px) {
+  .qa-main { padding: 16px 12px 40px; }
+  .qa-hero { flex-direction: column; align-items: flex-start; }
+  .qa-card__head { flex-wrap: wrap; }
+  .qa-card__body { margin: 0 12px 12px; border-left: 0; }
+  .qa-project { margin-left: 0; }
+  /* A long project name gets its own line, rather than squeezing the count and the tag. */
+  .qa-project__head { flex-wrap: wrap; row-gap: 2px; }
+  .qa-project__head > .qa-muted, .qa-project__head > .qa-platforms { white-space: nowrap; }
+  /* minmax(0, …): a bare 1fr has an auto minimum, so the group row below would widen the card (and
+     the page) to its full length instead of scrolling inside it. */
+  .qa-split { grid-template-columns: minmax(0, 1fr); }
+  .qa-nav { border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .qa-nav ul { display: flex; overflow-x: auto; }
+  .qa-nav li { flex: none; }
+  /* Touch targets stay 44px on phones. */
+  .qa-env button { min-height: 40px; }
+  .qa-action { height: 40px; }
+  .qa-run { width: 40px; height: 40px; }
+}
+
+/* Small "+" controls: add a test group (in the groups column) and add a test (after the squares). */
+.qa-main .qa-nav__title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-right: 8px; white-space: nowrap; }
+.qa-plus { display: grid; flex: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--muted); background: var(--surface-raised); color: var(--muted); cursor: pointer; }
+.qa-plus:hover, .qa-add-test:hover { border-color: var(--accent-strong); color: var(--accent-strong); }
+.qa-add-test { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 1px dashed var(--line-soft); background: transparent; color: var(--muted); cursor: pointer; }
+@media (max-width: 860px) { .qa-plus { width: 32px; height: 32px; } .qa-add-test { width: 32px; height: 32px; } }
+
+/* The create dialog: workspace, project or test group. Native <dialog>, so no z-index or focus code. */
+button.qa-create, button.qa-new { font-family: inherit; cursor: pointer; }
+button.qa-new { padding: 0; border: 0; background: none; }
+.qa-dialog { width: min(360px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line-soft); background: var(--surface-raised); color: var(--text); box-shadow: 0 16px 40px color-mix(in srgb, var(--ink) 18%, transparent); }
+.qa-dialog::backdrop { background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.qa-dialog__form { display: grid; gap: 6px; padding: 16px; }
+.qa-dialog h2 { margin: 0; color: var(--ink); font: 600 14px / 1.3 var(--font-body); }
+.qa-dialog__context { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.qa-dialog label { margin-top: 4px; color: var(--ink); font-size: 12px; font-weight: 600; }
+.qa-dialog input { height: 30px; padding: 0 8px; border: 1px solid var(--line-soft); background: var(--surface); color: var(--ink); font: 13px var(--font-body); }
+.qa-dialog input#qa-dialog-key { font-family: var(--font-mono); letter-spacing: .04em; }
+.qa-dialog input:focus { outline: none; border-color: var(--accent-strong); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+.qa-dialog input[aria-invalid="true"] { border-color: var(--gw-red-ink); }
+.qa-dialog__error { margin: 2px 0 0; color: var(--gw-red-ink); font-size: 12px; }
+.qa-dialog__actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
+.qa-dialog__btn { height: 28px; padding: 0 12px; border: 1px solid var(--line-soft); background: var(--surface-raised); color: var(--ink); font: 600 12px var(--font-body); cursor: pointer; }
+.qa-dialog__btn:hover { border-color: var(--accent-strong); }
+.qa-dialog__btn--primary { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.qa-dialog__btn--primary:hover { background: color-mix(in srgb, var(--ink) 85%, var(--accent)); }
+@media (max-width: 860px) { .qa-dialog input, .qa-dialog__btn { height: 40px; } }
+
+/* A test's row: a draft's opens its details, a live test's opens its latest run. One square per
+   platform; several are one split square. */
+.qa-test__open, .qa-test__item { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; text-decoration: none; }
+.qa-test__open { cursor: pointer; }
+.qa-test__open .gw-square--lg { cursor: pointer; }
+.qa-test__open:hover .qa-test__title { text-decoration: underline; text-underline-offset: 2px; }
+.qa-test__open:hover .gw-square--lg, .qa-test__open:hover .qa-split-square { outline: 1px solid var(--accent-strong); outline-offset: 1px; }
+.qa-test__open:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qa-split-square { display: inline-flex; }
+.qa-cell { flex-direction: column; gap: 1px; width: 24px; height: 26px; }
+.qa-cell + .qa-cell { margin-left: -1px; }
+.qa-cell__label { font: 600 7.5px / 1 var(--font-mono); letter-spacing: .02em; }
+
+/* The environment tabs and the Platform choice, side by side. */
+.qa-pickers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* The run dialog: last result per platform (one test), the Platform choice, and the plan. */
+.qa-dialog--run { width: min(440px, calc(100vw - 32px)); }
+.qa-dialog .qa-dialog__label { margin: 8px 0 0; color: var(--ink); font-size: 12px; font-weight: 600; }
+.qa-env--dialog { justify-self: start; }
+.qa-results { display: grid; gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; }
+.qa-result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 8px; border: 1px solid var(--line-soft); background: var(--paper-soft); }
+.qa-dialog .qa-result__head { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; color: var(--ink); font-size: 12.5px; }
+.qa-result__head span { color: var(--muted); }
+.qa-dialog .qa-result__reason { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.qa-result__open { font-size: 12px; white-space: nowrap; }
+.qa-plan { display: grid; gap: 4px; margin: 2px 0 0; padding: 0; list-style: none; font-size: 12.5px; }
+.qa-plan li { padding-left: 10px; border-left: 2px solid var(--gw-green-ink); }
+.qa-plan .qa-plan__skip { border-left-color: var(--muted); color: var(--muted); }
+.qa-plan .qa-plan__none { border-left-color: var(--muted); color: var(--muted); }
+.qa-dialog__btn:disabled { opacity: .5; cursor: not-allowed; }
+:root[data-theme="dark"] .qa-env--dialog button[aria-pressed="true"] { color: var(--gw-progress-ink); }
+
+/* A project's platforms, beside its test count, and the Platforms picker in the create dialog. */
+.qa-platforms { color: var(--muted); font: 500 10px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+.qa-dialog__platforms { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; padding: 0; border: 0; }
+.qa-dialog__platforms legend { margin-bottom: 4px; padding: 0; color: var(--ink); font-size: 12px; font-weight: 600; }
+.qa-dialog .qa-check { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--ink); font-size: 12.5px; font-weight: 400; }
+.qa-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent-strong); }
+.qa-dialog .qa-dialog__hint { flex-basis: 100%; margin: 2px 0 0; color: var(--muted); font-size: 11.5px; }
+
+/* Workspaces: a drafted test (dashed, no status), a live test still loading, the test a link points
+   at, the board's story link, and the draft and Run on TEST dialogs. */
+.gw-square--md.gw-square--draft { border-style: dashed; border-color: var(--muted); background: transparent; }
+.qa-test__pending { animation: qa-pulse 1.2s ease-in-out infinite; }
+@keyframes qa-pulse { 50% { opacity: .4; } }
+.qa-tests .qa-test--target, .qa-tests .qa-test--target:focus, .qa-tests .qa-test--target:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+:root[data-theme="dark"] .qa-tests .qa-test--target { outline-color: var(--gw-progress-ink); }
+.qa-test__text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+.qa-test__title { color: var(--ink); font: 500 12.5px / 1.4 var(--font-body); overflow-wrap: anywhere; }
+.qa-test__detail { color: var(--muted); font: 11px / 1.4 var(--font-mono); }
+.qa-visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* The getting-started guide, at the right of the page header. */
+.qa-guide { flex: none; padding: 6px 12px; border: 1px solid var(--line-soft); background: var(--surface-raised); color: var(--ink); font-size: 12px; font-weight: 600; text-decoration: none; }
+.qa-guide:hover { border-color: var(--accent-strong); }
+.qa-guide:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+@media (max-width: 860px) { .qa-guide { padding-top: 11px; padding-bottom: 11px; } }
+.qa-bar--alone { border-bottom: 1px solid var(--line-soft); }
+.qa-dialog .qa-draft-state { margin: 0 0 4px; padding: 6px 8px; border: 1px dashed var(--muted); color: var(--ink); font-size: 12.5px; }
+.qa-dialog .qa-draft-text { margin: 2px 0 0; color: var(--text); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.qa-dialog .qa-steps { display: grid; gap: 4px; margin: 2px 0 0; padding-left: 18px; color: var(--text); font-size: 12.5px; }
+.qa-dialog .qa-steps strong { color: var(--ink); }
+.qa-dialog .qa-live-run__test { margin: 0; color: var(--ink); font: 600 13px / 1.4 var(--font-body); }
+@media (prefers-reduced-motion: reduce) { .qa-test__pending { animation: none; } }
+
+/* A square's popup: the title, each platform's latest run, View run and Start a new run. Opens below
+   the square; its ::before bridges the gap, so the pointer can travel into it without closing it. */
+.qa-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; box-sizing: border-box; width: 280px; padding: 10px 12px; border: 1px solid var(--line-soft); background: var(--surface-raised); color: var(--text); box-shadow: 0 10px 28px color-mix(in srgb, var(--ink) 16%, transparent); }
+.qa-pop::before { content: ""; position: absolute; top: -7px; right: 0; left: 0; height: 7px; }
+.qa-pop--end { right: 0; left: auto; }
+.qa-main .qa-pop__title { margin: 0; color: var(--ink); font: 600 12.5px / 1.4 var(--font-body); overflow-wrap: anywhere; }
+.qa-pop__lines { display: grid; gap: 2px; margin: 4px 0 0; padding: 0; list-style: none; color: var(--muted); font: 11px / 1.4 var(--font-mono); }
+.qa-pop__platform { color: var(--ink); font-weight: 600; }
+.qa-pop__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.qa-pop__btn { display: inline-flex; align-items: center; box-sizing: border-box; height: 26px; padding: 0 10px; border: 1px solid var(--line-soft); background: var(--surface-raised); color: var(--ink); font: 600 12px / 1 var(--font-body); text-decoration: none; cursor: pointer; }
+.qa-pop__btn:hover:not([aria-disabled="true"]) { border-color: var(--accent-strong); }
+.qa-pop__btn--primary { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.qa-pop__btn--primary:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--ink) 85%, var(--accent)); }
+.qa-pop__btn[aria-disabled="true"] { border-color: var(--line-soft); background: transparent; color: var(--muted); cursor: not-allowed; }
+.qa-pop__btn:focus-visible, .qa-pop__link:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qa-pop__link { margin-left: auto; padding: 0; border: 0; background: none; color: var(--accent-strong); font: 600 12px var(--font-body); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+:root[data-theme="dark"] .qa-pop__link { color: var(--gw-progress-ink); }
+.qa-main .qa-pop__why { margin: 6px 0 0; color: var(--muted); font-size: 11.5px; }
+.qa-main .qa-empty--failed { border: 1px solid var(--line-soft); border-top: 0; }
+@media (max-width: 860px) {
+  .qa-pop { width: min(280px, calc(100vw - 32px)); }
+  .qa-pop__btn { height: 40px; }
+}
+/* The create dialog's test form: a title, the app (when the project isn't one app's) and its steps. */
+.qa-dialog--wide { width: min(560px, calc(100vw - 32px)); }
+.qa-dialog input:disabled { opacity: .6; }
+
+/* Steps (StepEditor): small numbered boxes, each the run page's kind chip, its words and its tools. */
+.qa-steps-edit { display: grid; gap: 4px; margin: 2px 0 0; padding: 0; list-style: none; counter-reset: none; }
+.qa-step { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 4px 4px 6px; border: 1px solid var(--line-soft); background: var(--paper-soft); }
+.qa-step:focus-within { border-color: var(--accent-strong); }
+.qa-step--invalid { border-color: var(--gw-red-ink); }
+.qa-step__n { flex: none; min-width: 14px; color: var(--muted); font: 600 10px var(--font-mono); text-align: right; }
+.qa-dialog .qa-step__text { flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 6px; border: 1px solid transparent; background: transparent; font-size: 12.5px; }
+.qa-dialog .qa-step__text:hover { border-color: var(--line-soft); background: var(--surface); }
+.qa-dialog .qa-step__text:focus { border-color: transparent; background: var(--surface); box-shadow: none; }
+.qa-dialog .qa-step__text::placeholder { color: var(--muted); opacity: .8; }
+.qa-step__tools { display: inline-flex; flex: none; }
+/* 24px: the WCAG 2.2 minimum target size. */
+.qa-step__tool { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.qa-step__tool:hover:not(:disabled) { color: var(--ink); background: var(--surface); }
+.qa-step__tool:disabled { opacity: .35; cursor: default; }
+.qa-step__tool:focus-visible, .qa-step-add:focus-visible, .qa-kind__trigger:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+.qa-step-add { justify-self: start; margin-top: 4px; padding: 4px 10px; border: 1px dashed var(--line-soft); background: transparent; color: var(--muted); font: 600 12px var(--font-body); cursor: pointer; }
+.qa-step-add:hover:not(:disabled) { border-color: var(--accent-strong); color: var(--accent-strong); }
+.qa-step-add:disabled { opacity: .5; cursor: not-allowed; }
+
+/* A step's kind (StepKindPicker): the chip with a caret, and its list of the seven kinds. */
+.qa-kind { position: relative; flex: none; }
+.qa-kind__trigger { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 0 4px 0 0; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
+.qa-kind__trigger:hover:not(:disabled), .qa-kind__trigger[aria-expanded="true"] { border-color: var(--line-soft); background: var(--surface); }
+.qa-kind__trigger .step-kind-badge { min-width: 84px; }
+.qa-kind__caret { flex: none; }
+.qa-kind__list { position: fixed; z-index: 30; display: grid; gap: 1px; width: 270px; margin: 0; padding: 4px; border: 1px solid var(--line-soft); background: var(--surface-raised); box-shadow: 0 10px 28px color-mix(in srgb, var(--ink) 16%, transparent); list-style: none; }
+.qa-kind__list:focus { outline: none; }
+.qa-kind__list:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+.qa-kind__option { display: flex; align-items: center; gap: 8px; padding: 4px; color: var(--ink); cursor: pointer; }
+.qa-kind__option .step-kind-badge { flex: none; min-width: 96px; }
+.qa-kind__text { min-width: 0; color: var(--muted); font-size: 11.5px; line-height: 1.3; }
+.qa-kind__option--active { background: var(--paper-soft); outline: 1px solid var(--line-soft); }
+.qa-kind__option[aria-selected="true"] .qa-kind__text { color: var(--ink); font-weight: 600; }
+.qa-kind__option[aria-disabled="true"] { cursor: not-allowed; }
+.qa-kind__option[aria-disabled="true"] .step-kind-badge { opacity: .45; }
+@media (max-width: 860px) {
+  .qa-step { flex-wrap: wrap; }
+  .qa-dialog .qa-step__text { flex-basis: 100%; order: 3; height: 36px; }
+  .qa-step__tools { margin-left: auto; }
+  .qa-step__tool { width: 36px; height: 36px; }
+  .qa-kind__list { width: min(270px, calc(100vw - 64px)); }
+}
+
+/* The Global workspace (GlobalCard): the GOALS.md goals side by side, each with its generated tests,
+   set apart by space alone; two columns on tablets, one on phones. A row is a draft's dashed square,
+   its title and the boards it is built from. */
+.qa-goals { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 20px 28px; margin-left: 12px; padding: 6px 0 4px; }
+.qa-goal { min-width: 0; }
+.qa-main .qa-goal__name { margin: 0 0 10px; color: var(--ink); font: 600 12.5px / 1.35 var(--font-body); }
+.qa-goal__tests { display: grid; gap: 12px; }
+.qa-test__open.qa-gen { align-items: flex-start; gap: 10px; width: 100%; }
+.qa-gen__text { display: grid; gap: 3px; min-width: 0; }
+.qa-gen__from { color: var(--muted); font: 500 10px / 1.3 var(--font-mono); letter-spacing: .06em; }
+@media (max-width: 860px) { .qa-goals { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row; margin-left: 0; } }
+@media (max-width: 560px) { .qa-goals { grid-template-columns: minmax(0, 1fr); } }
+
+/* A draft's Needs and a generated test's Built from, in its dialog. */
+.qa-dialog .qa-draft-list { display: grid; gap: 4px; margin: 2px 0 0; color: var(--text); font-size: 12.5px; line-height: 1.45; }
+.qa-dialog .qa-draft-list li { overflow-wrap: anywhere; }
+/* The board keys in one column, so the titles line up. */
+.qa-dialog .qa-sources { grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 10px; }
+.qa-sources li { display: contents; }
+.qa-sources__board { color: var(--muted); font: 500 10px var(--font-mono); letter-spacing: .06em; }
+
+/* The Global workspace's goals say their QA focus under the goal. */
+.qa-main .qa-goal__focus { margin: -6px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.35; }

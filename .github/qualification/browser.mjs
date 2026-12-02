@@ -45,9 +45,9 @@ try {
   // The Run opens as a modal surface over the Workspace with its verdict, summary and diagnostics.
   const run = page.getByRole('dialog', { name: 'Release checklist is green · Run' });
   await run.waitFor();
-  await run.getByRole('region', { name: 'Run summary' }).or(run.getByRole('heading', { name: 'No issues found' })).first().waitFor();
-  for (const tab of ['Evidence', 'Logs', 'Events']) await run.getByRole('tab', { name: new RegExp(`^${tab}`) }).waitFor();
-  const divider = page.getByRole('separator', { name: 'Resize transcript column and media column' });
+  await run.getByRole('region', { name: 'Run result summary' }).waitFor();
+  await run.getByRole('tab', { name: /^Run facts/ }).waitFor();
+  const divider = page.getByRole('separator', { name: 'Resize transcript and browser columns' });
   assert.equal(await divider.getAttribute('aria-valuenow'), '45');
   await divider.press('ArrowRight');
   assert.equal(await divider.getAttribute('aria-valuenow'), '47');
@@ -67,7 +67,7 @@ try {
   });
   assert.deepEqual(decoded, [800, 450]);
   // A step's replay offset seeks the replay to that step without changing the verdict.
-  const seekButton = run.getByRole('button', { name: /^Play step 1 from / });
+  const seekButton = run.getByRole('button', { name: /^Go to \d+:\d\d$/ }).first();
   await seekButton.waitFor();
   const runJson = await (await fetch(`${ui}/v1/workspaces/local/projects/sample-app/runs/${runId}`)).json();
   const offsetMs = runJson.steps.find(step => step.sequence === 1)?.replayOffsetMs;
@@ -80,9 +80,9 @@ try {
   await page.reload();
   await page.getByRole('heading', { name: 'Release checklist is green' }).waitFor();
   assert.match(await page.locator('main').innerText(), /Passed\s+1\b/i);
-  assert.match(await page.locator('main').innerText(), /1 reported/i);
+  assert.match(await page.locator('main').innerText(), /1 steps/i);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('region', { name: 'Live View and replay', exact: true }).locator('video').waitFor();
+  await page.getByRole('region', { name: 'Recording display', exact: true }).locator('video').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await page.screenshot({ path: `/proof/${stage}-mobile.png`, fullPage: true });
   // Close returns to the Test in its Workspace and leaves the Run as it is.

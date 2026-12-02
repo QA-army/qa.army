@@ -1,0 +1,66 @@
+/* Layout overrides for the run page (ui/run-page). These four are older fixes, kept outside
+   run-page; they can move into it later. New fixes go into the run-page components directly.
+   The gaps below show up only with props this host passes (or leaves out). Each rule is scoped to its
+   case, by :has(), by the aria-label RunDetail gives the screenshot-only pane, or by :disabled.
+   main.ts imports this after run-page's CSS, and the rules are written more specific than run-page's
+   ones (Svelte adds one scoping class to each of those), so load order is not what decides them. */
+
+/* 1. details snippet: the header grows to several lines, so pin the status dot and the actions to
+   the title row instead of the vertical middle. run-page: `.run-header__identity` (0,1,0) and
+   `.run-header` (0,1,0), both align-items: center. */
+.run-shell .run-header:has(.run-provenance) { align-items: flex-start; }
+.run-shell .run-header__identity:has(.run-provenance) { align-items: flex-start; }
+.run-shell .run-header__identity:has(.run-provenance) > .run-status-dot { margin-top: 7px; }
+
+/* 2. hasRecording={false}: once the run is over, the visual pane shows the screenshots instead of
+   the replay. run-page's gallery is built for the narrow summary column, so here it gets side
+   padding and becomes one row of whole screenshots; more than fit scroll sideways. */
+:root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-disclosure { padding: 0 14px; border-bottom: 0; }
+:root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery { display: flex; align-items: flex-start; gap: 12px; overflow-x: auto; }
+:root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery li { flex: 0 0 auto; }
+:root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery figure { width: min-content; }
+:root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery a { display: flex; justify-content: center; }
+:root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery img { width: auto; max-width: none; height: min(60vh, 440px); max-height: none; }
+:root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery figcaption { flex-wrap: wrap; }
+
+@media (min-width: 901px) {
+  /* run-page's horizontal split sizes its first row to content (`auto`, meant for a landscape
+     browser banner), so a phone screenshot or a phone recording fills the column and Logcat/Evidence
+     get 0px. Use the split's own --split-size for that row (55% at first; dragging the divider still
+     works), and size the media to the pane. */
+  .run-shell .run-split--horizontal:has(> .run-split__pane > .run-visual-pane) {
+    grid-template-rows: minmax(0, calc(var(--split-size) - .5px)) 1px minmax(0, 1fr);
+  }
+  /* Replay and Live View: RunMedia gives the display box its height from the picture's aspect ratio
+     (full column width), so a 360×800 phone is ~2× the column width tall. Let the stage fill the pane
+     instead and give the display the height left over: RunMedia scales the picture by
+     min(width, height) of that box, so the phone letterboxes, centred, with the controls under it. */
+  :root .run-shell .run-visual-pane:has(> .recording-replay) { height: 100%; overflow: hidden; }
+  :root .run-shell .run-visual-pane > .recording-replay,
+  :root .run-shell .run-visual-pane > .recording-replay > .replay-stage { height: 100%; }
+  :root .run-shell .run-visual-pane > .recording-replay > .replay-stage > .recording-display { flex: 1 1 0; height: auto; aspect-ratio: auto; }
+  :root .run-shell .run-visual-pane[aria-label='Screenshots'] { container-type: size; overflow: hidden; }
+  :root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-disclosure { height: 100%; display: flex; flex-direction: column; padding: 0 12px; }
+  :root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-content { flex: 1; min-height: 0; padding-bottom: 12px; }
+  :root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery { height: 100%; }
+  :root .run-shell .run-visual-pane[aria-label='Screenshots'] .run-evidence-gallery img { height: max(160px, calc(100cqh - 132px)); }
+}
+
+@media (max-width: 900px) {
+  /* The panes stack, and RunMedia's display box takes the full width with the picture's aspect ratio,
+     so a 360×800 phone recording is ~2.2× the screen width tall and pushes the controls and transcript
+     a screen away. Cap the box; RunMedia scales the picture by min(width, height) of it, so the phone
+     letterboxes, centred, and a landscape browser recording (shorter than the cap) is unchanged. */
+  :root .run-shell .run-visual-pane > .recording-replay > .replay-stage > .recording-display { max-height: min(45svh, 480px); }
+}
+
+/* 3. Step notes on phones. Below 900px run-page's `.run-shell .transcript-step
+   .transcript-step__content` (0,3,0) is a no-wrap flex row, which outranks RunDetail's own
+   display: block, so the note sits beside the title. Let it wrap onto its own line. */
+:root .run-shell .transcript-step .transcript-step__content:has(> .step-note) { flex-wrap: wrap; row-gap: 0; }
+:root .run-shell .transcript-step .transcript-step__content > .step-note { flex-basis: 100%; }
+
+/* 4. No onRerun: a run starts only from Workspaces' Run on TEST, so the header's Rerun can only ever be
+   disabled, and it doesn't look it (no dimming). Hide it rather than show a dead control. run-page:
+   `.run-shell .run-header button.run-header-cta` (0,3,1). Drop this rule if RunView passes onRerun. */
+:root .run-shell .run-header button.run-rerun:disabled { display: none; }

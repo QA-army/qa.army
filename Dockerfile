@@ -16,12 +16,21 @@ COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
 COPY apps/ui/package.json apps/ui/
 COPY packages/contracts/package.json packages/contracts/
+COPY packages/platform-contracts/package.json packages/platform-contracts/
 COPY packages/receipt/package.json packages/receipt/
 COPY packages/runner/package.json packages/runner/
+COPY packages/workflow/package.json packages/workflow/
 
 FROM manifests AS runtime-deps
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --omit=dev --no-audit --no-fund
+
+FROM manifests AS packages-build
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --no-audit --no-fund
+COPY packages/platform-contracts ./packages/platform-contracts
+COPY packages/workflow ./packages/workflow
+RUN npm run build:packages
 
 FROM runtime-deps AS runtime
 ENV NODE_ENV=production \
@@ -33,6 +42,8 @@ RUN ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o node -g node /var/lib/qa-army/scratch
 COPY packages ./packages
+COPY --from=packages-build /srv/qa-army/packages/platform-contracts/dist ./packages/platform-contracts/dist
+COPY --from=packages-build /srv/qa-army/packages/workflow/dist ./packages/workflow/dist
 COPY apps/api ./apps/api
 COPY apps/worker ./apps/worker
 COPY docker/loopback-forward.mjs docker/worker-entrypoint.sh ./docker/
@@ -49,6 +60,8 @@ FROM manifests AS ui-build
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --no-audit --no-fund
 COPY packages/contracts ./packages/contracts
+COPY packages/platform-contracts ./packages/platform-contracts
+COPY --from=packages-build /srv/qa-army/packages/platform-contracts/dist ./packages/platform-contracts/dist
 COPY apps/ui ./apps/ui
 RUN npm run build --workspace @qa-army/ui
 

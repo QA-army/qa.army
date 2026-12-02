@@ -1,0 +1,206 @@
+/* Jira QA (TicketQaCard, TicketFlowBoard, FlowTicket): QA.army-Soldier on a board, drawn like the FEAT-9887
+   animation (soldier-app-jira-flow.mp4): a warm off-white ground, rounded white panels, lanes split by
+   dashed lines, and five colours: a ticket grey; epic/feature context, needs a human and waiting for
+   build amber; QA.army-Soldier's AC and tests lavender; QA Passed green; Fail orange-red. Every class is qf-. */
+
+:root {
+  --qf-ground: #f1efe8; --qf-panel: #fdfcf9; --qf-line: #dcd8cc; --qf-dash: #cfcabd; --qf-ink: #26251f; --qf-muted: #6e6a5f;
+  --qf-ticket-bg: #efeee9; --qf-ticket-line: #b6b2a6; --qf-ticket-ink: #3a3933;
+  --qf-context-bg: #fcf1d9; --qf-context-line: #d9a03c; --qf-context-ink: #8a5a00;
+  --qf-soldier-bg: #eeecfb; --qf-soldier-line: #6b60d4; --qf-soldier-ink: #4b41b8;
+  --qf-passed-bg: #e2f3ea; --qf-passed-line: #4caf83; --qf-passed-ink: #1f7a52;
+  --qf-fail-bg: #fde8e0; --qf-fail-line: #e07856; --qf-fail-ink: #b23a1c;
+  --qf-muted-bg: transparent; --qf-muted-line: #c9c5b9; --qf-muted-ink: #7d796e;
+  --qf-partial-bg: #fdf3c4; --qf-partial-line: #d6b300; --qf-partial-ink: #6b5700;
+}
+:root[data-theme="dark"] {
+  --qf-ground: #1d1c19; --qf-panel: #24231f; --qf-line: #3a3832; --qf-dash: #45423b; --qf-ink: #ecebe5; --qf-muted: #a7a398;
+  --qf-ticket-bg: #2d2c28; --qf-ticket-line: #5d5a52; --qf-ticket-ink: #e2e0d8;
+  --qf-context-bg: #372a14; --qf-context-line: #c48f32; --qf-context-ink: #f2c166;
+  --qf-soldier-bg: #28243f; --qf-soldier-line: #8c82e6; --qf-soldier-ink: #c3bcff;
+  --qf-passed-bg: #13301f; --qf-passed-line: #3f9e72; --qf-passed-ink: #6fd8a2;
+  --qf-fail-bg: #3a1b14; --qf-fail-line: #d0694a; --qf-fail-ink: #ff9b7d;
+  --qf-muted-bg: transparent; --qf-muted-line: #55524a; --qf-muted-ink: #9a968b;
+  --qf-partial-bg: #3a3310; --qf-partial-line: #c9aa1c; --qf-partial-ink: #f0d95c;
+}
+
+/* The back room: Jira QA sits last on #/workspaces, a little apart, faded; the pointer or keyboard focus brings it back to full strength. */
+.qa-card--backroom { margin-top: 16px; opacity: .55; filter: saturate(.35); transition: opacity .2s ease, filter .2s ease; }
+.qa-card--backroom:hover, .qa-card--backroom:focus-within { opacity: 1; filter: none; }
+@media (prefers-reduced-motion: reduce) { .qa-card--backroom { transition: none; } }
+
+.qa-card__body.qf-body { margin: 0 14px 14px; border-left: 0; }
+.qf-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; }
+.qf-tab { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 12px; border: 1px solid var(--qf-line); border-radius: 0; background: var(--qf-panel); color: var(--qf-muted); font: 600 12px var(--font-mono); cursor: pointer; }
+.qf-tab[aria-selected="true"] { border-color: var(--qf-soldier-line); background: var(--qf-soldier-bg); color: var(--qf-soldier-ink); }
+.qf-tab:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qf-tab__count { font-weight: 400; }
+
+.qf-board { padding: 16px; border-radius: 0; background: var(--qf-ground); color: var(--qf-ink); font-family: var(--font-body); }
+.qf-head { margin-bottom: 12px; }
+.qa-main .qf-title { margin: 0; color: var(--qf-ink); font: 700 18px / 1.25 var(--font-body); letter-spacing: -.01em; }
+.qa-main .qf-lede { margin: 4px 0 10px; color: var(--qf-ink); font-size: 12.5px; line-height: 1.45; }
+.qf-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; }
+.qf-stat { display: flex; gap: 5px; align-items: baseline; }
+.qf-stat dt { color: var(--qf-muted); font-size: 12px; }
+.qf-stat dd { margin: 0; color: var(--qf-ink); font: 600 12.5px var(--font-mono); }
+
+.qf-stage { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 12px; align-items: start; }
+.qf-flow, .qf-queue { border: 1px solid var(--qf-line); border-radius: 0; background: var(--qf-panel); }
+.qf-flow { display: grid; gap: 0; padding: 12px 14px; min-width: 0; }
+.qa-main .qf-env { margin: 0 0 8px; }
+.qf-chip, .qf-file, .qf-mini, .qf-pill { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; border: 1px solid var(--qf-ticket-line); border-radius: 0; background: var(--qf-ticket-bg); color: var(--qf-ticket-ink); font: 500 11px / 1.3 var(--font-body); text-decoration: none; }
+.qf-chip { padding: 2px 7px; }
+.qf-file { padding: 1px 6px; font: 500 10.5px / 1.4 var(--font-mono); }
+.qf-mini { padding: 0 4px; font: 600 9.5px / 1.4 var(--font-mono); text-transform: uppercase; letter-spacing: .04em; }
+.qf-pill { flex: none; padding: 1px 7px; border-radius: 0; font-weight: 600; white-space: nowrap; }
+
+.qf-tone-ticket { border-color: var(--qf-ticket-line); background: var(--qf-ticket-bg); color: var(--qf-ticket-ink); }
+.qf-tone-context { border-color: var(--qf-context-line); background: var(--qf-context-bg); color: var(--qf-context-ink); }
+.qf-tone-soldier { border-color: var(--qf-soldier-line); background: var(--qf-soldier-bg); color: var(--qf-soldier-ink); }
+.qf-tone-passed { border-color: var(--qf-passed-line); background: var(--qf-passed-bg); color: var(--qf-passed-ink); }
+.qf-tone-fail { border-color: var(--qf-fail-line); background: var(--qf-fail-bg); color: var(--qf-fail-ink); }
+.qf-tone-muted { border-color: var(--qf-muted-line); border-style: dashed; background: var(--qf-muted-bg); color: var(--qf-muted-ink); }
+
+.qa-main .qf-lane__name, .qa-main .qf-box__name, .qa-main .qf-queue__name { margin: 0 0 6px; color: var(--qf-muted); font: 500 12px / 1.35 var(--font-body); }
+.qa-main .qf-lane__name--sub { margin-top: 10px; }
+.qf-waiting { padding: 0 0 10px; border-bottom: 1px dashed var(--qf-context-line); }
+.qf-waiting > .qf-lane__name { color: var(--qf-context-ink); }
+.qf-lanes { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, .9fr); gap: 12px; padding: 12px 0; border-bottom: 1px dashed var(--qf-dash); }
+.qf-lane { min-width: 0; }
+.qf-lane--passed { padding-left: 10px; border-left: 2px solid var(--qf-line); }
+.qf-box { min-width: 0; padding: 8px 10px; border: 1.5px solid var(--qf-soldier-line); border-radius: 0; background: var(--qf-soldier-bg); }
+.qa-main .qf-box__name { color: var(--qf-soldier-ink); font: 600 13px var(--font-body); text-align: center; }
+.qa-main .qf-box__chips { display: flex; justify-content: center; gap: 4px; margin: 0 0 6px; color: var(--qf-muted); font-size: 11px; }
+.qa-main .qf-box__hint { margin: 6px 0 0; color: var(--qf-soldier-ink); font-size: 11px; line-height: 1.35; text-align: center; }
+.qf-dot { display: inline-block; width: 7px; height: 7px; margin-left: 4px; border-radius: 0; background: var(--qf-muted-line); vertical-align: 1px; }
+.qf-dot--on { background: var(--qf-soldier-line); animation: qf-pulse 1.4s ease-in-out infinite; }
+@keyframes qf-pulse { 50% { opacity: .35; } }
+.qf-fail { padding: 10px 0; border-bottom: 1px dashed var(--qf-dash); }
+.qf-fail > .qf-lane__name { color: var(--qf-fail-ink); }
+.qf-registry { padding-top: 10px; }
+.qf-registry__list { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.qf-file--test { max-width: 220px; }
+.qf-file--soldier { border-color: var(--qf-soldier-line); background: var(--qf-soldier-bg); color: var(--qf-soldier-ink); }
+.qf-file__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qf-file--test:hover, .qf-file--test:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+
+.qf-tickets { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.qa-main .qf-empty { margin: 0; color: var(--qf-muted); font-size: 11.5px; }
+.qf-box .qf-empty { text-align: center; }
+.qf-ticket { padding: 5px 8px; border: 1px solid var(--qf-ticket-line); border-radius: 0; background: var(--qf-ticket-bg); color: var(--qf-ticket-ink); }
+.qf-ticket.qf-tone-muted { background: var(--qf-panel); }
+.qf-ticket:focus { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qf-ticket__head { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: baseline; gap: 2px 6px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.qf-ticket__head:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qf-ticket__key { font: 600 12px var(--font-mono); }
+.qf-ticket__head:hover .qf-ticket__key { text-decoration: underline; text-underline-offset: 2px; }
+.qf-ticket__text { flex: 1 0 100%; min-width: 0; overflow: hidden; color: inherit; font-size: 11.5px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+.qa-main .qf-ticket__line { margin: 4px 0 0; color: var(--qf-soldier-ink); font-size: 11px; }
+.qf-ticket__runs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 5px; }
+.qf-ticket__runs--probe { padding-left: 8px; border-left: 2px solid var(--qf-soldier-line); }
+.qf-ticket__label { margin-right: 2px; color: var(--qf-muted); font: 500 10px var(--font-mono); text-transform: uppercase; letter-spacing: .04em; }
+.qa-main .qf-ticket__state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 5px 0 0; font-size: 11px; }
+.qf-ticket__words { opacity: .85; overflow-wrap: anywhere; }
+.qf-run { display: inline-flex; }
+.qf-superseded { display: grid; gap: 3px; margin: 5px 0 0; padding: 0; list-style: none; }
+.qf-superseded__run { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--qf-muted); font-size: 11.5px; }
+.qf-superseded__run .qf-run { opacity: .55; }
+.qf-superseded__id { font-family: var(--font-mono); text-decoration-thickness: 1.5px; }
+.qf-run .gw-square--md { width: 20px; height: 20px; }
+.qf-run .gw-square--md svg { width: 11px; height: 11px; }
+.qf-run:hover .gw-square, .qf-run:focus-visible .gw-square { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+
+.qa-main .qf-meta { margin: 0; color: var(--qf-muted); font: 11px / 1.4 var(--font-mono); overflow-wrap: anywhere; }
+.qa-main .qf-context { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+.qf-context .qf-chip { max-width: 100%; overflow-wrap: anywhere; }
+.qf-acs { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.qf-ac { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 6px; padding: 4px 6px; border-radius: 0; background: var(--qf-panel); color: var(--qf-ink); font-size: 11.5px; line-height: 1.4; }
+.qf-ac__id { font: 600 10.5px var(--font-mono); color: var(--qf-muted); }
+.qf-ac__body { display: grid; gap: 2px; min-width: 0; }
+.qf-ac__text { white-space: pre-line; overflow-wrap: anywhere; }
+.qf-ac__quote { color: var(--qf-muted); font-size: 11px; font-style: italic; quotes: "\201C" "\201D"; white-space: pre-line; overflow-wrap: anywhere; }
+.qf-ac__end { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.qf-ac__source { padding: 0 5px; font: 500 10px / 1.5 var(--font-mono); }
+.qa-main .qf-commentary { margin: 0; padding: 4px 6px; border-left: 2px solid var(--qf-soldier-line); color: var(--qf-ink); font-size: 11.5px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; }
+.qa-main .qf-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
+.qf-links a { color: var(--qf-soldier-ink); font: 600 11.5px var(--font-body); text-decoration: underline; text-underline-offset: 2px; }
+.qf-links a:focus-visible, .qf-context a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+
+.qf-queue { padding: 10px; }
+.qa-main .qf-queue__name { display: flex; justify-content: space-between; align-items: baseline; color: var(--qf-ink); font: 600 13px var(--font-body); }
+.qf-queue__open { color: var(--qf-muted); font: 400 11px var(--font-body); }
+.qf-queue__list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.qf-queue__item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border: 1px solid var(--qf-line); border-radius: 0; background: var(--qf-panel); color: var(--qf-ink); font: inherit; text-align: left; cursor: pointer; }
+.qf-queue__item:hover { border-color: var(--qf-soldier-line); }
+.qf-queue__item:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+.qf-queue__key { color: var(--qf-muted); font: 600 11px var(--font-mono); }
+.qf-queue__text { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+.qf-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 12px 0 0; padding: 0; list-style: none; color: var(--qf-ink); font-size: 11.5px; }
+.qf-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.qf-swatch { display: inline-block; width: 10px; height: 10px; border: 1px solid; border-radius: 0; }
+
+@media (max-width: 960px) {
+  .qf-stage { grid-template-columns: minmax(0, 1fr); }
+  .qf-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qf-lane--passed { padding-left: 0; border-left: 0; }
+}
+@media (max-width: 560px) {
+  .qf-board { padding: 10px; }
+  .qf-lanes { grid-template-columns: minmax(0, 1fr); }
+  .qf-queue__item, .qf-tab { min-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qf-dot--on { animation: none; }
+}
+
+/* The waiting and Fail lanes run across the board, as the animation's do; a key never breaks. */
+.qf-waiting .qf-tickets, .qf-fail .qf-tickets { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); align-items: start; }
+.qf-ticket__key { white-space: nowrap; }
+.qf-swatch.qf-tone-ticket { background: var(--qf-ticket-line); }
+.qf-swatch.qf-tone-context { background: var(--qf-context-line); }
+.qf-swatch.qf-tone-soldier { background: var(--qf-soldier-line); }
+.qf-swatch.qf-tone-passed { background: var(--qf-passed-line); }
+.qf-swatch.qf-tone-fail { background: var(--qf-fail-line); }
+
+/* The open ticket (TicketDetail), across the top of the board like the animation's callout. */
+.qf-detail { display: grid; gap: 8px; margin: 0 0 12px; padding: 12px 14px; border: 1.5px solid var(--qf-soldier-line); border-radius: 0; background: var(--qf-panel); box-shadow: 0 8px 24px color-mix(in srgb, var(--qf-ink) 10%, transparent); }
+.qf-detail:focus { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qf-detail__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.qa-main .qf-detail__title { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--qf-ink); font: 600 14px / 1.35 var(--font-body); overflow-wrap: anywhere; }
+.qf-detail__title .qf-ticket__key { margin-right: 6px; font-size: 13px; }
+.qf-detail__close { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--qf-line); border-radius: 0; background: var(--qf-panel); color: var(--qf-muted); font: 600 16px / 1 var(--font-body); cursor: pointer; }
+.qf-detail__close:hover { color: var(--qf-ink); border-color: var(--qf-soldier-line); }
+.qf-detail__close:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qf-detail .qf-ac { grid-template-columns: auto minmax(0, 1fr) auto; background: var(--qf-ground); }
+.qf-detail .qf-ac__end { grid-column: auto; justify-content: flex-end; }
+.qf-ticket--selected { outline: 2px solid var(--qf-soldier-line); outline-offset: 1px; }
+@media (max-width: 560px) {
+  .qf-detail .qf-ac { grid-template-columns: auto minmax(0, 1fr); }
+  .qf-detail .qf-ac__end { grid-column: 2; justify-content: flex-start; }
+  .qf-detail__close { width: 40px; height: 40px; }
+}
+
+/* The outer loop's review of a ticket's latest record: a small badge on the card and in the detail. */
+.qf-review { display: inline-flex; align-items: center; flex: none; padding: 0 5px; border: 1px solid var(--qf-muted-line); border-radius: 0; background: var(--qf-muted-bg); color: var(--qf-muted-ink); font: 600 10px / 1.5 var(--font-body); white-space: nowrap; }
+.qf-review--muted { border-style: dashed; }
+.qf-review--hold { border-color: var(--qf-context-line); background: var(--qf-context-bg); color: var(--qf-context-ink); }
+.qf-review--ok { border-color: var(--qf-passed-line); background: var(--qf-passed-bg); color: var(--qf-passed-ink); }
+.qf-review--bad { border-color: var(--qf-fail-line); background: var(--qf-fail-bg); color: var(--qf-fail-ink); }
+.qf-review--partial { border-color: var(--qf-partial-line); background: var(--qf-partial-bg); color: var(--qf-partial-ink); }
+.qf-review--corrected { border-color: var(--qf-soldier-line); background: var(--qf-soldier-bg); color: var(--qf-soldier-ink); }
+
+/* The Jira comment a record would carry: the a2ui template, a bold heading (Passed:, Failed:, Error:) over a vertical
+   two-column table, Ticket, Platform, Build, Verdict, Evidence, Notes. The label cells are bold and shaded by verdict
+   (inline, from comment-draft.ts: #e3fcef, #ffebe6, #fffae6), light in both themes, so their text is always dark. */
+.qf-comment { display: grid; gap: 4px; }
+.qa-main .qf-comment__label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; }
+.qa-main .qf-comment__heading { margin: 0; color: var(--qf-ink); font-size: 12.5px; font-weight: 700; }
+.qf-comment__scroll { overflow-x: auto; }
+.qf-comment__table { width: 100%; border-collapse: collapse; table-layout: fixed; background: var(--qf-panel); color: var(--qf-ink); font-size: 11.5px; line-height: 1.4; }
+.qf-comment__table th, .qf-comment__table td { padding: 4px 8px; border: 1px solid var(--qf-line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.qf-comment__table th { width: 139px; color: #172b4d; font-weight: 700; }
+.qf-comment__table a { color: var(--qf-soldier-ink); text-decoration: underline; text-underline-offset: 2px; }
+.qf-comment__table a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.qf-comment__verdict { font-size: 14px; }

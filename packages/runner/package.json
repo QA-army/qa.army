@@ -13,7 +13,7 @@
     "@e2e-dev/web": "0.17.0",
     "@midscene/web": "1.14.0",
     "e2e": "0.25.0",
-    "opendevicerouter": "git+https://github.com/QA-army/open-device-router.git#94309183b1f411c272abd2693985aa08e1cdf438",
+    "opendevicerouter": "git+https://github.com/QA-army/open-device-router.git#58d2e3b86d05f67aaa8bed5df74855d24ee731b6",
     "playwright": "1.65.1"
   }
 }

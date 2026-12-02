@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
-import { openLocalChromium, recoverLocalChromium } from "opendevicerouter";
+import { openLocalChromium, recoverLocalChromium, sweep } from "opendevicerouter";
 import { failureReason } from "./failure-reason.js";
 
 const exec = promisify(execFile);
@@ -214,6 +214,10 @@ export function localBrowserProvider(root, ref, signal, onLeaseClosed) {
   return { provider, finish };
 }
 
+export async function sweepAttemptOdr(root) {
+  return sweep({ home: join(root, "odr") });
+}
+
 export async function recoverBrowser(root, ref) {
   try {
     const ledger = await lstat(join(root, "odr")).catch(error => {
@@ -222,6 +226,7 @@ export async function recoverBrowser(root, ref) {
     if (!ledger) return (await readMarker(root)) ? { state: "unverified" } : { state: "absent" };
     if (!ledger.isDirectory() || ledger.uid !== process.getuid() || (ledger.mode & 0o077)) return { state: "unverified" };
     const result = await recoverLocalChromium(host(root, ref));
+    await sweepAttemptOdr(root).catch(() => {});
     if (result.state === "absent" && await readMarker(root)) return { state: "unverified" };
     return result;
   }

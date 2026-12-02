@@ -10,8 +10,10 @@
   },
   "workspaces": [
     "packages/contracts",
+    "packages/platform-contracts",
     "packages/receipt",
     "packages/runner",
+    "packages/workflow",
     "apps/api",
     "apps/worker",
     "apps/ui"
@@ -24,8 +26,10 @@
     "start:api": "npm start --workspace @qa-army/api",
     "start:worker": "npm start --workspace @qa-army/worker",
     "quickstart": "node docs/quickstart/first-run.mjs",
-    "check:ui": "npm run check --workspace @qa-army/ui",
-    "build:ui": "npm run build --workspace @qa-army/ui",
+    "build:packages": "npm run build --workspace @qa-army-platform/contracts && npm run build --workspace @qa-army/workflow",
+    "typecheck:workflow": "npm run typecheck --workspace @qa-army-platform/contracts && npm run typecheck --workspace @qa-army/workflow",
+    "check:ui": "npm run build --workspace @qa-army-platform/contracts && npm run check --workspace @qa-army/ui",
+    "build:ui": "npm run build --workspace @qa-army-platform/contracts && npm run build --workspace @qa-army/ui",
     "verify:workspace-submit": "node apps/worker/verify-workspace-submission.mjs",
     "verify:test-accounts": "node apps/worker/verify-test-accounts.mjs",
     "pr:test": "node apps/cli/pr-diff.mjs",

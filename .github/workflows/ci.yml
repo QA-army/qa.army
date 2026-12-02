@@ -77,15 +77,18 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          for pkg in apps/api apps/worker apps/ui packages/contracts packages/receipt packages/runner; do
+          for pkg in apps/api apps/worker apps/ui packages/contracts packages/receipt packages/runner packages/workflow; do
             test "$(realpath "node_modules/@qa-army/${pkg##*/}")" = "$PWD/$pkg"
           done
+          test "$(realpath "node_modules/@qa-army-platform/contracts")" = "$PWD/packages/platform-contracts"
           git diff --exit-code HEAD
       - name: Contracts, receipt, API, runner and UI
         working-directory: candidate
         run: |
           set -euo pipefail
           npm exec -- playwright install --with-deps --only-shell chromium
+          npm run build:packages
+          npm run typecheck:workflow
           npm run verify:contracts
           npm run verify:receipt
           npm run test:api
