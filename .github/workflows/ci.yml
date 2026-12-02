@@ -291,6 +291,7 @@ jobs:
           npm ci --no-audit --no-fund
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/local-browser"
           npm exec -- playwright install --with-deps --only-shell chromium
+          npm run build:packages
           npm run build:ui
           tools_dir="$RUNNER_TEMP/local-tools"
           clean_home="$RUNNER_TEMP/local-home"
