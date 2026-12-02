@@ -118,10 +118,10 @@
             {/each}
           </div>
         </div>
+        {#if workspaceHost()}
+          <div {@attach workspaceHost()!.projectActions(project.apiId)}></div>
+        {/if}
       </div>
-      {#if workspaceHost()}
-        <div {@attach workspaceHost()!.projectActions(project.apiId)}></div>
-      {/if}
       {#if project.failure}<p class="qa-empty qa-empty--card qa-empty--failed" role="status">{project.failure}</p>{/if}
 
       <div class="qa-split">

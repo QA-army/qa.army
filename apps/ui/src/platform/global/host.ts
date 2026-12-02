@@ -5,6 +5,7 @@ import type { CreateRequest } from './create-dialog.ts';
 
 /** Optional bindings for an application mounting the Global Workspace in its own router. */
 export interface GlobalWorkspaceHost {
+  readonly links: { readonly workspaces: string; readonly runs: string; readonly guide: string };
   loadGlobal(): Promise<GlobalPayload>;
   openCreate(request: CreateRequest): void;
   startRun(testId: string): Promise<void>;

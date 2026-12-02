@@ -72,7 +72,7 @@
       live = { state: 'ready', view: next, stale: null };
     } catch (error) {
       if (!alive || mine !== generation) return;
-      live = live.state === 'ready' ? { ...live, stale: message(error) } : { state: 'failed', message: message(error) };
+      live = !host && live.state === 'ready' ? { ...live, stale: message(error) } : { state: 'failed', message: message(error) };
     }
     schedule();
   }
@@ -149,7 +149,7 @@
 </script>
 
 <div class="gw-page">
-  <TopBar current="workspaces" />
+  <TopBar current="workspaces" workspacesHref={host?.links.workspaces} runsHref={host?.links.runs} />
 
   <main class="qa-main">
     <header class="qa-hero">
@@ -158,7 +158,7 @@
         <h1>Global Workspace</h1>
         <p class="qa-lede">A workspace of workspaces: every team's workspace in one place, each with its own projects, test groups and tests, live from the API.</p>
       </div>
-      <a class="qa-guide" href={GUIDE_HREF} target="_blank" rel="noreferrer" title="Getting Started for Client Teams, in Confluence">Getting started<span aria-hidden="true"> ↗</span></a>
+      <a class="qa-guide" href={host?.links.guide ?? GUIDE_HREF} target="_blank" rel="noreferrer" title={host ? 'Getting started' : 'Getting Started for Client Teams, in Confluence'}>Getting started<span aria-hidden="true"> ↗</span></a>
     </header>
 
     {#if live.state === 'loading'}
