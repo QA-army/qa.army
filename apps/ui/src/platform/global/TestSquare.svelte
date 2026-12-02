@@ -73,10 +73,11 @@
   });
 
   function onFocusOut(event: FocusEvent) {
-    if (item?.contains(event.relatedTarget as Node | null)) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && item?.contains(next)) return;
     focused = false;
-    pinned = false;
-    if (!hovered) dismissed = false;
+    if (next instanceof Node) pinned = false;
+    if (!hovered && !pinned) dismissed = false;
   }
 
   function onKeydown(event: KeyboardEvent) {
