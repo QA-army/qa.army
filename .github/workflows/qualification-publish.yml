@@ -114,13 +114,16 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           DEPLOYMENT_ENV: ${{ steps.pr.outputs.deployment_env }}
           BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+          ARTIFACT_ID: ${{ steps.verify.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.verify.outputs.artifact_digest }}
         run: |
           set -euo pipefail
           gh api -X GET "repos/$GITHUB_REPOSITORY/deployments" -f sha="$HEAD_SHA" -f environment="$DEPLOYMENT_ENV" > existing.json
           if ! jq -e 'length == 0' existing.json >/dev/null; then
-            id="$(jq -er --arg sha "$HEAD_SHA" --arg digest "$BUNDLE_SHA256" '
+            id="$(jq -er --arg sha "$HEAD_SHA" --arg digest "$BUNDLE_SHA256" --arg zip "$ARTIFACT_DIGEST" --argjson id "$ARTIFACT_ID" '
               select(length == 1) | .[0] | select(.creator.login == "github-actions[bot]" and
-                .task == "deploy:oss-qualification" and .sha == $sha and .payload.bundle_sha256 == $digest) | .id' existing.json)"
+                .task == "deploy:oss-qualification" and .sha == $sha and .payload.source_revision == $sha and
+                .payload.artifact_id == $id and .payload.artifact_digest == $zip and .payload.bundle_sha256 == $digest) | .id' existing.json)"
             echo "id=$id" >> "$GITHUB_OUTPUT"
           fi
 
@@ -131,77 +134,27 @@ jobs:
           role-to-assume: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
           aws-region: us-west-2
 
-      - name: Stage candidate bundle to ephemeral S3 key
-        id: stage
-        if: steps.pr.outputs.publish == 'true'
-        env:
-          BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
-          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
-          SHA12: ${{ steps.pr.outputs.sha12 }}
-        run: |
-          set -euo pipefail
-          key="candidates/pr-${PR_NUMBER}-${SHA12}/qa-army-compose-linux-arm64.tar.zst"
-          aws s3 cp transport/qa-army-compose-linux-arm64.tar.zst "s3://${BUCKET}/${key}" --region us-west-2 --only-show-errors
-          echo "s3_key=$key" >> "$GITHUB_OUTPUT"
-
-      - name: Deploy candidate on receiver host via SSM using trusted main script
+      - name: Activate independently approved exact images via the fixed receiver document
         id: ssm
         if: steps.pr.outputs.publish == 'true'
         env:
           INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
-          BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
-          S3_KEY: ${{ steps.stage.outputs.s3_key }}
           PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
           RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
           RECEIVER_PROFILE_SHA256: ${{ vars.RECEIVER_PROFILE_SHA256 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          bundle_url="$(aws s3 presign "s3://${BUCKET}/${S3_KEY}" --region us-west-2 --expires-in 600)"
-          script_b64="$(base64 -w 0 .github/qualification/receiver-deploy.sh)"
-          runner_cmd="set -euo pipefail; f=\$(mktemp /tmp/qa-deploy-XXXXXX.sh); trap 'rm -f \"\$f\"' EXIT; printf '%s' '${script_b64}' | base64 -d > \"\$f\"; chmod 0700 \"\$f\"; PR_NUMBER='${PR_NUMBER}' HEAD_SHA='${HEAD_SHA}' BUNDLE_SHA256='${BUNDLE_SHA256}' BUNDLE_URL='${bundle_url}' RECEIVER_DOMAIN='${RECEIVER_DOMAIN}' RECEIVER_PROFILE_SHA256='${RECEIVER_PROFILE_SHA256}' bash \"\$f\""
-          jq -n --arg cmd "$runner_cmd" '{commands: [$cmd]}' > ssm-params.json
+        run: bash .github/qualification/receiver-command.sh Publish
 
-          command_id="$(aws ssm send-command \
-            --region us-west-2 \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --timeout-seconds 600 \
-            --comment "OSS qualification PR #${PR_NUMBER} (${HEAD_SHA:0:12})" \
-            --parameters file://ssm-params.json \
-            --query 'Command.CommandId' \
-            --output text)"
-          rm -f ssm-params.json
-          echo "Dispatched SSM command $command_id to $INSTANCE_ID"
-
-          status="Pending"
-          for _ in $(seq 1 120); do
-            sleep 5
-            inv="$(aws ssm get-command-invocation --region us-west-2 --command-id "$command_id" --instance-id "$INSTANCE_ID" --output json 2>/dev/null || true)"
-            [ -n "$inv" ] || continue
-            status="$(jq -r '.Status // "Pending"' <<< "$inv")"
-            case "$status" in
-              Success)
-                exit 0
-                ;;
-              Failed|TimedOut|Cancelled|Cancelling)
-                echo "SSM command ended with status: $status" >&2
-                exit 1
-                ;;
-            esac
-          done
-          echo "Timed out waiting for SSM command $command_id (last status: $status)" >&2
-          exit 1
-
-      - name: Delete ephemeral staged bundle from S3
-        if: always() && steps.stage.outcome == 'success'
+      - name: Verify a fresh ordinary OSS Run on the public TLS candidate
+        id: witness
+        if: steps.pr.outputs.publish == 'true'
         env:
-          BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
-          S3_KEY: ${{ steps.stage.outputs.s3_key }}
-        run: |
-          aws s3 rm "s3://${BUCKET}/${S3_KEY}" --region us-west-2 --only-show-errors
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          PREVIEW_URL: ${{ steps.pr.outputs.preview_url }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+        run: bash .github/qualification/witness-receiver.sh
 
       - name: Publish GitHub Deployment and success status
         if: steps.pr.outputs.publish == 'true'
@@ -213,6 +166,8 @@ jobs:
           PREVIEW_URL: ${{ steps.pr.outputs.preview_url }}
           DEPLOYMENT_ENV: ${{ steps.pr.outputs.deployment_env }}
           DEPLOYMENT_ID: ${{ steps.existing.outputs.id }}
+          RUN_ID: ${{ steps.witness.outputs.run_id }}
+          RECEIPT_SHA256: ${{ steps.witness.outputs.receipt_sha256 }}
           ARTIFACT_ID: ${{ steps.verify.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ steps.verify.outputs.artifact_digest }}
           BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
@@ -226,12 +181,12 @@ jobs:
             dep_id="$(jq -n \
               --arg ref "$HEAD_SHA" \
               --argjson artifact "$ARTIFACT_ID" --arg zip "$ARTIFACT_DIGEST" --arg bundle "$BUNDLE_SHA256" \
-              --arg env "$DEPLOYMENT_ENV" \
+              --arg run "$RUN_ID" --arg receipt "$RECEIPT_SHA256" --arg env "$DEPLOYMENT_ENV" \
               --arg desc "OSS qualification candidate for PR #${PR_NUMBER} (${SHA12})" \
               '{
                 ref: $ref,
                 task: "deploy:oss-qualification",
-                payload: {source_revision: $ref, artifact_id: $artifact, artifact_digest: $zip, bundle_sha256: $bundle},
+                payload: {source_revision: $ref, artifact_id: $artifact, artifact_digest: $zip, bundle_sha256: $bundle, run_id: $run, receipt_sha256: $receipt},
                 auto_merge: false,
                 required_contexts: [],
                 environment: $env,
@@ -254,6 +209,14 @@ jobs:
             }' | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments/${dep_id}/statuses" --input - >/dev/null
 
           echo "Published Deployment ${dep_id} (${DEPLOYMENT_ENV}) -> ${PREVIEW_URL}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retire this head after failed publication
+        if: failure() && steps.ssm.outcome == 'success'
+        env:
+          INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: bash .github/qualification/receiver-command.sh Cleanup
 
   cleanup:
     name: Clean up closed PR receiver stack and deployments
@@ -284,41 +247,7 @@ jobs:
         env:
           INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR_NUMBER" >&2; exit 1; }
-          script_b64="$(base64 -w 0 .github/qualification/receiver-cleanup.sh)"
-          runner_cmd="set -euo pipefail; f=\$(mktemp /tmp/qa-cleanup-XXXXXX.sh); trap 'rm -f \"\$f\"' EXIT; printf '%s' '${script_b64}' | base64 -d > \"\$f\"; chmod 0700 \"\$f\"; PR_NUMBER='${PR_NUMBER}' bash \"\$f\""
-          jq -n --arg cmd "$runner_cmd" '{commands: [$cmd]}' > ssm-cleanup.json
-
-          command_id="$(aws ssm send-command \
-            --region us-west-2 \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --timeout-seconds 180 \
-            --comment "OSS qualification cleanup PR #${PR_NUMBER}" \
-            --parameters file://ssm-cleanup.json \
-            --query 'Command.CommandId' \
-            --output text)"
-          rm -f ssm-cleanup.json
-
-          status="Pending"
-          for _ in $(seq 1 36); do
-            sleep 5
-            inv="$(aws ssm get-command-invocation --region us-west-2 --command-id "$command_id" --instance-id "$INSTANCE_ID" --output json 2>/dev/null || true)"
-            [ -n "$inv" ] || continue
-            status="$(jq -r '.Status // "Pending"' <<< "$inv")"
-            case "$status" in
-              Success)
-                exit 0
-                ;;
-              Failed|TimedOut|Cancelled|Cancelling)
-                exit 1
-                ;;
-            esac
-          done
-          echo "Timed out waiting for cleanup SSM command $command_id (last status: $status)" >&2
-          exit 1
+        run: bash .github/qualification/receiver-command.sh Cleanup
 
       - name: Mark PR qualification deployments inactive
         env:
