@@ -1,0 +1,63 @@
+# Delivery plan for automatic Step reuse
+
+**Review requested before implementation.** The first release proves one Web journey with one saved source Test, one dependent Step and one verified `projectId`. The author supplies **Open Project Integrations**, the intended PR Preview, and a Test Account. QA.army owns prerequisite inference, source selection, the cutoff, and the binding. The [specification](automatic-step-reuse.md) defines what the author sees.
+
+## Inventory the existing contracts
+
+Existing saved-Step proposals preserve source Test revision and Step IDs and can retain a prefix for a new draft Test. Versioned fragment discovery already provides scoped citations, neighbor context and account or entity bindings. These author-time capabilities supply provenance and retrieval patterns for the plan. Reusing a verified prefix inside an executing parent requires a durable Run-specific handoff and continuation. Before implementation, map the saved Test, Memory and graph contracts to those needs, including how stale or unauthorized results are excluded. No deployment of automatic planning is asserted here.
+
+## 1. Prove selection and one real handoff in OSS
+
+Use the normal saved-Test and Run entry points. Ground prerequisite inference in the dependent action and assertion. Find eligible revisions using source Steps, effects and verifying assertions. Use the existing revisioned contracts, Run admission, worker and evidence path. Keep target checks in place for both setup and the dependent Step. Start with the Web adapter and actions needed to create and read back a Project. Define the validated mapping envelope and local execution first. Run an authorized mapping from local configuration with hosted Hermes disconnected. Include provenance, source and consumer revisions, ordered Step IDs, verification point, typed binding and compatibility rules. Store each Run’s output and evidence separately.
+
+Exercise a local application with real browser interactions and persistent application records. Save **Open Project Integrations** and **Onboard a new Project** in the same owning QA.army Project. Start with an empty application Workspace. Submit the parent through the normal Run API. Capture the chosen immutable revision, which Steps ran, the current Run's creation and verification evidence, and the parent assertion on that same ID. Verify cleanup independently by observing the target. Give the source's fifth Step an observable effect and prove it never happened. Repeat with the four-Step **Create a Project** source. Bind a source revision at admission, edit the saved Test before execution, and prove the Run used its original revision.
+
+**Exit evidence.** There is one parent Run, an inspectable source prefix, one verified handoff, one completed dependent Step, and zero remaining temporary Projects. Record the candidate revision and artifact, receipt and evidence links. Existing saved Tests without a missing prerequisite still use their ordinary Run path. A local receipt proves local execution. The hosted witness is a separate gate.
+
+## 2. Prove truthful failures, isolation and recovery
+
+Use saved end-to-end Tests and real target observations at the following boundaries. Check both the recorded outcome and the application's records. A skipped assertion contributes no passing coverage.
+
+| Scenario | Acceptance evidence |
+| --- | --- |
+| Required Project already exists | Verify scope, identity and access, run the parent once, and show that the original Project still exists after cleanup. |
+| Right and wrong sign-in sessions | Reuse only a current, matching, authorized lease. An incompatible session is discarded or a fresh authorized sign-in is performed. A missing permission prevents setup. |
+| Missing or ambiguous supplier | A same-title Test with only a click, two incompatible sources or an inaccessible revision yield a specific unmet starting condition. No temporary Project or parent assertion exists. |
+| Wrong target or cyclic source | Reject cross-Workspace, owning-Project, Environment, candidate or account bindings and cycles before execution. Observe no target mutation and no disclosure of out-of-scope Test details. |
+| Setup fails or cannot verify its output | The failed source Step has evidence. The parent Integrations assertion never executes. Clean up a created resource only when ownership is established. |
+| Integrations is broken after successful setup | The source verifies the exact Project ID. The parent fails its own heading or identity assertion. The receipt retains both observations. |
+| Retry at each handoff boundary | Interrupt after target creation but before ownership is recorded, after verification but before continuation delivery, and during parent execution. With duplicate delivery, observe one created Project and one logical parent Step and verdict. Explicitly report any unreconciled external outcome. |
+| Cancel or run concurrently | Cancel around creation, handoff and parent execution. Restart a worker during cleanup. Run two parents concurrently on the same preview. Each Run can claim and delete only its own Project. Receipts retain cancellation and cleanup outcomes. |
+| Cleanup cannot complete | The assertion result remains visible, the exact outstanding owned Project is attributable, and retrying cleanup removes only that resource. |
+
+**Exit evidence.** Preserve the good and deliberately broken Run receipts plus restart, cancellation, concurrency and cleanup records. The witness identifies which negative case reached the Integrations assertion and which left it untested. Review projection and evidence redaction alongside shared OSS behavior.
+
+## 3. Qualify hosted consumption on an exact PR Preview
+
+Pin the qualified OSS release in the hosted adapter. Keep target admission, Workspace authorization, account leasing and wallet policy in their existing hosted layers. Reuse OSS resolution, handoff and continuation semantics. Verify the target actually supports reconciling interrupted Project creation and cleaning up owned Projects, with Run-owned evidence. Where reconciliation or ownership cannot be established, surface the blocker before enabling that creation path.
+
+Connect Hermes Soldier to the existing knowledge graph’s built-in vector search and approved Memory. Verify that the API validates every proposal before persistence and that the Temporal workflow and runner validate the mapping and execute it against the current artifact. Capture these ordinary end-to-end planning cases, with the number of actual Hermes planning calls per Run and evidence for every outcome.
+
+| Case | Acceptance evidence |
+| --- | --- |
+| First compatible source | An empty Workspace and “I need an existing Project” retrieve “Add your first website” through Step/outcome similarity. Include a competing signup flow that creates a different Workspace. One Hermes planning call proposes the correct source and earliest verified prefix. The API accepts the typed binding, and the current Run proves the created Project and parent assertion. |
+| Next compatible PR Preview | Zero Hermes planning calls. Revalidate the saved mapping. Admit the new revision and artifact. Capture a distinct newly created Project ID, current Run evidence, a fresh Integrations assertion and cleanup. |
+| Source assertion or output changes | Invalidate the prior mapping before execution. With a compatible replacement available, observe one new planning call and the new source revision and Step IDs. With no verified replacement, record the missing prerequisite and the untested parent assertion. |
+| Permission or target changes | Reject the old mapping on revalidation. Search only within current authority if a new plan is possible. An unauthorized source must never execute. |
+| Broken preview with valid mapping | The mapping is reusable and the current target still fails its own Integrations assertion. Previous green evidence and a cache hit cannot change that verdict. |
+
+Start the parent Run using the normal QA.army API or CLI on the intended PR Preview in the empty PR Testing Workspace, with the Staging Sign-in Account. Record both the owning QA.army Project and the application Workspace. Retain the preview SHA and artifact, parent and source Test revisions, Run and Replay links, verified Project ID, Integrations assertion, and independently checked cleanup. Repeat on a deliberately broken Integrations preview. The successful and failing Runs together demonstrate that source success cannot hide a regression. A flat Test that spells out the entire onboarding journey cannot qualify automatic discovery.
+
+**Exit evidence.** Release has passing required CI and the genuine QA.army check on each exact delivery head. Verify the released journey against the intended revision. Record expected and actual hosted wallet treatment using the policy approved before rollout.
+
+## 4. Make the same decision inspectable in every client
+
+Expose the Run's prerequisite decision, selected prefix and evidence through the shared contract, then project it consistently into the Run UI, API, CLI and MCP. An author can identify a missing prerequisite, inspect why a source was selected, verify where it stopped, and open the failing Step's evidence. Clients read one Run record. Refreshing, expanding or reading it twice produces zero new executions or wallet entries. Authoring an ordinary source Test still works independently of reuse.
+
+**Exit evidence.** An author submits the example through an ordinary product interface and diagnoses both failure cases without manually choosing setup, mapping an output or seeding a Project. Check the same Run identifiers and assertions through each client.
+
+## Decisions for review
+
+- **Hosted wallet.** One option is to meter the parent and its prefix together as one Web Run within the existing five-minute allowance. Another is to quote separate metered executions for parent and source work. The latter needs a rule for partial prefixes and sign-in Steps satisfied by current state. Decide how duration limits, retries and cancellations apply. Before a hosted Run starts, disclose the applicable estimate or upper bound, enforce the approved cap and record the actual charge. Receipt inspection has no execution cost. The local OSS proof needs no hosted wallet decision.
+- **Authoring and inference.** For the first release, should an ambiguous requirement ask the author to clarify the parent Step's expected outcome in the editor, or should the Run initially report the ambiguity for the author to edit and resubmit? Both paths keep matching and mapping automatic. An unverified match cannot supply the output.
+- **Review boundary.** This change proposes the specification and plan. Implementation starts after founder review. Broader output types, multiple suppliers and extraction of Steps into new saved Tests can be evaluated after the first handoff is witnessed.
