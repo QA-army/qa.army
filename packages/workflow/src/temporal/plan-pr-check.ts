@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PrCheckTest } from './pr-check.ts';
+import type { DynamicSubject } from './dynamic-validation.ts';
 
 /** pr-check.ts PR_CHECK_MAX_TESTS (10), repeated so this activity never loads workflow code. */
 const PR_CHECK_MAX_TESTS = 10;
@@ -106,6 +107,8 @@ export interface DynamicItem {
   cite?: { testId: string; revision: string; stepId: string };
   /** mode author: the Dynamic Test to save and run. */
   test?: { name: string; description: string; steps: PlanStep[] };
+  /** mode author: index in test.steps of the distinguishing assert (passes on head, fails on base); differential acceptance judges this Step. */
+  distinguishingStep?: number;
 }
 
 export interface RegressionItem {
@@ -167,7 +170,10 @@ export interface PrCheckPlan {
   /** Saved Tests the parent can start now: Regression, and Dynamic items that cite an exact Test. */
   tests: PrCheckTest[];
   /** Dynamic Tests to save (admission) before the parent starts them as coverage 'dynamic'. */
-  toAuthor: { name: string; description: string; steps: PlanStep[] }[];
+  /** Authored Dynamic Tests to save; distinguishingAssertion is the Step the differential run judges. */
+  toAuthor: { name: string; description: string; steps: PlanStep[]; distinguishingAssertion: string }[];
+  /** Cited Dynamic Tests and the assertion the differential run judges (dynamic-validation.ts). Saved authored Tests are added by whoever saves them. */
+  dynamicSubjects: DynamicSubject[];
 }
 
 /** Where accepted plans live: once written, a plan is returned as is. */
@@ -229,8 +235,8 @@ export const PLANNING_POLICY = [
   '',
   'Projection rules:',
   '- Regression: select only enabled saved Tests from the assignment whose journey the change can plausibly break; give the revision exactly as listed and why. Prefer few, relevant Tests over many.',
-  '- Dynamic: classify the change. For customer-behavior changes submit at least one Dynamic item. Use mode "cite" only when an existing Test already asserts the changed behavior; give its revision and the asserting Step ID. Otherwise use mode "author" with a complete Test.',
-  '- Authored Steps use only act, assert and screenshot, one action or assertion each, describing visible controls, never selectors. Include at least one assert Step whose expected value would differ between the base and the head. A login Step cannot run on this lane: put sign-in in startingState and testData with who sets it up and how.',
+  '- Dynamic: classify the change. For customer-behavior changes submit at least one Dynamic item. Use mode "cite" only when an existing Test already asserts the changed behavior; give its revision and the asserting Step ID. Otherwise use mode "author" with a complete Test. Each Dynamic item runs on the head and the base, so submit the fewest items that cover the distinct customer-visible changes reachable on the lane.',
+  '- Authored Steps use only act, assert and screenshot, one action or assertion each, describing visible controls, never selectors. Include at least one assert Step whose expected value would differ between the base and the head, and set distinguishingStep to its index in steps: the check runs the Test on the head and the base and accepts it only when that Step passes on the head and fails on the base. A login Step cannot run on this lane: put sign-in in startingState and testData with who sets it up and how.',
   '- The distinguishing assert must hold under the lane\'s default conditions (a fresh Chromium profile with default permissions, no browser overrides). A conditional assertion ("if X, verify Y") that also passes on the base does not distinguish anything. When a changed branch cannot be reached on the lane, assert another observable effect of the same change that can, and name the unreachable branch in limitations.',
   '- When you reuse a saved Step, copy its instruction and set reusedFrom to its Test and Step IDs.',
   '- Never invent test data (a placeholder token, ID or URL) to reach a state that needs a real record. Name the real record, the state it needs, and who creates it with which operation.',
@@ -322,6 +328,8 @@ export function validatePlan(input: PlanPrCheckInput, proposal: PlanProposal | n
         }
       });
       if (!steps.some((s) => s?.type === 'assert')) reject(`${at} authored Test asserts nothing`);
+      const k = d.distinguishingStep;
+      if (!Number.isInteger(k) || k! < 0 || k! >= steps.length || steps[k!]?.type !== 'assert') reject(`${at} distinguishingStep must index an assert Step of the authored Test`);
     } else reject(`${at} mode must be author or cite`);
   });
 
@@ -361,7 +369,7 @@ interface HermesResult {
 function runHermes(rt: HermesRuntime, job: unknown, signal?: AbortSignal): Promise<HermesResult> {
   return new Promise((done, fail) => {
     const env = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', ...(rt.env ?? {}) };
-    const child = spawn(rt.python, ['-I', rt.harness], { env, stdio: ['pipe', 'ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGKILL' });
+    const child = spawn(rt.python, ['-I', '-B', rt.harness], { env, stdio: ['pipe', 'ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGKILL' });
     const chunks: Buffer[] = [];
     let size = 0;
     let err = '';
@@ -438,7 +446,12 @@ export function createPlanPrCheckActivity(deps: PlanPrCheckDeps) {
           ...proposal.regression.map((r): PrCheckTest => ({ testId: r.testId, revision: r.revision, coverage: 'regression' })),
           ...proposal.dynamic.filter((d) => d.mode === 'cite').map((d): PrCheckTest => ({ testId: d.cite!.testId, revision: d.cite!.revision, coverage: 'dynamic' })),
         ] : [],
-        toAuthor: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'author').map((d) => d.test!) : [],
+        toAuthor: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'author').map((d) => ({ ...d.test!, distinguishingAssertion: d.test!.steps[d.distinguishingStep!].instruction })) : [],
+        dynamicSubjects: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'cite').map((d): DynamicSubject => ({
+          testId: d.cite!.testId, revision: d.cite!.revision,
+          // The Run reports a Step by its instruction; a verification-only Step by its expectation.
+          assertion: ((st) => st.instruction ?? st.verification?.expectation ?? st.id)(input.tests.find((t) => t.testId === d.cite!.testId)!.steps.find((st) => st.id === d.cite!.stepId)!),
+        })) : [],
       };
       // Only an accepted plan is final for this attempt; an incomplete or rejected one is returned for the parent to report.
       return finalState === 'ACCEPTED' ? deps.store.putIfAbsent(plan) : plan;

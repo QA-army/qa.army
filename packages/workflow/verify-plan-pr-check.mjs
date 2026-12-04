@@ -94,6 +94,8 @@ if (p) {
   if (absAuthored) { absAuthored.test.steps.unshift({ type: "act", instruction: "Open https://app.qa.army/dashboard" }); check(validatePlan(input, abs).state === "REJECTED", "an absolute URL off the preview origin is refused"); }
   const cond = clone(); const condAuthored = cond.dynamic.find((d) => d.mode === "author");
   if (condAuthored) { condAuthored.test.steps.push({ type: "assert", instruction: "If the banner is visible, verify it is green" }); check(validatePlan(input, cond).state === "REJECTED", "a conditional Step is refused"); }
+  const nod = clone(); const nodAuthored = nod.dynamic.find((d) => d.mode === "author");
+  if (nodAuthored) { const act = nodAuthored.test.steps.findIndex((st) => st.type !== "assert"); nodAuthored.distinguishingStep = act < 0 ? 99 : act; check(validatePlan(input, nod).state === "REJECTED", "a distinguishingStep that is not an assert Step is refused"); }
 }
 
 // The authored Dynamic Test, in the two shapes its runners read.
@@ -102,6 +104,7 @@ const dynamicTests = (p?.dynamic ?? []).map((d, i) => d.mode === "author" ? {
   index: i, mode: "author", behavior: d.behavior, actor: d.actor, startingState: d.startingState, testData: d.testData,
   action: d.action, expectedOutcome: d.expectedOutcome, distinguishingEvidence: d.distinguishingEvidence, changeEvidence: d.changeEvidence,
   // Seat 1's reference store (packages/workflow verify-pr-check.mjs newTest): steps as { type, title }.
+  distinguishingStep: d.distinguishingStep, distinguishingAssertion: d.test.steps[d.distinguishingStep]?.instruction,
   referenceTest: { name: d.test.name, description: d.test.description, steps: d.test.steps.map((s) => ({ type: s.type, title: s.instruction })) },
   // Hosted Test API (SaveTestRequest, skill "Save directly through the Test API").
   saveTestRequest: { name: d.test.name, description: d.test.description, group_id: null, enabled: true, allow_web_search: false, deep_thinking: false,
