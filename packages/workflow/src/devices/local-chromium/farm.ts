@@ -1,0 +1,157 @@
+// The Web lane's farm (devices/farm.ts): a Chromium browser that e2e's web engine starts on this worker
+// for each attempt (https://e2e.com/docs/web). It owns, as every farm does, how the engine's session
+// reaches its device (the e2e target and the run's target URL) and its own evidence: e2e records a Web
+// attempt as WebM, one file per page (https://e2e.com/docs/debugging), and the reference engine keeps
+// only an MP4 as the run's video (runs/e2e/evidence.ts VIDEO_FILE), so collect() turns the attempt's
+// recording into that MP4 with ffmpeg and keeps the original WebM beside it, under its report digest.
+// e2e closes its own browser at the end of each attempt (the report's attempt.cleanup). A worker that
+// dies mid-attempt does not: the reference runner starts e2e in its own process group (suite-engine.ts
+// spawnRunner, detached), so e2e and its Chromium outlive the worker and keep running (and calling the
+// model) beside the attempt Temporal schedules again. pgidRecordingSpawn records each runner's process
+// group beside its log, and prepare() and sweep() stop any group of the run still alive, as a device
+// farm sweeps a session a crash left open. No vendor credential is involved.
+import { execFile } from 'node:child_process';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { arch, platform } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import type { FetchedBuild } from '../../qa-army/builds.ts';
+import { EngineError, type RunJob } from '../../runs/engine.ts';
+import type { EvidenceStore } from '../../runs/evidence.ts';
+import { VIDEO_FILE } from '../../runs/e2e/evidence.ts';
+import type { SpawnRunner } from '../../runs/e2e/suite-engine.ts';
+import type { DeviceFarm, FarmCollectInput, FarmDevice, FarmSession } from '../farm.ts';
+
+const run = promisify(execFile);
+
+/** The e2e target in e2e/web/e2e.config.ts. */
+export const WEB_TARGET = 'web-chromium';
+/** The attempt's original recording, kept beside the MP4 so its bytes match the e2e report's sha256. */
+export const WEB_RECORDING_FILE = 'recording.webm';
+/** Beside the attempt's runner.log (<workDir>/<runId>/<attempt>/): the runner's process group. */
+export const RUNNER_PGID_FILE = 'runner.pgid';
+/** How long a left-over runner gets to stop on SIGTERM before its group is killed. */
+const STOP_GRACE_MS = 5_000;
+
+/**
+ * The reference spawnRunner, with the runner's process group written down first: a shell, the leader of
+ * the new group (spawnRunner spawns detached), writes its own PID (= the group's ID) and execs the
+ * runner in place, so the PID, the group, the pipes and the exit code stay the runner's own.
+ */
+export function pgidRecordingSpawn(spawnRunner: SpawnRunner): SpawnRunner {
+  return (command, args, options) =>
+    spawnRunner('/bin/sh', ['-c', 'printf %s "$$" > "$0" && exec "$@"', join(dirname(options.logFile), RUNNER_PGID_FILE), command, ...args], options);
+}
+
+const groupAlive = (pgid: number): boolean => {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export interface LocalChromiumFarmOptions {
+  /** The e2e project the engine runs (<e2eRoot>/e2e/mobile, which the Web worker points at e2e/web). */
+  projectDir: string;
+  evidence: EvidenceStore;
+  /** ffmpeg on PATH by default, as for the reference's recording previews. */
+  ffmpeg?: string;
+  /** The engine's workDir, where pgidRecordingSpawn writes each attempt's runner group. Unset: nothing is stopped. */
+  workDir?: string;
+}
+
+/** The web "build": the PR preview the run targets. Nothing is installed; the URL is the artifact. */
+export function previewBuild(job: Pick<RunJob, 'targetUrl'>): FetchedBuild {
+  return { app: 'web', appId: 'web', displayVersion: 'preview', buildVersion: '0', createTime: new Date(0).toISOString(), path: job.targetUrl ?? '', sha256: '' };
+}
+
+export class LocalChromiumFarm implements DeviceFarm {
+  readonly name = 'local-chromium';
+  readonly #o: LocalChromiumFarmOptions;
+
+  constructor(options: LocalChromiumFarmOptions) {
+    this.#o = options;
+  }
+
+  async preflight(): Promise<void> {}
+
+  async prepare(job: RunJob, _build: FetchedBuild): Promise<FarmSession> {
+    // A runner of this run a lost worker left behind: a new attempt is starting, so that one is over.
+    await this.#stopRunners(job.runId);
+    if (job.platform !== 'web') throw new EngineError('PLATFORM_UNSUPPORTED', `The Web lane runs web tests only (this one is ${job.platform})`, { stage: 'dispatch' });
+    if (!job.targetUrl) throw new EngineError('TARGET_URL_MISSING', 'The run has no target URL, so the Web lane has nothing to open', { stage: 'dispatch' });
+    const device: FarmDevice = { provider: 'e2e web (Playwright Chromium)', name: 'Chromium', os: `${platform()} ${arch()}`, kind: 'real' };
+    return { target: WEB_TARGET, env: { QAARMY_TARGET_URL: job.targetUrl }, device, appRef: job.targetUrl };
+  }
+
+  /** The attempt's WebM (the newest attempt of this run), kept as is and as the run's MP4. Never changes the verdict. */
+  async collect(job: RunJob, input: FarmCollectInput): Promise<FarmDevice | void> {
+    const runDir = join(this.#o.projectDir, '.e2e', 'qaarmy', job.runId);
+    const attempts = (await readdir(runDir).catch(() => [] as string[])).filter((name) => name.startsWith('attempt-'));
+    const newest = (await Promise.all(attempts.map(async (name) => ({ name, at: (await stat(join(runDir, name))).mtimeMs })))).sort((a, b) => b.at - a.at)[0];
+    if (!newest) return;
+    const outDir = join(runDir, newest.name);
+    const report = JSON.parse(await readFile(join(outDir, 'report.json'), 'utf8').catch(() => '{}')) as {
+      run?: { results?: { kind?: string; attempts?: { artifacts?: { kind?: string; path?: string; sha256?: string }[] }[] }[] };
+    };
+    const attempt = report.run?.results?.find((r) => r.kind === 'test')?.attempts?.at(-1);
+    const video = attempt?.artifacts?.find((a) => a.kind === 'video' && a.path?.endsWith('.webm'));
+    if (!video?.path) return;
+    const webm = join(outDir, 'results', video.path);
+    const original = await readFile(webm).catch(() => null);
+    if (!original) return;
+    await this.#o.evidence.put(job.teamId, job.runId, WEB_RECORDING_FILE, original, { mediaType: 'video/webm' });
+    const mp4 = join(outDir, 'replay.mp4');
+    try {
+      await run(this.#o.ffmpeg ?? 'ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4], { timeout: 120_000, signal: input.signal });
+      await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, await readFile(mp4), { mediaType: 'video/mp4' });
+    } catch (error) {
+      console.warn(`qa-army worker: run ${job.runId} kept its WebM; the MP4 replay could not be made: ${String(error).slice(0, 200)}`);
+    } finally {
+      await rm(mp4, { force: true });
+    }
+  }
+
+  async sweep(runId: string): Promise<void> {
+    await this.#stopRunners(runId);
+  }
+
+  /** Stops every recorded runner group of the run still alive: SIGTERM (e2e closes its browser), then SIGKILL. */
+  async #stopRunners(runId: string): Promise<string[]> {
+    if (!this.#o.workDir) return [];
+    const runDir = join(this.#o.workDir, runId);
+    const stopped: string[] = [];
+    for (const attempt of await readdir(runDir).catch(() => [] as string[])) {
+      const file = join(runDir, attempt, RUNNER_PGID_FILE);
+      const pgid = Number(await readFile(file, 'utf8').catch(() => ''));
+      if (!Number.isInteger(pgid) || pgid <= 1) continue;
+      if (groupAlive(pgid)) {
+        try {
+          process.kill(-pgid, 'SIGTERM');
+        } catch {
+          // gone already
+        }
+        for (const until = Date.now() + STOP_GRACE_MS; groupAlive(pgid) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
+        if (groupAlive(pgid)) {
+          try {
+            process.kill(-pgid, 'SIGKILL');
+          } catch {
+            // gone already
+          }
+        }
+        stopped.push(attempt);
+        console.warn(`qa-army worker: run ${runId}: stopped the e2e runner a lost attempt left running (${attempt}, process group ${pgid})`);
+      }
+      // A group that has ended is never signalled again: its ID may be reused.
+      await rm(file, { force: true });
+    }
+    return stopped;
+  }
+
+  /** The worker's Test Account pool never reaches e2e: the engine adds the one leased account (QAARMY_USER_*) after this. */
+  scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    return Object.fromEntries(Object.entries(env).filter(([key]) => key !== 'QA_ARMY_TEST_USERS' && !key.startsWith('QA_ARMY_USER_')));
+  }
+}

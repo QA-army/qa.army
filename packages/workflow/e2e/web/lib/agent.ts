@@ -1,0 +1,153 @@
+// qa-army-platform's e2e agent: the model behind every plain-language step, on in-account Bedrock like
+// QA.army-Soldier's (no API key: the AWS default credential chain, so the laptop's qa-army-sandbox login or the
+// workspace host's instance role). Prompts carry app screens and test-account data, so there is no
+// non-Bedrock fallback on purpose.
+//
+//   QAARMY_AGENT_MODEL   a Bedrock inference profile (default us.anthropic.claude-sonnet-5-5)
+//   QAARMY_AGENT_REGION  default AWS_REGION, then us-east-1
+//   QAARMY_PLAN_FILE     the plan the worker wrote (api/src/runs/plain-language.ts), for its context
+//   E2E_OUTPUT          where the judge's frames are written (lib/judged.ts), as e2e.config.ts's output
+//
+// The agent reads the screen's elements first; when they can't describe a control it takes a
+// screenshot and acts at a point (e2e's pixel tools). Nothing here names an element id.
+import { readFileSync } from 'node:fs';
+import { createAmazonBedrock, type AmazonBedrockLanguageModelChatOptions } from '@ai-sdk/amazon-bedrock';
+import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
+import type { VisionMode } from 'e2e';
+import { recordJudgedFrames } from './judged.ts';
+
+export interface PlainStep {
+  type: 'act' | 'assert' | 'login' | 'screenshot';
+  title: string;
+  /** One of the project's setup steps: its failure is the run's, not the product's. */
+  setup?: boolean;
+  /** What a Verify (assert) step is judged from, when it asked for more than the screenshot (settings.verify); explore scrolls to its content first (lib/explore.ts). */
+  evidence?: { dom: boolean; explore?: boolean };
+}
+
+/**
+ * What a step's judge sees: the screenshot alone ('only') unless the step asked for the DOM too. A
+ * screen the judge can't see makes e2e throw POLICY_DENIED, which the run reports as ERROR (Grey),
+ * "couldn't see the screen", never as a failed claim.
+ */
+export function visionFor(step: PlainStep): VisionMode {
+  return step.evidence?.dom ? true : 'only';
+}
+
+/** Where the generic test notes that a setup step failed, so the worker reports it as setup, not a product failure. */
+export const SETUP_FAILED_FILE = 'setup-failed.json';
+
+export interface Plan {
+  key: string;
+  context: string | null;
+  steps: PlainStep[];
+}
+
+/** The plan the worker handed this run, or null outside a plain-language run. */
+export function readPlan(env: Readonly<Record<string, string | undefined>> = process.env): Plan | null {
+  const file = env.QAARMY_PLAN_FILE;
+  if (!file) return null;
+  const plan = JSON.parse(readFileSync(file, 'utf8')) as Plan;
+  if (typeof plan.key !== 'string' || !Array.isArray(plan.steps)) throw new Error(`${file} is not a plain-language plan`);
+  return plan;
+}
+
+/** True for any tester on QA.army's apps: goes to every model call, judges included. */
+export const QA_ARMY_CONTEXT = `These are AIQA Ordering & Gaming's Android apps (Storefront and Arcade): TEST builds against the TEST environment, with a test account.
+- Promotional banners, "What's new" sheets, rating prompts and onboarding overlays can appear at any time. They are not what a step is about unless it says so.
+- "Location Error", "not allowed in your region", "unavailable in your location" or "Region code is null" mean the phone's region or location isn't set: an environment problem, not a product bug, unless the step is about location.
+- Debug builds have a debug menu. A region change made there applies only after the app relaunches, so the old region can still show right after it.`;
+
+/** True for this tester on any app: the act loop only. */
+export const QA_ARMY_SYSTEM = `You are a QA engineer executing one step of a test on a real phone.
+- Before every action, say in one short sentence what you see and why you are taking it. Whoever reads the run sees it beside the action. Never repeat a password, passcode or verification code, even one you can see on screen.
+- Do what the step asks and nothing more. Close banners and overlays that block the step, then carry on.
+- A step that opens something (a game, a screen, a sheet) is done only once it has finished loading and any prompt it raises (sound, permissions, a tutorial) has been answered or closed.
+- Lists and pages are often longer than the screen (the debug menu's Directory is). Before concluding that something isn't there, scroll the whole list or page, down and back up.
+- If scroll moves the page only a little or fails (a carousel or tray took the gesture), use swipe instead: from the horizontal centre at about 70% of the screen height to about 25%, starting clear of banners, carousels and the bottom navigation bar.
+- To send the app to the background and back (pressing Home, switching away, minimizing), use background_app: pressing Home yourself is refused on these phones.
+- Never confirm a purchase, deposit, withdrawal, purchase or identity (KYC) submission unless the step explicitly asks for it.
+- Never change the environment (DEV/TEST/CERT/PROD) in the debug menu.
+- If the app refuses because of the phone's location or region ("not allowed in your region", "unavailable in your location", "Location Error"), and the step is not about location, end the step blocked as an environment problem, not failed: the product did not get a chance to work.
+- If the step can't be done for any other reason, end it failed with exactly what is on screen.`;
+
+/** "Swipe up the lobby 3 times": a deterministic step, no model call (see parseSwipeStep). */
+const SWIPE_STEP = /^\s*swipe up the (lobby|page|screen)(?:\s+(\d+)\s+times?)?\s*\.?$/i;
+/** The most swipes one such step runs, so a typo can't hold the phone for minutes. */
+export const SWIPE_STEP_MAX = 20;
+
+/**
+ * How many exact swipes a step title asks for ("Swipe up the lobby" is 1, "swipe up the page 3 times" is 3,
+ * capped at SWIPE_STEP_MAX), or null when the title is anything else and goes to the agent. The agent's
+ * scroll sizes its gesture to the largest scroll container it finds, which in the Compose lobby is a
+ * carousel, so it moves the page ~40 px (MIKE-413); this verb drags a fixed distance instead.
+ */
+export function parseSwipeStep(title: string): number | null {
+  const match = SWIPE_STEP.exec(title.trim());
+  if (!match) return null;
+  const times = match[2] === undefined ? 1 : Number(match[2]);
+  return Math.min(Math.max(times, 1), SWIPE_STEP_MAX);
+}
+
+/** The drag of one lobby swipe: the horizontal centre, from 70% of the screen height up to 25%. */
+export function lobbySwipe(width: number, height: number) {
+  return { from: { x: width / 2, y: height * 0.7 }, to: { x: width / 2, y: height * 0.25 }, duration: 300 };
+}
+
+/**
+ * "Watch: the lobby slides in from the left after Back": a Verify step judged from a burst of frames, not
+ * one screenshot (lib/watch.ts). Write one for motion or anything on screen for under ~2 s (an
+ * animation, a slide-in, a loader that is gone in a second), right after the act that starts it: an
+ * ordinary assert waits for the screen to settle, so it only ever sees where the motion ended.
+ * "Watch for 2 seconds: …" sets the length, "Watch for 2 seconds, 8 frames: …" the frames too.
+ */
+const WATCH_STEP = /^\s*watch(?:\s+for\s+(\d+(?:\.\d+)?)\s*(?:s|secs?|seconds?))?(?:\s*,?\s*(\d+)\s+frames?)?\s*:\s*(\S.*?)\s*$/i;
+/** The burst's bounds: long enough to see motion, short enough not to hold the phone; 10 frames keeps the judge's prompt small. */
+export const WATCH_SECONDS = { min: 1, max: 8, default: 3 } as const;
+export const WATCH_FRAMES = { min: 2, max: 10, default: 6 } as const;
+
+export interface WatchStep {
+  /** What has to hold over the frames: the title after "Watch…:". */
+  claim: string;
+  seconds: number;
+  frames: number;
+}
+
+/** A watch step's claim, length and frames, held inside their bounds; null for any other title. */
+export function parseWatchStep(title: string): WatchStep | null {
+  const match = WATCH_STEP.exec(title);
+  if (!match) return null;
+  const within = (value: string | undefined, b: { min: number; max: number; default: number }) =>
+    value === undefined ? b.default : Math.min(Math.max(Number(value), b.min), b.max);
+  return { claim: match[3]!, seconds: within(match[1], WATCH_SECONDS), frames: Math.round(within(match[2], WATCH_FRAMES)) };
+}
+
+const DEFAULT_MODEL = 'us.anthropic.claude-sonnet-5-5';
+
+/** The default agent's entry for e2e.config.ts. */
+export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
+  const bedrock = createAmazonBedrock({
+    region: env.QAARMY_AGENT_REGION ?? env.AWS_REGION ?? 'us-east-1',
+    credentialProvider: fromNodeProviderChain(),
+  });
+  const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
+  const model = bedrock(env.QAARMY_AGENT_MODEL ?? DEFAULT_MODEL);
+  return {
+    model,
+    // The same model for e2e's judgments (assert, waitFor, extract), writing each frame it is shown
+    // beside the report, so a check's evidence is the screen it was judged on (lib/judged.ts).
+    judge: recordJudgedFrames(model, env.E2E_OUTPUT ?? '.e2e'),
+    system: QA_ARMY_SYSTEM,
+    context,
+    // A phone screen changes slowly and overlays cost actions: e2e's default of 25 is tight for a whole journey step.
+    maxSteps: 40,
+    maxModelCalls: 40,
+    // Every model call of e2e's (the agent's act turns and e2e's judgments; not the Watch judge, which makes its own
+    // call in lib/watch.ts) asks for the thinking Sonnet 5.5 already does, summarized, so e2e's report carries it on
+    // each model event (the run page shows it once the sub-steps change lands, PR #157). Summarized changes
+    // visibility only: the same thinking, billed the same. No effort or budget: a budget is a 400 on Sonnet 5.5, and
+    // the provider drops display unless type is 'adaptive'. e2e's replay cache keys on context, not on this, so
+    // recorded replays stay valid.
+    providerOptions: { bedrock: { reasoningConfig: { type: 'adaptive', display: 'summarized' } } satisfies AmazonBedrockLanguageModelChatOptions },
+  };
+}

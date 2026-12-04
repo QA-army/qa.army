@@ -1,0 +1,173 @@
+// The PR check worker as a factory: the reference's runs and device workers (backend/src/temporal/worker.ts
+// createWorkers, the same queues and options) with the reference E2eDeviceEngine on the Web lane, plus the
+// PR check's activities on the runs queue. Everything it reads or writes comes in as ports:
+//
+//   store            the reference Store (Runs, Tests, Projects): the hosted platform's adapter, or SQLite locally
+//   evidence         the EvidenceStore the Runs write to and the check reads
+//   admitPrCheckRun  the hosted admission (wallet, canonical Run) keyed pr:{verificationId}:{testId}:{attempt}
+//   resolvePrTarget  the signed event's exact head and preview
+//   publishPrCheck   the GitHub check on that head
+//   users            the Test Account pool (lease, release, renew, account, credentials), or null for none
+//
+// hosted: true takes every port by injection and has no local default: a missing port is an error at
+// start, never a silent SQLite file or a stub that publishes nothing. hosted: false (the OSS worker)
+// fills what is not given with the local store, local evidence, the local admission, the port stubs
+// and the env Test Account pool.
+// Workers, queues, bundles: https://docs.temporal.io/develop/typescript/core-application#run-a-dev-worker ,
+// https://docs.temporal.io/develop/typescript/core-application#workflow-bundle (prebuilt bundles for images).
+import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NativeConnection, Worker } from '@temporalio/worker';
+import { LocalChromiumFarm, pgidRecordingSpawn, previewBuild } from './devices/local-chromium/farm.ts';
+import { E2eDeviceEngine, type TestUser } from './runs/e2e/device-engine.ts';
+import { spawnRunner } from './runs/e2e/suite-engine.ts';
+import { type EvidenceStore, LocalEvidenceStore } from './runs/evidence.ts';
+import { accountsFromEnv, TestUserPool } from './qa-army/users.ts';
+import { SqliteStore } from './store/sqlite.ts';
+import type { Store } from './store/store.ts';
+import { createActivities, type UserPool } from './temporal/activities.ts';
+import { createPrCheckActivities, type PrCheckPorts } from './temporal/pr-check-activities.ts';
+import { DEVICE_QUEUE, RUNS_QUEUE } from './temporal/shared.ts';
+
+export const WORKFLOWS_PATH = fileURLToPath(new URL('./temporal/workflows.ts', import.meta.url));
+export const WEB_PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../e2e/web');
+
+/** A Test Account pool the engine can also ask for the leased account's credentials (in-process only). */
+export type PrCheckUserPool = UserPool & { credentials(ref: string): TestUser | undefined; describe?(): string };
+
+export interface PrCheckWorkerPorts extends PrCheckPorts {
+  store: Store;
+  evidence: EvidenceStore;
+  /** null: no pool, the Web lane runs signed out and a login step is refused. */
+  users: PrCheckUserPool | null;
+}
+
+export const PR_CHECK_WORKER_PORTS: readonly (keyof PrCheckWorkerPorts)[] = ['store', 'evidence', 'admitPrCheckRun', 'resolvePrTarget', 'publishPrCheck', 'users'];
+
+export interface PrCheckWorkerOptions {
+  /** true: every port injected, no local default. */
+  hosted: boolean;
+  ports: Partial<PrCheckWorkerPorts>;
+  temporal: { address: string; namespace: string };
+  /** Per-attempt runner output and the e2e root, on this host's disk. */
+  workDir: string;
+  /** Web attempts at once: the device queue's concurrency (1 to 10). */
+  deviceSlots: number;
+  /** The environment the e2e child inherits (the farm scrubs the pool and provider keys). */
+  env: NodeJS.ProcessEnv;
+  /** A prebuilt workflow bundle (bundleWorkflowCode), for images that should not bundle at start. */
+  workflowBundlePath?: string;
+  log?: (line: string) => void;
+}
+
+export interface PrCheckWorker {
+  run(): Promise<void>;
+  shutdown(): void;
+  describe: string;
+}
+
+/** The ports a hosted worker was not given. users counts as given when it is null (explicitly no pool). */
+export function missingPorts(ports: Partial<PrCheckWorkerPorts>): string[] {
+  return PR_CHECK_WORKER_PORTS.filter((name) => ports[name] === undefined);
+}
+
+/** <workDir>/e2e-root, whose e2e/mobile is the Web project: the reference engine runs <e2eRoot>/e2e/mobile unchanged. */
+async function webE2eRoot(workDir: string): Promise<string> {
+  const root = join(workDir, 'e2e-root');
+  const link = join(root, 'e2e', 'mobile');
+  await mkdir(dirname(link), { recursive: true });
+  const existing = await lstat(link).catch(() => null);
+  if (existing?.isSymbolicLink() && (await readlink(link)) === WEB_PROJECT) return root;
+  if (existing) await unlink(link);
+  await symlink(WEB_PROJECT, link, 'dir');
+  return root;
+}
+
+/** The local defaults of the OSS worker, from its environment (never used when hosted). */
+export function localPorts(env: NodeJS.ProcessEnv, log: (line: string) => void): Pick<PrCheckWorkerPorts, 'store' | 'evidence' | 'users'> {
+  // Throws on a malformed pool, naming the entry and field, never a value (reference worker.ts).
+  const accounts = accountsFromEnv(env);
+  return {
+    store: new SqliteStore(resolve(env.QA_ARMY_DB ?? '.qaarmy/runs.db')),
+    evidence: new LocalEvidenceStore(resolve(env.QA_ARMY_EVIDENCE_DIR ?? '.qaarmy/evidence')),
+    users: accounts.length > 0 ? new TestUserPool(accounts, { log: (line) => log(`qa-army worker: ${line}`) }) : null,
+  };
+}
+
+export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promise<PrCheckWorker> {
+  const log = options.log ?? ((line: string) => console.warn(line));
+  if (options.hosted) {
+    const missing = missingPorts(options.ports);
+    if (missing.length > 0) throw new Error(`hosted PR check worker: missing port(s) ${missing.join(', ')}; a hosted worker takes every port by injection and has no local default`);
+  }
+  const ports: Partial<PrCheckWorkerPorts> = options.hosted ? options.ports : { ...localPorts(options.env, log), ...options.ports };
+  const store = ports.store!;
+  const evidence = ports.evidence!;
+  const users = ports.users ?? null;
+
+  const workDir = resolve(options.workDir);
+  const e2eRoot = await webE2eRoot(workDir);
+  const deviceSlots = Math.max(1, Math.min(10, options.deviceSlots || 1));
+  const farm = new LocalChromiumFarm({ projectDir: join(e2eRoot, 'e2e', 'mobile'), evidence, workDir });
+  const engine = new E2eDeviceEngine({
+    e2eRoot,
+    farm,
+    build: async () => previewBuild({ targetUrl: null }),
+    // The reference real lane's wiring when there is a pool; without one, the Web lane runs signed out.
+    ...(users ? { user: (ref: string) => users.credentials(ref) } : { user: () => undefined, needsUser: false }),
+    evidence,
+    workDir,
+    backend: 'PR preview',
+    env: options.env,
+    // The reference runner, with its process group recorded so the farm can stop one a lost worker left running.
+    spawn: pgidRecordingSpawn(spawnRunner),
+  });
+  const { runFlow, ...control } = createActivities({
+    store,
+    engines: { real: engine },
+    preflight: { real: () => engine.preflight() },
+    sweepDevice: (runId) => engine.sweep(runId),
+    evidence,
+    ...(users ? { users } : {}),
+    // previewRecording, screengraph and appMap stay unset: the OSS package carries only their outcome types,
+    // and each is best-effort evidence beside the verdict (activities.ts answers 'off').
+  });
+  const prCheck = createPrCheckActivities({
+    store,
+    evidence,
+    ports: {
+      ...(ports.admitPrCheckRun ? { admitPrCheckRun: ports.admitPrCheckRun } : {}),
+      ...(ports.resolvePrTarget ? { resolvePrTarget: ports.resolvePrTarget } : {}),
+      ...(ports.publishPrCheck ? { publishPrCheck: ports.publishPrCheck } : {}),
+    },
+  });
+
+  const connection = await NativeConnection.connect({ address: options.temporal.address });
+  const workflows = options.workflowBundlePath
+    ? { workflowBundle: { code: await readFile(options.workflowBundlePath, 'utf8') } }
+    : { workflowsPath: WORKFLOWS_PATH };
+  const { namespace } = options.temporal;
+  const workers = [
+    await Worker.create({ connection, namespace, taskQueue: RUNS_QUEUE, ...workflows, activities: { ...control, ...prCheck } }),
+    await Worker.create({ connection, namespace, taskQueue: DEVICE_QUEUE, activities: { runFlow }, maxConcurrentActivityTaskExecutions: deviceSlots }),
+  ];
+  const given = (name: keyof PrCheckPorts) => (options.ports[name] ? 'injected' : options.hosted ? 'missing' : name === 'admitPrCheckRun' ? 'local admission' : 'port stub');
+  const describe = [
+    `qa-army pr-check worker (${options.hosted ? 'hosted' : 'local'}): queues ${RUNS_QUEUE}, ${DEVICE_QUEUE} on ${options.temporal.address}/${namespace}`,
+    `lane real = ${engine.name}; device slots ${deviceSlots}; e2e project ${WEB_PROJECT}; workflows ${options.workflowBundlePath ? 'prebuilt bundle' : 'bundled at start'}`,
+    `ports: store ${options.ports.store ? 'injected' : 'local SQLite'}, evidence ${options.ports.evidence ? 'injected' : 'local dir'}, admitPrCheckRun ${given('admitPrCheckRun')}, resolvePrTarget ${given('resolvePrTarget')}, publishPrCheck ${given('publishPrCheck')}, users ${users ? (users.describe?.() ?? 'injected') : 'none'}`,
+  ].join('; ');
+  return {
+    describe,
+    shutdown: () => workers.forEach((w) => w.shutdown()),
+    async run() {
+      try {
+        await Promise.all(workers.map((w) => w.run()));
+      } finally {
+        await connection.close();
+        await (store as { close?: () => Promise<void> | void }).close?.();
+      }
+    },
+  };
+}

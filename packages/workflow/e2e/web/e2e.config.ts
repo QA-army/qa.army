@@ -1,0 +1,41 @@
+// The Web lane: a saved Web Test's plain-language steps in Chromium against the run's target URL
+// (the PR preview), each step done or judged by the reference agent (lib/agent.ts, verbatim from the
+// reference e2e/mobile). The reference worker's E2eDeviceEngine runs this project exactly as it runs
+// e2e/mobile: `npx e2e run --target <farm target> ... tests/workspace/plain-language.e2e.ts`, with the
+// plan in QAARMY_PLAN_FILE and the output in E2E_OUTPUT. The local Chromium farm
+// (src/devices/local-chromium/farm.ts) names the target and sets QAARMY_TARGET_URL.
+// Web engine and app.url: https://e2e.com/docs/web . Agents and models: https://e2e.com/docs/agents .
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { qaArmyAgent } from './lib/agent.ts';
+
+/** The e2e target the local Chromium farm hands the engine (FarmSession.target). */
+const WEB_TARGET = 'web-chromium';
+
+export default {
+  targets: [
+    {
+      name: WEB_TARGET,
+      engine: web(),
+      // The model preflight (e2e doctor --check-model) runs before the farm sets a URL; it starts no app.
+      app: { url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9' },
+    },
+  ],
+  timeout: 300_000,
+  output: process.env.E2E_OUTPUT ?? '.e2e',
+  workers: 1,
+  // The reference agent and judge, unchanged: Bedrock, QAARMY_AGENT_MODEL, judged frames beside the report.
+  agents: { default: qaArmyAgent() },
+  // The leased Test Account's password (and passcode), as on e2e/mobile: declared here so it is redacted
+  // from reports, traces and console. The worker's engine sets QAARMY_USER_* for the run's lease only.
+  ...(process.env.QAARMY_USER_PASSWORD
+    ? {
+        secrets: {
+          'qaarmy-user-password': process.env.QAARMY_USER_PASSWORD,
+          ...(process.env.QAARMY_USER_OTP ? { 'qaarmy-user-otp': process.env.QAARMY_USER_OTP } : {}),
+        },
+      }
+    : {}),
+  // The worker sets QAARMY_VIDEO=on so every run keeps its replay for the run page, as on e2e/mobile.
+  ...(process.env.QAARMY_VIDEO ? { video: process.env.QAARMY_VIDEO as NonNullable<E2EConfig['video']> } : {}),
+} satisfies E2EConfig;

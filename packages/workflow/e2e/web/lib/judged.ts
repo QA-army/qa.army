@@ -1,0 +1,120 @@
+// The frame each check was judged on, kept as the bytes the judge was sent.
+//
+// e2e judges a check (agent.assert, agent.waitFor) from one fresh observation's screenshot, but keeps
+// none of it: agent.assert's evidence is a second screenshot taken after the model has answered
+// (e2e agent/index.js captureEvidence), agent.waitFor keeps none, and the generic test's screenshot
+// after the step is later still. On a screen that changes by itself (the Jackpots card rotates MEGA,
+// NEW, MINOR, MINI every few seconds) that later frame can show something else than the judge read:
+// OLY-1652's judge read "MINI $0.97 … 0 Today • $0.00 Won Today" while the step's screenshot shows
+// the NEW JACKPOT card with no social proof line.
+//
+// e2e has no way to attach a file to a step, nor to hand out the observation it judged. So the
+// agent's `judge` (the model e2e uses for judgments only; acts use `model`) is its model with this
+// middleware, which writes the image of every call that carries one beside the report, before the
+// call goes out:
+//   <E2E_OUTPUT>/judged/<sha256>.png   the image part, byte for byte (a frame sent twice is one file)
+//   <E2E_OUTPUT>/judged/ledger.jsonl   one line per call, in order: when it was sent, its file, its schema
+// The worker puts the last one sent during each check's step first on that step's row (backend
+// src/runs/e2e/judged.ts), so steps.json's `screenshot` is the deciding frame and every other
+// screenshot of the step is kept after it. Best effort: a frame that can't be written never costs
+// the judgment.
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
+
+export const JUDGED_DIR = 'judged';
+export const JUDGED_LEDGER = `${JUDGED_DIR}/ledger.jsonl`;
+
+/** One judgment call that carried an image: what backend/src/runs/e2e/judged.ts reads. */
+export interface JudgedFrame {
+  version: 1;
+  /** When the call was sent (ISO), on the clock e2e's report times its steps on. */
+  at: string;
+  /** Relative to E2E_OUTPUT: judged/<sha256>.png. */
+  file: string;
+  sha256: string;
+  mediaType: string;
+  /** The structured answer the call asked for (e2e's judgment is agent-judgment-2), or null. */
+  schema: string | null;
+}
+
+type CallParams = Parameters<NonNullable<LanguageModelMiddleware['wrapGenerate']>>[0]['params'];
+type WrappableModel = Parameters<typeof wrapLanguageModel>[0]['model'];
+
+/** The bytes of an image part: a tagged { type: 'data' } part, or (an older spec) bare data. */
+function imageBytes(part: unknown): { bytes: Uint8Array; mediaType: string } | null {
+  const p = part as { type?: unknown; mediaType?: unknown; data?: unknown } | null;
+  if (p?.type !== 'file' || typeof p.mediaType !== 'string' || !p.mediaType.startsWith('image')) return null;
+  const tagged = p.data as { type?: unknown; data?: unknown } | null;
+  const data = typeof tagged === 'object' && tagged !== null && !(tagged instanceof Uint8Array) && 'type' in tagged ? (tagged.type === 'data' ? tagged.data : undefined) : p.data;
+  if (data instanceof Uint8Array) return { bytes: data, mediaType: p.mediaType };
+  if (typeof data === 'string') return { bytes: new Uint8Array(Buffer.from(data, 'base64')), mediaType: p.mediaType };
+  return null;
+}
+
+/** The last image a call's prompt carries: the observation a judgment quotes. */
+export function judgedImage(params: Pick<CallParams, 'prompt'>): { bytes: Uint8Array; mediaType: string } | null {
+  let found: { bytes: Uint8Array; mediaType: string } | null = null;
+  for (const message of params.prompt) {
+    if (message.role !== 'user') continue;
+    for (const part of message.content) found = imageBytes(part) ?? found;
+  }
+  return found;
+}
+
+const extension = (mediaType: string) => (mediaType === 'image/jpeg' ? 'jpg' : mediaType === 'image/webp' ? 'webp' : 'png');
+
+/** Writes the frame and its ledger line; null when it couldn't. */
+function writeFrame(outDir: string, image: { bytes: Uint8Array; mediaType: string }, at: number, schema: string | null): JudgedFrame | null {
+  try {
+    const sha256 = createHash('sha256').update(image.bytes).digest('hex');
+    const file = `${JUDGED_DIR}/${sha256}.${extension(image.mediaType)}`;
+    mkdirSync(join(outDir, JUDGED_DIR), { recursive: true });
+    if (!existsSync(join(outDir, file))) writeFileSync(join(outDir, file), image.bytes);
+    const frame: JudgedFrame = { version: 1, at: new Date(at).toISOString(), file, sha256, mediaType: image.mediaType, schema };
+    appendFileSync(join(outDir, JUDGED_LEDGER), `${JSON.stringify(frame)}\n`);
+    return frame;
+  } catch {
+    return null;
+  }
+}
+
+/** The middleware: each call's image is written before the call goes out, then the call runs as it was. */
+export function judgedFramesMiddleware(outDir: string, { now = Date.now }: { now?: () => number } = {}): LanguageModelMiddleware {
+  return {
+    wrapGenerate: async ({ doGenerate, params }) => {
+      const image = judgedImage(params);
+      if (image) {
+        const format = params.responseFormat as { type?: string; name?: string } | undefined;
+        writeFrame(outDir, image, now(), format?.type === 'json' && typeof format.name === 'string' ? format.name : null);
+      }
+      return doGenerate();
+    },
+  };
+}
+
+/** `model` with every judged frame recorded under `outDir`; the same provider and model id. */
+export function recordJudgedFrames(model: WrappableModel, outDir: string, options: { now?: () => number } = {}): Exclude<LanguageModel, string> {
+  return wrapLanguageModel({ model, middleware: judgedFramesMiddleware(outDir, options) });
+}
+
+/** Every line of the ledger under `outDir`, in order; a line cut short is skipped. */
+export function readLedger(outDir: string): JudgedFrame[] {
+  let text: string;
+  try {
+    text = readFileSync(join(outDir, JUDGED_LEDGER), 'utf8');
+  } catch {
+    return [];
+  }
+  const frames: JudgedFrame[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      frames.push(JSON.parse(line) as JudgedFrame);
+    } catch {
+      // The attempt killed mid-write: that line's frame is lost, never the others.
+    }
+  }
+  return frames;
+}

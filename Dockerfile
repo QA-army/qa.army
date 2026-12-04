@@ -5,6 +5,9 @@
 # Targets:
 #   runtime  API and worker (Node 24, pinned Chromium headless shell and replay encoder)
 #   ui       Static web UI behind nginx, proxying /v1 to the API, plus the quickstart sample app
+#   pr-check-worker  The PR check worker (packages/workflow/src/pr-check-worker.ts): the reference runs and
+#            device workers with the Web lane (e2e/web, Chromium headless shell). HOSTED=1 takes every port
+#            from QA_ARMY_PORTS_MODULE (see the worker's header for the env contract)
 
 ARG NODE_IMAGE=node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 ARG NGINX_IMAGE=nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883
@@ -55,6 +58,31 @@ LABEL org.opencontainers.image.title="QA.army runtime" \
 USER node
 EXPOSE 4400
 CMD ["npm", "start", "--workspace", "@qa-army/api"]
+
+FROM manifests AS pr-check-worker
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/qa-army/browsers \
+    QA_ARMY_WORK_DIR=/var/lib/qa-army/work
+# The worker runs its TypeScript sources with Node's type stripping and bundles workflows at start
+# (or loads QA_ARMY_WORKFLOW_BUNDLE), so it needs the workspace's full install, Temporal worker included.
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --no-audit --no-fund
+# The Web lane's e2e project is standalone (its own lockfile), with the Chromium build and replay
+# encoder its pinned Playwright expects.
+COPY packages/workflow/e2e/web/package.json packages/workflow/e2e/web/package-lock.json ./packages/workflow/e2e/web/
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    cd packages/workflow/e2e/web && npm ci --no-audit --no-fund \
+    && ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium \
+    && ./node_modules/.bin/playwright-core install ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 -o node -g node /var/lib/qa-army/work
+COPY packages ./packages
+ARG QA_ARMY_REVISION=unknown
+LABEL org.opencontainers.image.title="QA.army PR check worker" \
+      org.opencontainers.image.source="https://github.com/QA-army/qa.army" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.revision="${QA_ARMY_REVISION}"
+USER node
+CMD ["node", "packages/workflow/src/pr-check-worker.ts"]
 
 FROM manifests AS ui-build
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \

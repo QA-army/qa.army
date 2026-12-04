@@ -57,3 +57,11 @@ export function taskQueueForAdapter(adapterName: string, target = 'web'): string
   if (adapterName === 'e2e') return `tq-e2e-${target}`;
   return `tq-${adapterName}-${target}`;
 }
+
+// The PR check parent (prCheckWorkflow, exported with testRunWorkflow above), its activities and ports.
+export * from './temporal/pr-check-activities.ts';
+export type * from './temporal/pr-check.ts';
+export type { PrCheckFixLink, VerifiedFixOptIn } from './temporal/verified-fix-trigger.ts';
+export { PR_CHECK_WORKFLOW_TYPE, PR_CHECK_MAX_TESTS, PR_CHECK_CONTRACT_PATCH, DYNAMIC_DIFFERENTIAL_PATCH, VERIFIED_FIX_PATCH, SUPERSESSION_PATCH, prSupersededSignal, prCheckWorkflowId, childWorkflowId, prCheckAdmissionKey, prEventSignal } from './temporal/pr-check.ts';
+export { baseVerificationId, validateDynamic } from './temporal/dynamic-validation.ts';
+export type * from './temporal/dynamic-validation.ts';

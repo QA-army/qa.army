@@ -1,0 +1,24 @@
+{
+  "name": "@qa-army/e2e-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "e2e drives a Web Test's plain-language steps in Chromium against the run's target URL. Standalone; outside the npm workspace, like the reference e2e/mobile.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.8.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@ai-sdk/amazon-bedrock": "5.0.121",
+    "@aws-sdk/credential-providers": "3.1155.0",
+    "@e2e-dev/core": "^0.25.0",
+    "@e2e-dev/web": "0.17.0",
+    "@types/node": "24.19.2",
+    "ai": "7.0.181",
+    "e2e": "0.25.0",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  }
+}
