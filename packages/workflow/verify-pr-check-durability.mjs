@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // E2E journey for the PR check's durability (L1): one prCheckWorkflow on the good preview, its worker
 // killed (SIGKILL, the whole process group, e2e and Chromium included) once the child's Run is admitted
-// and its first Step result is stored, then a new worker on the same store and the same start delivered
+// and its e2e runner is mid-steps (the reference stores Step results when an attempt ends, so none is
+// stored yet), then a new worker on the same store and the same start delivered
 // again. The journey passes only when the redelivered start is rejected for the same parent ID, the
 // child keeps its ID, the Test has one Run row (admitted once: one admitPrCheckRun and one child start
 // in the parent's history) and that Run ends with a terminal verdict on the restarted worker.
