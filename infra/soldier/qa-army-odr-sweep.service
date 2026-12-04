@@ -1,0 +1,28 @@
+[Unit]
+Description=Verify closure of orphaned OpenDeviceRouter sessions
+Wants=network-online.target
+After=systemd-tmpfiles-setup.service network-online.target
+Before=qa-army-soldier.service
+
+[Service]
+Type=oneshot
+User=qa-army-soldier
+Group=qa-army-soldier
+StateDirectory=qa-army-odr
+StateDirectoryMode=0700
+BindPaths=/run/qa-army-odr-sessions:/var/lib/qa-army-odr/sessions
+ExecStartPre=/opt/qa-army/source/infra/soldier/verify-storage.sh
+Environment=ODR_HOME=/var/lib/qa-army-odr
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/qa-army/source/node_modules/.bin/odr sweep
+TimeoutStartSec=90
+UMask=0077
+LimitCORE=0
+MemorySwapMax=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+TemporaryFileSystem=/tmp /var/tmp
+StandardOutput=null
+StandardError=null
