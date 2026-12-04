@@ -19,6 +19,7 @@ import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-
 import { baseVerificationId, type DynamicSubject, type DynamicValidation, validateDynamic } from './dynamic-validation.ts';
 import type { PrCheckActivities } from './pr-check-activities.ts';
 import { PRIORITY, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
+import { type PrCheckFixLink, requestVerifiedFixes, type VerifiedFixOptIn } from './verified-fix-trigger.ts';
 import type { testRunWorkflow } from './workflows.ts';
 
 export const PR_CHECK_WORKFLOW_TYPE = 'prCheckWorkflow';
@@ -69,6 +70,12 @@ export interface PrCheckInput {
   basePreviewUrl?: string | null;
   /** planPrCheck's dynamicSubjects, plus each saved toAuthor Test with its distinguishingAssertion. */
   dynamicSubjects?: DynamicSubject[];
+  /**
+   * The Workspace's Verified Fix consent (verified-fix-trigger.ts, behind VERIFIED_FIX_PATCH). Optional,
+   * so earlier starts still decode. Opted in: after the children end, each FAILED child with a judged
+   * FAILED assertion gets one fix job; the check's conclusion does not change.
+   */
+  verifiedFix?: VerifiedFixOptIn;
 }
 
 /** A repeat delivery of the event that started the check (Signal-With-Start). */
@@ -133,6 +140,13 @@ export interface AssertionResult {
   evaluated: boolean;
   /** The evidence name of the frame the judge was sent. */
   judgedFrame: string | null;
+  /**
+   * The saved Test step this assertion is: `position:{position}`, the Verified Fix job's assertion_step_id.
+   * The saved Test has no step IDs, so the position names the step. Unset in items read before L2.
+   */
+  stepId?: string;
+  /** 0-based index of the step in the saved Test revision's steps (the fix job's assertion_position). */
+  position?: number;
 }
 
 export interface PrCheckItem {
@@ -152,6 +166,8 @@ export interface PrCheckItem {
   engine: EngineReceipt | null;
   /** True once the child ended and its Run was read (or the Test was refused); false while it runs. */
   ended?: boolean;
+  /** The Verified Fix job this FAILED item requested, when the Workspace opted in (verified-fix-trigger.ts). */
+  fix?: PrCheckFixLink;
 }
 
 export interface PrCheckSummary {
@@ -212,6 +228,8 @@ export const PR_CHECK_CONTRACT_PATCH = 'prcheck-l1-contract';
 
 /** Differential acceptance (base children, wallet-free base Runs, head plus base under the cap, dynamicValidated). */
 export const DYNAMIC_DIFFERENTIAL_PATCH = 'prcheck-dynamic-differential';
+/** The Verified Fix trigger at the check's normal end (only a check that carries verifiedFix records it). */
+export const VERIFIED_FIX_PATCH = 'prcheck-verified-fix';
 
 const emptyItem = (base: Pick<PrCheckItem, 'testId' | 'revision' | 'coverage' | 'childWorkflowId'>, rest: Partial<PrCheckItem> = {}): PrCheckItem => ({
   ...base,
@@ -388,6 +406,8 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   const summary = summarize('TERMINAL');
   // A Dynamic item that fails differential acceptance leaves the plan INCOMPLETE: the check is not green.
   if (dynamicValidation && !dynamicValidation.dynamicValidated && summary.conclusion === 'success') summary.conclusion = 'action_required';
+  // Seat 4's seam: fix jobs for FAILED items, each linked on its item; the conclusion is unchanged.
+  if (input.verifiedFix !== undefined && patched(VERIFIED_FIX_PATCH)) await requestVerifiedFixes(input, input.verifiedFix, summary);
   await control.publishPrCheck(summary);
   return summary;
 }
