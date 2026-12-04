@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 QA.army
 #
 # Targets:
@@ -14,7 +14,7 @@ ARG NGINX_IMAGE=nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e854684
 
 FROM ${NODE_IMAGE} AS manifests
 WORKDIR /srv/qa-army
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json LICENSE ./
 COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
 COPY apps/ui/package.json apps/ui/
@@ -53,7 +53,7 @@ COPY docker/loopback-forward.mjs docker/worker-entrypoint.sh ./docker/
 ARG QA_ARMY_REVISION=unknown
 LABEL org.opencontainers.image.title="QA.army runtime" \
       org.opencontainers.image.source="https://github.com/QA-army/qa.army" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.revision="${QA_ARMY_REVISION}"
 USER node
 EXPOSE 4400
@@ -79,7 +79,7 @@ COPY packages ./packages
 ARG QA_ARMY_REVISION=unknown
 LABEL org.opencontainers.image.title="QA.army PR check worker" \
       org.opencontainers.image.source="https://github.com/QA-army/qa.army" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.revision="${QA_ARMY_REVISION}"
 USER node
 CMD ["node", "packages/workflow/src/pr-check-worker.ts"]
@@ -139,9 +139,11 @@ server {
 EOF
 COPY --from=ui-build /srv/qa-army/apps/ui/dist /usr/share/nginx/qa-army
 COPY docs/quickstart/sample-app /usr/share/nginx/sample-app
+COPY LICENSE /usr/share/nginx/qa-army/LICENSE
+COPY packages/receipt/LICENSE /usr/share/nginx/qa-army/LICENSE-MIT
 ARG QA_ARMY_REVISION=unknown
 LABEL org.opencontainers.image.title="QA.army web UI" \
       org.opencontainers.image.source="https://github.com/QA-army/qa.army" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.revision="${QA_ARMY_REVISION}"
 EXPOSE 8080 8081

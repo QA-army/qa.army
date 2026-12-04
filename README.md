@@ -182,11 +182,11 @@ The [self-host verification record](docs/verification.md) lists the exact comman
 
 Not verified here: Midscene inference with a real vision model, native mobile device leases inside Compose, and multi-user or remote deployment.
 
-## Why `qa.army` is MIT
+## The self-hosted platform
 
 Teams adopting coding agents write features faster than selector-based test suites can keep up. Existing plain-language QA tools force a bad trade: source-available/FSL local restrictions, per-seat CLI fees, fragile single-process scripts that lose evidence on crash, or $500/month entry minimums.
 
-`QA-army/qa.army` gives every developer a 100% MIT local verification platform assembled from battle-tested open components rather than reinvented plumbing:
+`QA-army/qa.army` brings these open-source components together for local verification.
 
 | Layer | Open-source stack in `QA-army/qa.army` | What it solves |
 | --- | --- | --- |
@@ -208,7 +208,7 @@ Teams adopting coding agents write features faster than selector-based test suit
 
 | Rung | Surface | Included | Price |
 | --- | --- | --- | --- |
-| **Rung 0 — Open Source** | **`QA-army/qa.army`** + **`open-device-router`** | Full local UI, Temporal durability, local memory, `e2e`/`Midscene` runners, `odr` `$0` device routing, unlimited local tests & runs (bring your own model key) | **$0 forever (MIT)** |
+| **Rung 0 — Open Source** | **`QA-army/qa.army`** + **`open-device-router`** | Full local UI, Temporal durability, local memory, `e2e`/`Midscene` runners, `odr` `$0` device routing, unlimited local tests & runs (bring your own model key) | **$0 forever** |
 | **Rung 1 — Cloud Free** | [qa.army](https://www.qa.army/pricing) Free | **10 saved Tests + 100 one-time Cloud Runs** (no card, pauses cleanly at `0`), GitHub PR checks, `@qa.army` signup/verification test inboxes | **$0** |
 | **Rung 2 — Cloud Team** | [qa.army](https://www.qa.army/pricing) Starter / Pro | Unlimited saved Tests & unlimited seats (`$0` seat tax), `100` or `500` shared Runs/mo, protected Vercel preview checks, memory triage, human-reviewed draft fix PRs (rollout) | **$39/mo** · **$149/mo** |
 | **Rung 3 — Dedicated Agent** | [qa.army](https://www.qa.army/pricing) Dedicated | `2,000` Runs/mo + isolated 24/7 cloud agent host, production-signal scout loop, dedicated SMS/OTP numbers, SSO | **$499/mo** |
@@ -233,16 +233,16 @@ qa.army/
 ├── Dockerfile        # Runtime (API + worker) and UI images
 ├── SOUL.md           # Mission and judgment contract
 ├── AGENTS.md         # Coding-agent and contributor engineering rules
-└── LICENSE           # MIT
+└── LICENSE           # GNU AGPL version 3
 ```
 
 ## Contributing & agent rules
 
-Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md) before opening a pull request. Every dependency in this repository must carry a permissive license compatible with MIT redistribution (`MIT`, `Apache-2.0`, `BSD`, `ISC`, or `PostgreSQL`).
+Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md) before opening a pull request. Runtime dependencies must carry a permissive license (`MIT`, `Apache-2.0`, `BSD`, `ISC`, or `PostgreSQL`).
 
 ## License
 
-QA.army's own code is [MIT](LICENSE). Third-party components keep their own licenses. See [docs/third-party-notices.md](docs/third-party-notices.md).
+Copyright © 2026 QA.army. The self-hosted platform is licensed under the [GNU Affero General Public License version 3 only](LICENSE) (`AGPL-3.0-only`). OpenDeviceRouter is licensed separately under MIT. Individually licensed files and dependencies retain their notices. See the [third-party notices](docs/third-party-notices.md).
 
 Built by [Perirun](https://perirun.com) and maintained by [QA.army](https://www.qa.army/).
 
