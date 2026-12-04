@@ -10,6 +10,7 @@ mkdir -p "$proof_dir"
 CANDIDATE_SHA="$(git rev-parse HEAD)"
 QA_ARMY_PROJECT="qa-pglite-$(python3 -c 'from uuid import uuid4; print(uuid4().hex)')"
 export CANDIDATE_SHA QA_ARMY_PROJECT
+export COMPOSE_PROJECT_NAME="$QA_ARMY_PROJECT"
 export COMPOSE_DISABLE_ENV_FILE=1
 export QA_ARMY_REVISION="$CANDIDATE_SHA" QA_ARMY_IMAGE_TAG="$QA_ARMY_PROJECT" QA_ARMY_WORKSPACE_ID=local
 export QA_ARMY_API_PORT=0 QA_ARMY_UI_PORT=0 QA_ARMY_TEMPORAL_UI_PORT=0 QA_ARMY_SAMPLE_PORT=0
@@ -22,7 +23,14 @@ json.dump({"services": {name: {"dns": ["127.0.0.1"]} for name in services},
            "networks": {"default": {"internal": True}}}, sys.stdout)
 ' > "$proof_dir/isolated.json"
 export COMPOSE_FILE="$COMPOSE_FILE:$proof_dir/isolated.json"
-cleanup() { docker compose down --volumes --remove-orphans; }
+cleanup() {
+  docker compose down --volumes --remove-orphans
+  for repository in qa-army-runtime qa-army-ui qa-army-pglite; do
+    if docker image inspect "$repository:$QA_ARMY_IMAGE_TAG" >/dev/null 2>&1; then
+      docker image rm "$repository:$QA_ARMY_IMAGE_TAG" >/dev/null
+    fi
+  done
+}
 trap cleanup EXIT
 docker compose up --detach --build --wait
 docker compose ps --all > "$proof_dir/services.txt"
