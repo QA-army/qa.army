@@ -13,7 +13,7 @@
 // Workflow sandbox rules, as workflows.ts: no Node, no I/O, no clocks; activities are types only.
 // Child workflows, IDs and parent close policy: https://docs.temporal.io/child-workflows ,
 // https://docs.temporal.io/parent-close-policy , https://docs.temporal.io/workflow-execution/workflowid-runid
-import { CancellationScope, defineSignal, isCancellation, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
+import { CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
 import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
 import { baseVerificationId, type DynamicSubject, type DynamicValidation, validateDynamic } from './dynamic-validation.ts';
@@ -76,6 +76,12 @@ export interface PrCheckInput {
    * FAILED assertion gets one fix job; the check's conclusion does not change.
    */
   verifiedFix?: VerifiedFixOptIn;
+  /**
+   * Open parents of the same PR this check replaces (an older head's prCheck workflow IDs). Behind
+   * SUPERSESSION_PATCH the parent signals each prSuperseded before its first publication; one that
+   * already closed is recorded and left alone.
+   */
+  supersedes?: string[];
 }
 
 /** A repeat delivery of the event that started the check (Signal-With-Start). */
@@ -84,6 +90,22 @@ export interface PrEvent {
   headSha: string;
 }
 export const prEventSignal = defineSignal<[PrEvent]>('prEvent');
+
+/**
+ * A newer head replaced this check's head. Sent by the new head's parent (input.supersedes), or implied
+ * by a prEvent whose headSha is not the head this check is bound to. The open parent winds down: its
+ * children are asked to cancel, each runs its own cleanup (Test Account release, device sweep), and the
+ * parent publishes CANCELLED to its own head only.
+ */
+export interface PrSuperseded {
+  headSha: string;
+  /** The verification and parent that replaced this one, when it was a parent's signal. */
+  verificationId: string | null;
+  workflowId: string | null;
+  /** The delivery, when it was a prEvent. */
+  deliveryHash: string | null;
+}
+export const prSupersededSignal = defineSignal<[PrSuperseded]>('prSuperseded');
 
 /** Which publication this is: before any child, after each child ends, and the verdict. */
 export type PrCheckPhase = 'STARTED' | 'PROGRESS' | 'TERMINAL';
@@ -194,6 +216,10 @@ export interface PrCheckSummary {
   baseItems?: PrCheckItem[];
   /** Differential acceptance of the Dynamic items, at TERMINAL. dynamicValidated false turns success into action_required. */
   dynamicValidation?: DynamicValidation;
+  /** Set when a newer head replaced this check's head while it ran. headSha above stays this check's own. */
+  supersededBy?: PrSuperseded;
+  /** The older parents this check signalled (input.supersedes): signalled false when one had already closed. */
+  superseded?: { workflowId: string; signalled: boolean; detail: string | null }[];
 }
 
 /** What publishPrCheck reports back: Seat 2's GitHub check run, or the stub's refusal to claim one. */
@@ -230,6 +256,8 @@ export const PR_CHECK_CONTRACT_PATCH = 'prcheck-l1-contract';
 export const DYNAMIC_DIFFERENTIAL_PATCH = 'prcheck-dynamic-differential';
 /** The Verified Fix trigger at the check's normal end (only a check that carries verifiedFix records it). */
 export const VERIFIED_FIX_PATCH = 'prcheck-verified-fix';
+/** Supersession by a newer head (prSuperseded, or a prEvent on another head). Every new check records it. */
+export const SUPERSESSION_PATCH = 'prcheck-supersession';
 
 const emptyItem = (base: Pick<PrCheckItem, 'testId' | 'revision' | 'coverage' | 'childWorkflowId'>, rest: Partial<PrCheckItem> = {}): PrCheckItem => ({
   ...base,
@@ -247,13 +275,42 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   // Repeat deliveries of the starting event (Signal-With-Start on an open parent) are recorded and
   // de-duplicated; the check already in progress answers them.
   const deliveries = new Set<string>(input.deliveryHash ? [input.deliveryHash] : []);
+  // Supersession: a request is kept even if it arrives before the patch is known; it acts only behind
+  // SUPERSESSION_PATCH, by cancelling the scope the children run in (never the parent's own scope).
+  let supersession = false;
+  let boundHead = input.headSha;
+  let supersededBy: PrSuperseded | undefined;
+  const work = new CancellationScope();
+  const supersede = (by: PrSuperseded) => {
+    if (supersededBy || !by.headSha || by.headSha === boundHead) return;
+    supersededBy = by;
+    if (supersession) work.cancel();
+  };
   setHandler(prEventSignal, (event: PrEvent) => {
     deliveries.add(event.deliveryHash);
+    if (supersession) supersede({ headSha: event.headSha, verificationId: null, workflowId: null, deliveryHash: event.deliveryHash });
   });
+  setHandler(prSupersededSignal, (by: PrSuperseded) => supersede(by));
 
   if (!patched(PR_CHECK_CONTRACT_PATCH)) return l0PrCheck(input);
+  supersession = patched(SUPERSESSION_PATCH);
+  if (supersession && supersededBy) work.cancel();
 
   const target = await control.resolvePrTarget(input);
+  boundHead = target.headSha;
+  // The older heads' open parents for this PR are told before this check's first publication.
+  const superseded: NonNullable<PrCheckSummary['superseded']> = [];
+  if (supersession) {
+    for (const workflowId of input.supersedes ?? []) {
+      if (workflowId === workflowInfo().workflowId) continue;
+      try {
+        await getExternalWorkflowHandle(workflowId).signal(prSupersededSignal, { headSha: target.headSha, verificationId: input.verificationId, workflowId: workflowInfo().workflowId, deliveryHash: null });
+        superseded.push({ workflowId, signalled: true, detail: null });
+      } catch (error) {
+        superseded.push({ workflowId, signalled: false, detail: (error as Error | null)?.message ?? String(error) });
+      }
+    }
+  }
   const items: PrCheckItem[] = [];
   const baseItems: PrCheckItem[] = [];
   let dynamicValidation: DynamicValidation | undefined;
@@ -280,6 +337,8 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
       items: list,
       ...(differential ? { baseItems } : {}),
       ...(dynamicValidation ? { dynamicValidation } : {}),
+      ...(supersededBy && supersession ? { supersededBy } : {}),
+      ...(superseded.length > 0 ? { superseded } : {}),
     };
   };
 
@@ -320,79 +379,96 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   }
   await control.publishPrCheck(summarize('STARTED'));
 
+  // Every child ends somewhere this parent can wait for it (a superseded check waits for their cleanup).
+  const childEnds: Promise<unknown>[] = [];
   try {
-    const started: { item: PrCheckItem; done: Promise<unknown> }[] = [];
-    for (const item of items) {
-      const test = tests.find((t) => t.testId === item.testId)!;
-      const admitted = await control.admitPrCheckRun({ check: input, target, test });
-      if (!admitted.admitted) {
-        Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
-        continue;
+    await work.run(async () => {
+      const started: { item: PrCheckItem; done: Promise<unknown> }[] = [];
+      for (const item of items) {
+        const test = tests.find((t) => t.testId === item.testId)!;
+        const admitted = await control.admitPrCheckRun({ check: input, target, test });
+        if (!admitted.admitted) {
+          Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
+          continue;
+        }
+        item.runId = admitted.runId;
+        const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+          workflowId: item.childWorkflowId,
+          taskQueue: RUNS_QUEUE,
+          args: [admitted.childInput],
+          parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+          priority: { priorityKey: PRIORITY.prGate },
+          memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: input.verificationId, runId: admitted.runId },
+        });
+        // A child that ends in a failure or a cancel still has its Run record: the read below decides.
+        started.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
+        childEnds.push(started[started.length - 1]!.done);
       }
-      item.runId = admitted.runId;
-      const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
-        workflowId: item.childWorkflowId,
-        taskQueue: RUNS_QUEUE,
-        args: [admitted.childInput],
-        parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
-        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
-        priority: { priorityKey: PRIORITY.prGate },
-        memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: input.verificationId, runId: admitted.runId },
-      });
-      // A child that ends in a failure or a cancel still has its Run record: the read below decides.
-      started.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
-    }
 
-    // Each child as it ends, in the order they end: its Run read back, then a PROGRESS publication.
-    const pending = new Set(started);
-    while (pending.size > 0) {
-      const next = await Promise.race([...pending].map((s) => s.done.then((ended) => ({ s, ended }))));
-      pending.delete(next.s);
-      const read = await control.readPrCheckRun({ teamId: input.teamId, runId: next.s.item.runId!, testId: next.s.item.testId, childEnded: next.ended as 'completed' | 'failed' });
-      Object.assign(next.s.item, read, { ended: true });
-      if (pending.size > 0) await control.publishPrCheck(summarize('PROGRESS'));
-    }
+      // Each child as it ends, in the order they end: its Run read back, then a PROGRESS publication.
+      const pending = new Set(started);
+      while (pending.size > 0) {
+        const next = await Promise.race([...pending].map((s) => s.done.then((ended) => ({ s, ended }))));
+        pending.delete(next.s);
+        const read = await control.readPrCheckRun({ teamId: input.teamId, runId: next.s.item.runId!, testId: next.s.item.testId, childEnded: next.ended as 'completed' | 'failed' });
+        Object.assign(next.s.item, read, { ended: true });
+        if (pending.size > 0) await control.publishPrCheck(summarize('PROGRESS'));
+      }
 
-    if (differential) {
-      // Base children only after every head child has ended. A base Run is uncharged (chargeable: false).
-      if (baseCheck) {
-        const baseTarget: PrTarget = { ...target, headSha: baseCheck.headSha, previewUrl: baseCheck.previewUrl, resolvedBy: `${target.resolvedBy}:base` };
-        const baseStarted: { item: PrCheckItem; done: Promise<'completed' | 'failed'> }[] = [];
-        for (const item of baseItems) {
-          const test = baseTests.find((t) => t.testId === item.testId)!;
-          const admitted = await control.admitPrCheckRun({ check: baseCheck, target: baseTarget, test, chargeable: false });
-          if (!admitted.admitted) {
-            Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
-            continue;
+      if (differential) {
+        // Base children only after every head child has ended. A base Run is uncharged (chargeable: false).
+        if (baseCheck) {
+          const baseTarget: PrTarget = { ...target, headSha: baseCheck.headSha, previewUrl: baseCheck.previewUrl, resolvedBy: `${target.resolvedBy}:base` };
+          const baseStarted: { item: PrCheckItem; done: Promise<'completed' | 'failed'> }[] = [];
+          for (const item of baseItems) {
+            const test = baseTests.find((t) => t.testId === item.testId)!;
+            const admitted = await control.admitPrCheckRun({ check: baseCheck, target: baseTarget, test, chargeable: false });
+            if (!admitted.admitted) {
+              Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
+              continue;
+            }
+            item.runId = admitted.runId;
+            const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+              workflowId: item.childWorkflowId,
+              taskQueue: RUNS_QUEUE,
+              args: [admitted.childInput],
+              parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+              workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+              priority: { priorityKey: PRIORITY.prGate },
+              memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: baseCheck.verificationId, runId: admitted.runId, side: 'base' },
+            });
+            baseStarted.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
+            childEnds.push(baseStarted[baseStarted.length - 1]!.done);
           }
-          item.runId = admitted.runId;
-          const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
-            workflowId: item.childWorkflowId,
-            taskQueue: RUNS_QUEUE,
-            args: [admitted.childInput],
-            parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
-            workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
-            priority: { priorityKey: PRIORITY.prGate },
-            memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: baseCheck.verificationId, runId: admitted.runId, side: 'base' },
-          });
-          baseStarted.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
+          for (const { item, done } of baseStarted) {
+            const read = await control.readPrCheckRun({ teamId: input.teamId, runId: item.runId!, testId: item.testId, childEnded: await done });
+            Object.assign(item, read, { ended: true });
+          }
         }
-        for (const { item, done } of baseStarted) {
-          const read = await control.readPrCheckRun({ teamId: input.teamId, runId: item.runId!, testId: item.testId, childEnded: await done });
-          Object.assign(item, read, { ended: true });
-        }
+        dynamicValidation = validateDynamic({
+          verificationId: input.verificationId,
+          attempt: input.attempt,
+          head: { sha: target.headSha, previewUrl: target.previewUrl },
+          base: baseCheck ? { sha: baseCheck.headSha, previewUrl: baseCheck.previewUrl } : null,
+          subjects: input.dynamicSubjects!,
+          headItems: items.filter((i) => i.coverage === 'dynamic'),
+          baseItems,
+        });
       }
-      dynamicValidation = validateDynamic({
-        verificationId: input.verificationId,
-        attempt: input.attempt,
-        head: { sha: target.headSha, previewUrl: target.previewUrl },
-        base: baseCheck ? { sha: baseCheck.headSha, previewUrl: baseCheck.previewUrl } : null,
-        subjects: input.dynamicSubjects!,
-        headItems: items.filter((i) => i.coverage === 'dynamic'),
-        baseItems,
-      });
-    }
+    });
   } catch (error) {
+    if (isCancellation(error) && supersededBy && supersession && !CancellationScope.current().consideredCancelled) {
+      // Superseded (the parent itself was not cancelled): each child was asked to cancel with the work
+      // scope and runs its own finally (releaseUser, sweepDevice); wait for every one to end, then report
+      // CANCELLED to this check's own head. The new head's check is another parent and publication.
+      const by = supersededBy;
+      await Promise.all(childEnds);
+      for (const item of [...items, ...baseItems]) if (!item.ended) Object.assign(item, { status: 'CANCELLED', reason: `SUPERSEDED: head ${by.headSha} replaced head ${target.headSha} before this Test ended`, ended: true });
+      const cancelled = summarize('TERMINAL');
+      await control.publishPrCheck(cancelled);
+      return cancelled;
+    }
     if (isCancellation(error)) {
       // A cancelled check never sticks at in progress: what ended keeps its verdict, the rest is CANCELLED.
       await CancellationScope.nonCancellable(async () => {
