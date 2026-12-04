@@ -1,0 +1,17 @@
+{
+  "name": "qa-army-soldier-tools",
+  "private": true,
+  "dependencies": {
+    "@e2e-dev/acp": "0.1.4",
+    "@e2e-dev/browser-run": "0.1.1",
+    "@e2e-dev/browserstack": "0.1.1",
+    "@e2e-dev/core": "0.25.0",
+    "@e2e-dev/decision": "0.3.4",
+    "@e2e-dev/mobile": "0.12.9",
+    "@e2e-dev/web": "0.17.0",
+    "@modelcontextprotocol/server": "file:../../../node_modules/@modelcontextprotocol/server",
+    "e2e": "0.25.0",
+    "pnpm": "12.11.2",
+    "tsx": "4.23.15"
+  }
+}

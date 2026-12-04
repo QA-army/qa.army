@@ -1,0 +1,39 @@
+[Unit]
+Description=QA.army Temporal Soldier
+Requires=qa-army-odr-sweep.service
+After=network-online.target qa-army-odr-sweep.service
+
+[Service]
+Type=exec
+User=qa-army-soldier
+Group=qa-army-soldier
+EnvironmentFile=/etc/qa-army/temporal.conf
+Environment=TEMPORAL_TASK_QUEUE=qa-army-soldier
+Environment=TEMPORAL_TLS=true
+Environment=ODR_HOME=/var/lib/qa-army-odr
+Environment=HOME=/run/qa-army-soldier
+Environment=HERMES_HOME=/run/qa-army-soldier/hermes
+Environment=PATH=/opt/qa-army/hermes/bin:/opt/qa-army/source/infra/soldier/tools/node_modules/.bin:/opt/qa-army/source/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/run/qa-army-soldier
+RuntimeDirectory=qa-army-soldier
+RuntimeDirectoryMode=0700
+StateDirectory=qa-army-odr
+StateDirectoryMode=0700
+LoadCredential=temporal-api-key:/run/qa-army-identity/temporal-api-key.sock
+LoadCredential=database-url:/run/qa-army-identity/database-url.sock
+ExecStart=/opt/qa-army/source/infra/soldier/start.sh
+KillSignal=SIGTERM
+TimeoutStopSec=40
+UMask=0077
+LimitCORE=0
+MemorySwapMax=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+TemporaryFileSystem=/tmp /var/tmp
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
