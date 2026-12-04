@@ -42,6 +42,21 @@ for id in $(docker compose ps -q); do
     [[ "$(docker network inspect "$net" --format '{{.Internal}}')" = true ]]
   done
 done
+# Query through each service's own configured connection before admitting the Run.
+for service in api worker; do
+  docker compose exec -T "$service" node --input-type=module -e '
+    import pg from "pg";
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const {rows: [{build}]} = await client.query("SELECT version() AS build");
+      if (!build.includes("(PGlite 0.6.1)") || !build.includes("wasm32-")) {
+        throw new Error("Expected a PGlite 0.6.1 application store");
+      }
+      console.log(build);
+    } finally { await client.end(); }
+  ' > "$proof_dir/$service-database.txt"
+done
 image="qa-army-runtime:$QA_ARMY_IMAGE_TAG"
 user="$(id -u):$(id -g)"
 client() {
