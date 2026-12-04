@@ -13,7 +13,7 @@
 // Workflow sandbox rules, as workflows.ts: no Node, no I/O, no clocks; activities are types only.
 // Child workflows, IDs and parent close policy: https://docs.temporal.io/child-workflows ,
 // https://docs.temporal.io/parent-close-policy , https://docs.temporal.io/workflow-execution/workflowid-runid
-import { ParentClosePolicy, proxyActivities, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
+import { CancellationScope, defineSignal, isCancellation, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
 import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
 import type { PrCheckActivities } from './pr-check-activities.ts';
@@ -37,6 +37,10 @@ export interface PrCheckTest {
 
 /** The parent's only argument. Its workflow ID is the verification's (prCheckWorkflowId). */
 export interface PrCheckInput {
+  /** Who the check acts for (the GitHub App event's actor); carried into every published summary. */
+  actorId: string;
+  /** The signed delivery that started this check; repeat deliveries arrive as prEvent signals and are de-duplicated by it. */
+  deliveryHash: string;
   /** The Workspace (the reference's team) and Project that own the Tests and Runs. */
   teamId: string;
   projectId: string;
@@ -47,8 +51,24 @@ export interface PrCheckInput {
   verificationId: string;
   /** 1-based; an explicit rerun is a new attempt of the same verification. */
   attempt: number;
+  /**
+   * Every selected Test, Regression and Dynamic alike (coverage says which). This parent is the only
+   * place that admits and runs them for an enrolled Project. More than PR_CHECK_MAX_TESTS is refused
+   * up front, never cut. No secret here or anywhere in history: a Vercel bypass is fetched by the
+   * child's activities at attempt time.
+   */
   tests: PrCheckTest[];
 }
+
+/** A repeat delivery of the event that started the check (Signal-With-Start). */
+export interface PrEvent {
+  deliveryHash: string;
+  headSha: string;
+}
+export const prEventSignal = defineSignal<[PrEvent]>('prEvent');
+
+/** Which publication this is: before any child, after each child ends, and the verdict. */
+export type PrCheckPhase = 'STARTED' | 'PROGRESS' | 'TERMINAL';
 
 /** The exact head and preview the check is bound to (resolvePrTarget). */
 export interface PrTarget {
@@ -64,6 +84,11 @@ export interface AdmitPrCheckRunInput {
   check: PrCheckInput;
   target: PrTarget;
   test: PrCheckTest;
+}
+
+/** The admission port's idempotency key: one canonical Run per verification, Test and attempt. */
+export function prCheckAdmissionKey(verificationId: string, testId: string, attempt: number): string {
+  return `pr:${verificationId}:${testId}:${attempt}`;
 }
 
 /** A canonical Run ready for its child, or the reason the Test can't run on this check. */
@@ -112,9 +137,16 @@ export interface PrCheckItem {
   /** Evidence names of the Run's replay: the MP4 and the engine's original recording. */
   replay: { video: string | null; original: string | null; sha256: string | null };
   engine: EngineReceipt | null;
+  /** True once the child ended and its Run was read (or the Test was refused); false while it runs. */
+  ended?: boolean;
 }
 
 export interface PrCheckSummary {
+  /** STARTED, PROGRESS (after each child) or TERMINAL. publishPrCheck is idempotent on (verificationId, attempt, phase, ended). */
+  phase?: PrCheckPhase;
+  /** How many items have ended: PROGRESS publications are told apart by it. */
+  ended?: number;
+  actorId?: string;
   workflowId: string;
   verificationId: string;
   attempt: number;
@@ -122,9 +154,10 @@ export interface PrCheckSummary {
   prNumber: number;
   headSha: string;
   previewUrl: string;
-  /** Worst first (FAILED > ERROR > CANCELLED > MOCKED > FLAKY > PASSED); empty is ERROR. */
+  /** Worst first (FAILED > ERROR > CANCELLED > MOCKED > FLAKY > PASSED); empty is ERROR. Over ended items only before TERMINAL. */
   aggregate: RunStatus;
-  conclusion: 'success' | 'failure' | 'action_required' | 'cancelled';
+  /** The gate's conclusion; null before TERMINAL, so no publication claims a verdict early. */
+  conclusion: 'success' | 'failure' | 'action_required' | 'cancelled' | null;
   counts: Partial<Record<RunStatus, number>>;
   byCoverage: Record<Coverage, Partial<Record<RunStatus, number>>>;
   items: PrCheckItem[];
@@ -153,7 +186,133 @@ const control = proxyActivities<PrCheckActivities>({
   retry: { maximumAttempts: 5 },
 });
 
+/**
+ * The L1 contract (actorId, phased publication, refusal over the cap, cancellation publication) is
+ * behind this patch, so an L0 history (one publish at the end, a silent cap) still replays
+ * (https://docs.temporal.io/develop/typescript/versioning#patching).
+ */
+export const PR_CHECK_CONTRACT_PATCH = 'prcheck-l1-contract';
+
+const emptyItem = (base: Pick<PrCheckItem, 'testId' | 'revision' | 'coverage' | 'childWorkflowId'>, rest: Partial<PrCheckItem> = {}): PrCheckItem => ({
+  ...base,
+  runId: null,
+  status: 'ERROR',
+  verdict: null,
+  reason: null,
+  assertions: [],
+  replay: { video: null, original: null, sha256: null },
+  engine: null,
+  ...rest,
+});
+
 export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSummary> {
+  // Repeat deliveries of the starting event (Signal-With-Start on an open parent) are recorded and
+  // de-duplicated; the check already in progress answers them.
+  const deliveries = new Set<string>(input.deliveryHash ? [input.deliveryHash] : []);
+  setHandler(prEventSignal, (event: PrEvent) => {
+    deliveries.add(event.deliveryHash);
+  });
+
+  if (!patched(PR_CHECK_CONTRACT_PATCH)) return l0PrCheck(input);
+
+  const target = await control.resolvePrTarget(input);
+  const items: PrCheckItem[] = [];
+  const summarize = (phase: PrCheckPhase, list: PrCheckItem[] = items): PrCheckSummary => {
+    const ended = list.filter((i) => i.ended);
+    const aggregate = aggregateStatus((phase === 'TERMINAL' ? list : ended).map((i) => i.status));
+    return {
+      phase,
+      ended: ended.length,
+      actorId: input.actorId,
+      workflowId: workflowInfo().workflowId,
+      verificationId: input.verificationId,
+      attempt: input.attempt,
+      repo: target.repo,
+      prNumber: target.prNumber,
+      headSha: target.headSha,
+      previewUrl: target.previewUrl,
+      aggregate,
+      conclusion: phase === 'TERMINAL' ? checkConclusion(aggregate) : null,
+      counts: count(phase === 'TERMINAL' ? list : ended),
+      byCoverage: { regression: count(list.filter((i) => i.coverage === 'regression' && (phase === 'TERMINAL' || i.ended))), dynamic: count(list.filter((i) => i.coverage === 'dynamic' && (phase === 'TERMINAL' || i.ended))) },
+      items: list,
+    };
+  };
+
+  // Seam: Seat 4's planPrCheck activity moves selection into the parent here, behind a patch of its own.
+  const tests = input.tests;
+
+  // Over the cap: the whole check is refused up front, every Test named, none dropped and none run.
+  if (tests.length > PR_CHECK_MAX_TESTS) {
+    for (const test of tests) {
+      items.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: test.coverage, childWorkflowId: childWorkflowId(input.verificationId, test.testId, input.attempt) }, {
+        reason: `TOO_MANY_TESTS: ${tests.length} Tests selected; one check runs at most ${PR_CHECK_MAX_TESTS}`,
+        ended: true,
+      }));
+    }
+    const refused = summarize('TERMINAL');
+    await control.publishPrCheck(refused);
+    return refused;
+  }
+
+  for (const test of tests) {
+    const id = childWorkflowId(input.verificationId, test.testId, input.attempt);
+    items.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: test.coverage, childWorkflowId: id }, { ended: false }));
+  }
+  await control.publishPrCheck(summarize('STARTED'));
+
+  try {
+    const started: { item: PrCheckItem; done: Promise<unknown> }[] = [];
+    for (const item of items) {
+      const test = tests.find((t) => t.testId === item.testId)!;
+      const admitted = await control.admitPrCheckRun({ check: input, target, test });
+      if (!admitted.admitted) {
+        Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
+        continue;
+      }
+      item.runId = admitted.runId;
+      const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+        workflowId: item.childWorkflowId,
+        taskQueue: RUNS_QUEUE,
+        args: [admitted.childInput],
+        parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+        priority: { priorityKey: PRIORITY.prGate },
+        memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: input.verificationId, runId: admitted.runId },
+      });
+      // A child that ends in a failure or a cancel still has its Run record: the read below decides.
+      started.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
+    }
+
+    // Each child as it ends, in the order they end: its Run read back, then a PROGRESS publication.
+    const pending = new Set(started);
+    while (pending.size > 0) {
+      const next = await Promise.race([...pending].map((s) => s.done.then((ended) => ({ s, ended }))));
+      pending.delete(next.s);
+      const read = await control.readPrCheckRun({ teamId: input.teamId, runId: next.s.item.runId!, testId: next.s.item.testId, childEnded: next.ended as 'completed' | 'failed' });
+      Object.assign(next.s.item, read, { ended: true });
+      if (pending.size > 0) await control.publishPrCheck(summarize('PROGRESS'));
+    }
+  } catch (error) {
+    if (isCancellation(error)) {
+      // A cancelled check never sticks at in progress: what ended keeps its verdict, the rest is CANCELLED.
+      await CancellationScope.nonCancellable(async () => {
+        for (const item of items) if (!item.ended) Object.assign(item, { status: 'CANCELLED', reason: 'CANCELLED: the check was cancelled before this Test ended', ended: true });
+        await control.publishPrCheck(summarize('TERMINAL'));
+      });
+    }
+    throw error;
+  }
+
+  const summary = summarize('TERMINAL');
+  await control.publishPrCheck(summary);
+  return summary;
+}
+
+const count = (list: PrCheckItem[]) => list.reduce<Partial<Record<RunStatus, number>>>((acc, item) => ({ ...acc, [item.status]: (acc[item.status] ?? 0) + 1 }), {});
+
+/** The L0 parent, unchanged, for histories recorded before PR_CHECK_CONTRACT_PATCH. */
+async function l0PrCheck(input: PrCheckInput): Promise<PrCheckSummary> {
   const target = await control.resolvePrTarget(input);
   const tests = input.tests.slice(0, PR_CHECK_MAX_TESTS);
   const items: PrCheckItem[] = [];
@@ -178,7 +337,6 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
       priority: { priorityKey: PRIORITY.prGate },
       memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: input.verificationId },
     });
-    // A child that ends in a failure or a cancel still has its Run record: the read below decides.
     started.push({ item, done: child.result().catch((error: unknown) => error) });
   }
 
@@ -188,9 +346,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
     Object.assign(item, read);
   }
 
-  const statuses = items.map((item) => item.status);
-  const aggregate = aggregateStatus(statuses);
-  const count = (list: PrCheckItem[]) => list.reduce<Partial<Record<RunStatus, number>>>((acc, item) => ({ ...acc, [item.status]: (acc[item.status] ?? 0) + 1 }), {});
+  const aggregate = aggregateStatus(items.map((item) => item.status));
   const summary: PrCheckSummary = {
     workflowId: workflowInfo().workflowId,
     verificationId: input.verificationId,

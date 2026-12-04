@@ -94,6 +94,7 @@ for (const variant of ["good", "broken"]) {
   const headSha = await buildDigest(builds[variant]);
   const verificationId = `vrf-l0-${variant}-${headSha.slice(0, 12)}`;
   const input = {
+    actorId: "actor-pr-check-l0", deliveryHash: createHash("sha256").update(`delivery/${variant}/${headSha}`).digest("hex"),
     teamId, projectId: project.id, repo: "QA-army/pr-check-fixture", prNumber: variant === "good" ? 1 : 2, headSha, previewUrl: previewUrl(variant),
     verificationId, attempt: 1, tests: [{ testId: test.id, revision: test.updatedAt, coverage: "regression" }],
   };
@@ -102,8 +103,18 @@ for (const variant of ["good", "broken"]) {
   // A duplicate start of the same verification attempt starts nothing new.
   let duplicate = "started-twice";
   try { await client.start("prCheckWorkflow", { taskQueue: "qaarmy-runs", workflowId, args: [input] }); } catch (e) { duplicate = e instanceof WorkflowExecutionAlreadyStartedError ? "rejected" : String(e); }
-  verifications[variant] = { input, workflowId, handle, duplicate };
+  // The same delivery again, as the release owner sends it (Signal-With-Start): it signals the open parent.
+  const resent = await client.signalWithStart("prCheckWorkflow", { taskQueue: "qaarmy-runs", workflowId, args: [input], signal: "prEvent", signalArgs: [{ deliveryHash: input.deliveryHash, headSha }] });
+  verifications[variant] = { input, workflowId, handle, duplicate, resentRunId: resent.signaledRunId };
 }
+
+// More than PR_CHECK_MAX_TESTS selected: refused up front, every Test named, none run.
+const overCap = {
+  actorId: "actor-pr-check-l0", deliveryHash: "0".repeat(64), teamId, projectId: project.id, repo: "QA-army/pr-check-fixture", prNumber: 9,
+  headSha: await buildDigest(builds.good), previewUrl: previewUrl("good"), verificationId: `vrf-l1-overcap-${Date.now().toString(36)}`, attempt: 1,
+  tests: Array.from({ length: 11 }, (_, i) => ({ testId: `test-over-cap-${i + 1}`, revision: at, coverage: i % 2 ? "dynamic" : "regression" })),
+};
+const overCapHandle = await client.start("prCheckWorkflow", { taskQueue: "qaarmy-runs", workflowId: `prcheck/${overCap.verificationId}/1`, args: [overCap], workflowExecutionTimeout: "5 minutes" });
 
 const receipts = {};
 try {
@@ -132,12 +143,18 @@ try {
     await writeFile(join(dir, "child-history.json"), JSON.stringify(await child.fetchHistory(), null, 1));
     const { evidenceFacts, statusStamp, ...runRest } = run ?? {};
     receipts[variant] = {
-      parent: { workflowId: v.workflowId, runId: description.runId, status: description.status.name, duplicateStart: v.duplicate, historyEvents: history.parent },
+      parent: { workflowId: v.workflowId, runId: description.runId, status: description.status.name, duplicateStart: v.duplicate, resentRunId: v.resentRunId, historyEvents: history.parent },
       child: { workflowId: childId, runId: childDescription.runId, status: childDescription.status.name, parentWorkflowId: childDescription.raw?.workflowExecutionInfo?.parentExecution?.workflowId ?? null, historyEvents: history.child },
       summary, run: { ...runRest, statusStamp, evidenceFacts }, evidence: kept, replayProbe: probe,
     };
     await writeFile(join(dir, "receipt.json"), JSON.stringify(receipts[variant], null, 2));
   }
+  const overCapSummary = await overCapHandle.result();
+  const overCapHistory = await overCapHandle.fetchHistory();
+  receipts.overCap = { summary: overCapSummary, childStarts: overCapHistory.events.filter((e) => e.startChildWorkflowExecutionInitiatedEventAttributes).length, admissions: overCapHistory.events.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "admitPrCheckRun").length };
+  await mkdir(join(out, "over-cap"), { recursive: true });
+  await writeFile(join(out, "over-cap", "receipt.json"), JSON.stringify(receipts.overCap, null, 2));
+  await writeFile(join(out, "over-cap", "parent-history.json"), JSON.stringify(overCapHistory, null, 1));
 } finally {
   worker.kill("SIGINT");
   await connection.close();
@@ -150,6 +167,20 @@ const gi = g.summary.items[0], bi = b.summary.items[0];
 check(g.child.parentWorkflowId === g.parent.workflowId && b.child.parentWorkflowId === b.parent.workflowId, "each Run's testRunWorkflow is a child of its prCheckWorkflow");
 check(gi.childWorkflowId === `${g.summary.verificationId}/${test.id}/1`, "child workflow ID is verificationId/testId/attempt");
 check(g.parent.duplicateStart === "rejected" && b.parent.duplicateStart === "rejected", "a duplicate start of the same verification attempt is rejected");
+check(g.parent.resentRunId === g.parent.runId && b.parent.resentRunId === b.parent.runId, "a repeated delivery (Signal-With-Start) signals the same open parent execution");
+const publishes = async (variant) => {
+  const h = JSON.parse(await readFile(join(out, variant, "parent-history.json"), "utf8"));
+  const signals = h.events.filter((e) => e.workflowExecutionSignaledEventAttributes).length;
+  const phases = h.events.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "publishPrCheck").map((e) => JSON.parse(Buffer.from(e.activityTaskScheduledEventAttributes.input.payloads[0].data, "base64").toString()).phase);
+  return { signals, phases };
+};
+for (const variant of ["good", "broken"]) {
+  const p = await publishes(variant);
+  check(p.phases.join(",") === "STARTED,TERMINAL" && p.signals === 1, `${variant}: published STARTED then TERMINAL (${p.phases.join(",")}); the repeated delivery was one handled signal (${p.signals})`);
+}
+const oc = receipts.overCap;
+check(oc.summary.aggregate === "ERROR" && oc.summary.phase === "TERMINAL" && oc.summary.items.length === 11 && oc.summary.items.every((i) => i.reason?.startsWith("TOO_MANY_TESTS")) && oc.childStarts === 0 && oc.admissions === 0, `11 Tests are refused up front: ERROR, 11 items named, ${oc.admissions} admissions, ${oc.childStarts} children (conclusion ${oc.summary.conclusion})`);
+check(g.summary.actorId === "actor-pr-check-l0" && g.summary.phase === "TERMINAL", "the summary carries actorId and phase TERMINAL");
 check(gi.status === "PASSED" && g.summary.conclusion === "success", `good preview: Run ${gi.runId} PASSED, conclusion success (got ${gi.status}, ${g.summary.conclusion})`);
 check(bi.status === "FAILED" && b.summary.conclusion === "failure", `broken preview: Run ${bi.runId} FAILED, conclusion failure (got ${bi.status}, ${b.summary.conclusion})`);
 check(gi.runId !== bi.runId, "two distinct canonical Run IDs");

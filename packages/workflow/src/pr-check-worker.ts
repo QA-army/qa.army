@@ -20,8 +20,9 @@ import { lstat, mkdir, readlink, symlink, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { LocalChromiumFarm, previewBuild } from './devices/local-chromium/farm.ts';
+import { LocalChromiumFarm, pgidRecordingSpawn, previewBuild } from './devices/local-chromium/farm.ts';
 import { E2eDeviceEngine } from './runs/e2e/device-engine.ts';
+import { spawnRunner } from './runs/e2e/suite-engine.ts';
 import { LocalEvidenceStore } from './runs/evidence.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import { createActivities } from './temporal/activities.ts';
@@ -50,7 +51,7 @@ async function main(): Promise<void> {
   const e2eRoot = await webE2eRoot(workDir);
   const deviceSlots = Math.max(1, Math.min(10, Number(process.env.QA_ARMY_DEVICE_SLOTS ?? 1) || 1));
 
-  const farm = new LocalChromiumFarm({ projectDir: join(e2eRoot, 'e2e', 'mobile'), evidence });
+  const farm = new LocalChromiumFarm({ projectDir: join(e2eRoot, 'e2e', 'mobile'), evidence, workDir });
   const engine = new E2eDeviceEngine({
     e2eRoot,
     farm,
@@ -61,6 +62,8 @@ async function main(): Promise<void> {
     workDir,
     backend: 'PR preview',
     env: process.env,
+    // The reference runner, with its process group recorded so the farm can stop one a lost worker left running.
+    spawn: pgidRecordingSpawn(spawnRunner),
   });
   const { runFlow, ...control } = createActivities({
     store,

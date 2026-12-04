@@ -13,6 +13,7 @@ import { readStoredSteps, STEPS_FILE } from '../runs/steps.ts';
 import { VIDEO_FILE } from '../runs/e2e/evidence.ts';
 import { asEvidenceFacts, statusOfRun } from '../status/run-status.ts';
 import type { ProjectRecord, RunRecord, Store } from '../store/store.ts';
+import { prCheckAdmissionKey } from './pr-check.ts';
 import type { AdmitPrCheckRunInput, AdmittedRun, AssertionResult, EngineReceipt, PrCheckInput, PrCheckItem, PrCheckSummary, PrTarget, PublishedCheck } from './pr-check.ts';
 
 /** The e2e Web lane's original recording (devices/local-chromium/farm.ts WEB_RECORDING_FILE). */
@@ -24,6 +25,19 @@ export interface PrCheckPorts {
   resolvePrTarget(input: PrCheckInput): Promise<PrTarget>;
   /** The aggregate on the exact head's GitHub check. Idempotent per verification attempt. */
   publishPrCheck(summary: PrCheckSummary): Promise<PublishedCheck>;
+  /**
+   * The Test's canonical Run for this verification attempt, queued, with the job its child runs: the
+   * hosted platform's own admission (wallet reservation, canonical Run ID), idempotent on
+   * pr:{verificationId}:{testId}:{attempt} (release/prcheck-l0/hosted-store-contract.md §1). Unset:
+   * the local admission below, on the reference store.
+   */
+  admitPrCheckRun(input: AdmitPrCheckRunInput & { idempotencyKey: string }): Promise<AdmittedRun | AdmissionRefused>;
+}
+
+/** The hosted admission's refusal: a code (TEST_NOT_FOUND, TEST_DISABLED, PLATFORM_UNSUPPORTED, TEST_REVISION_CHANGED, WALLET_EXHAUSTED, …) and no Run. */
+export interface AdmissionRefused {
+  refused: string;
+  message?: string;
 }
 
 export interface PrCheckDeps {
@@ -40,12 +54,14 @@ export async function stubResolvePrTarget(input: PrCheckInput): Promise<PrTarget
   if (!SHA.test(input.headSha)) throw new Error('headSha must be a full 40-character commit SHA');
   const url = new URL(input.previewUrl);
   if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('previewUrl must be http(s)');
+  // No secret in workflow history: a preview URL carrying credentials or a bypass token is refused (fetch those at attempt time).
+  if (url.username || url.password || [...url.searchParams.keys()].some((k) => /bypass|token|secret|signature/i.test(k))) throw new Error('previewUrl must carry no credentials or bypass token');
   return { repo: input.repo, prNumber: input.prNumber, headSha: input.headSha, previewUrl: url.href, resolvedBy: 'start-input (port stub)' };
 }
 
 /** Port stub: nothing is published, and the result says so. */
 export async function stubPublishPrCheck(summary: PrCheckSummary): Promise<PublishedCheck> {
-  return { published: false, checkRunId: null, detail: `publishPrCheck is a port stub: ${summary.conclusion} for ${summary.repo}#${summary.prNumber} @ ${summary.headSha} was not sent to GitHub` };
+  return { published: false, checkRunId: null, detail: `publishPrCheck is a port stub: ${summary.phase ?? 'TERMINAL'} ${summary.conclusion ?? 'in progress'} for ${summary.repo}#${summary.prNumber} @ ${summary.headSha} was not sent to GitHub` };
 }
 
 /** The canonical Run ID for one Test on one verification attempt: a UUID derived from that key, so a retried admit finds the same Run. */
@@ -108,6 +124,7 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
   const now = deps.now ?? (() => new Date());
   const resolve = deps.ports?.resolvePrTarget ?? stubResolvePrTarget;
   const publish = deps.ports?.publishPrCheck ?? stubPublishPrCheck;
+  const admit = deps.ports?.admitPrCheckRun;
 
   const refuse = (code: string, message: string): AdmittedRun => ({ admitted: false, runId: null, error: { code, message, stage: 'plan', retryable: false } });
 
@@ -122,7 +139,12 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
      * preview as its target URL and source github_app. Refuses a Test that isn't this Project's, is
      * disabled, isn't a Web Test, or was changed since the plan pinned its revision.
      */
-    async admitPrCheckRun({ check, target, test: selected }: AdmitPrCheckRunInput): Promise<AdmittedRun> {
+    async admitPrCheckRun(input: AdmitPrCheckRunInput): Promise<AdmittedRun> {
+      if (admit) {
+        const got = await admit({ ...input, idempotencyKey: prCheckAdmissionKey(input.check.verificationId, input.test.testId, input.check.attempt) });
+        return 'refused' in got ? refuse(got.refused, got.message ?? got.refused) : got;
+      }
+      const { check, target, test: selected } = input;
       const project = await store.getProject(check.teamId, check.projectId);
       if (!project) return refuse('PROJECT_NOT_FOUND', `Project ${check.projectId} is not in this Workspace`);
       const test = await store.getTest(check.teamId, selected.testId);
