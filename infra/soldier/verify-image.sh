@@ -12,6 +12,8 @@ browser=$(find "${roots[@]}" -type f -executable \
   \( -name chrome -o -name headless_shell -o -name chrome-headless-shell -o -name firefox \
   -o -name chromium -o -name emulator -o -name 'qemu-system-*' \) -print -quit)
 [[ -z "$browser" ]] || { echo 'Local browser or emulator executable found' >&2; exit 1; }
+# Runs the installed oneshot, including its guard on the actual private session mount.
+systemctl start qa-army-odr-sweep.service
 test -s /opt/qa-army/scout-skills/e2e/SKILL.md
 test -s /opt/qa-army/scout-skills/exploring-scouts/SKILL.md
 test -s /opt/qa-army/scout-skills/authoring-scouts/SKILL.md

@@ -23,8 +23,9 @@ tar xJf "$scratch/$node_archive" -C /usr/local --strip-components=1
 # Install the worker and its build-time dependencies exactly as pinned by the OSS revision.
 npm ci --workspace @qa-army/worker --include-workspace-root=false --no-audit --no-fund
 npm run build:packages
-node infra/soldier/verify-transport.mjs
-npm ci --prefix infra/soldier/tools --no-audit --no-fund
+npm ci --prefix infra/soldier/tools --include=dev --no-audit --no-fund
+node infra/soldier/tools/verify-transport.mjs
+npm ci --prefix infra/soldier/tools --omit=dev --no-audit --no-fund
 bash infra/soldier/install-hermes.sh
 /opt/qa-army/hermes/bin/python -c 'from run_agent import AIAgent'
 node_modules/.bin/odr validate
@@ -54,6 +55,8 @@ install -m 0644 "$scratch/posthog/LICENSE" /opt/qa-army/licenses/posthog
 
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin qa-army-soldier
 install -d -m 0755 /etc/qa-army
+install -m 0644 infra/soldier/odr-sessions.conf /etc/tmpfiles.d/qa-army-odr-sessions.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/qa-army-odr-sessions.conf
 install -m 0644 infra/soldier/*.service /etc/systemd/system/
 systemd-analyze verify /etc/systemd/system/qa-army-{odr-sweep,soldier}.service
 systemctl enable qa-army-soldier.service

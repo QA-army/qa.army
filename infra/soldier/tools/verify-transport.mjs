@@ -1,10 +1,17 @@
-// Exercise the same exported worker function that apps/worker/main.js calls. A recording
+// Start the Soldier entrypoint with a real, in-memory PostgreSQL wire server. A recording
 // TCP listener inspects only the first record header, then closes the connection. No
-// TLS private key, Cloud credential, database or task-queue subscription is required.
+// TLS private key, Cloud credential or task-queue subscription is required.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+
+const db = await PGlite.create();
+const databaseServer = new PGLiteSocketServer({db, host: "127.0.0.1", port: 0});
+await databaseServer.start();
 
 const listener = createServer();
 await new Promise((resolve, reject) => {
@@ -29,14 +36,13 @@ const firstRecord = new Promise((resolve, reject) => {
   });
 });
 const address = `127.0.0.1:${listener.address().port}`;
-const child = spawn(process.execPath, ["--input-type=module", "--eval", `
-  import { runWorker } from "@qa-army/worker";
-  await runWorker({ address: process.env.TEMPORAL_ADDRESS,
-    namespace: process.env.TEMPORAL_NAMESPACE, taskQueue: "qa-army-soldier" });
-`], {
-  cwd: new URL("../../", import.meta.url),
+const root = new URL("../../../", import.meta.url);
+const main = fileURLToPath(new URL("apps/worker/main.js", root));
+const child = spawn(process.execPath, [main], {
+  cwd: root,
   env: { PATH: process.env.PATH, TEMPORAL_ADDRESS: address, TEMPORAL_TLS: "true",
-    TEMPORAL_API_KEY: randomBytes(32).toString("hex"), TEMPORAL_NAMESPACE: "image-test" },
+    TEMPORAL_API_KEY: randomBytes(32).toString("hex"), TEMPORAL_NAMESPACE: "image-test",
+    TEMPORAL_TASK_QUEUE: "qa-army-soldier", DATABASE_URL: `postgresql://postgres@${databaseServer.getServerConn()}/postgres` },
   stdio: "ignore",
 });
 const exited = once(child, "exit");
@@ -54,4 +60,6 @@ try {
   listener.close();
   child.kill("SIGKILL");
   await exited;
+  await databaseServer.stop();
+  await db.close();
 }

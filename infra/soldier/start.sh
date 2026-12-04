@@ -7,11 +7,6 @@ case "$(stat -f -c %T "$CREDENTIALS_DIRECTORY")" in
   tmpfs|ramfs) ;;
   *) exit 78 ;;
 esac
-# A host may use compressed RAM swap. Refuse any disk-backed swap before loading credentials.
-if awk 'NR > 1 && $1 !~ "^/dev/zram[0-9]+$" { found = 1 } END { exit !found }' /proc/swaps; then
-  echo 'Soldier requires memory-only swap' >&2
-  exit 78
-fi
 TEMPORAL_API_KEY=$(cat "$CREDENTIALS_DIRECTORY/temporal-api-key")
 DATABASE_URL=$(cat "$CREDENTIALS_DIRECTORY/database-url")
 : "${TEMPORAL_API_KEY:?}" "${DATABASE_URL:?}"

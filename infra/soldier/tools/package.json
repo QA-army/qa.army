@@ -13,5 +13,9 @@
     "e2e": "0.25.0",
     "pnpm": "12.11.2",
     "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.4.6",
+    "@electric-sql/pglite-socket": "0.1.6"
   }
 }
