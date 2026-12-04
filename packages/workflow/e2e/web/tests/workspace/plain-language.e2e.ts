@@ -48,6 +48,25 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
 
 const WATCH = /^\s*watch\b[^:]*:/i;
 
+/**
+ * e2e 0.25.0 (@e2e-dev/web 0.17.0): when waitFor's last round starts a few ms before its deadline, the
+ * screenshot gets no time and vision 'only' throws POLICY_DENIED ("pixel evidence is unavailable"), not
+ * STEP_TIMEOUT (an upstream e2e issue is drafted). That one case gets what settled() gives a
+ * timeout: one final assert, with a fresh capture. Nothing is reclassified: if pixels really are
+ * unavailable, that assert is POLICY_DENIED too and the Step stays ERROR. Remove once e2e reports the
+ * deadline as STEP_TIMEOUT.
+ */
+async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode): Promise<void> {
+  try {
+    await settled(agent, condition, vision);
+  } catch (err) {
+    const e = err as { code?: string; message?: string };
+    if (vision !== 'only' || e.code !== 'POLICY_DENIED' || !/pixel evidence is unavailable/.test(e.message ?? '')) throw err;
+    console.error(`qaarmy: waitFor lost its screenshot at the deadline (${e.message?.slice(0, 120)}); asserting once more`);
+    await agent.assert(condition, { vision });
+  }
+}
+
 async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | 'agent'>, label: string): Promise<void> {
   switch (step.type) {
     case 'act':
@@ -55,7 +74,7 @@ async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | '
       return;
     case 'assert':
       if (WATCH.test(step.title) || step.evidence?.explore) throw new Error(`"${step.title.slice(0, 80)}" needs a phone-only helper (watch or explore), not on the Web lane`);
-      await settled(agent, step.title, visionFor(step));
+      await settledOnWeb(agent, step.title, visionFor(step));
       return;
     case 'screenshot':
       await app.screenshot(step.title || label);
@@ -75,7 +94,7 @@ if (plan) {
       try {
         await runStep(step, { app, agent }, label);
         const last = i === plan.steps.length - 1;
-        if (last && step.type === 'act') await settled(agent, outcome(step), true);
+        if (last && step.type === 'act') await settledOnWeb(agent, outcome(step), true);
       } catch (err) {
         if (step.setup && process.env.E2E_OUTPUT) {
           writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message: (err as Error).message }));
