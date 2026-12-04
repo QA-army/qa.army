@@ -122,6 +122,7 @@ const appMaps = proxyActivities<Pick<RunActivities, 'placeOnAppMap'>>({
 });
 
 // The loop workflows, on the orchestration queue; each lives in a file of its own.
+export { prCheckWorkflow } from './pr-check.ts';
 
 export async function testRunWorkflow(input: TestRunInput): Promise<void> {
   const ref = { teamId: input.teamId, runId: input.runId };

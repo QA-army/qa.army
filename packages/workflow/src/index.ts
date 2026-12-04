@@ -57,3 +57,8 @@ export function taskQueueForAdapter(adapterName: string, target = 'web'): string
   if (adapterName === 'e2e') return `tq-e2e-${target}`;
   return `tq-${adapterName}-${target}`;
 }
+
+// The PR check parent (prCheckWorkflow, exported with testRunWorkflow above), its activities and ports.
+export * from './temporal/pr-check-activities.ts';
+export type * from './temporal/pr-check.ts';
+export { PR_CHECK_WORKFLOW_TYPE, PR_CHECK_MAX_TESTS, prCheckWorkflowId, childWorkflowId } from './temporal/pr-check.ts';
