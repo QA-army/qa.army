@@ -446,7 +446,7 @@ export function createPlanPrCheckActivity(deps: PlanPrCheckDeps) {
           ...proposal.regression.map((r): PrCheckTest => ({ testId: r.testId, revision: r.revision, coverage: 'regression' })),
           ...proposal.dynamic.filter((d) => d.mode === 'cite').map((d): PrCheckTest => ({ testId: d.cite!.testId, revision: d.cite!.revision, coverage: 'dynamic' })),
         ] : [],
-        toAuthor: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'author').map((d) => ({ ...d.test!, distinguishingAssertion: d.test!.steps[d.distinguishingStep!].instruction })) : [],
+        toAuthor: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'author').map((d) => ({ ...d.test!, distinguishingAssertion: d.test!.steps[d.distinguishingStep!]!.instruction })) : [],
         dynamicSubjects: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'cite').map((d): DynamicSubject => ({
           testId: d.cite!.testId, revision: d.cite!.revision,
           // The Run reports a Step by its instruction; a verification-only Step by its expectation.
