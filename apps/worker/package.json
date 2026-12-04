@@ -12,6 +12,7 @@
   },
   "scripts": {
     "start": "node pool.js",
+    "verify:parity": "node verify-worker-parity.mjs",
     "verify:restart": "node verify-restart.mjs"
   },
   "dependencies": {

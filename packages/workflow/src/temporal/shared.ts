@@ -27,6 +27,10 @@ export const ORCHESTRATION_QUEUE = 'qaarmy-orchestration';
 
 export const WORKFLOW_TYPE = 'testRunWorkflow';
 
+/** Periodic ODR orphaned-session sweep workflow and schedule ID (ADR-003 / ADR-005). */
+export const ODR_SWEEP_WORKFLOW_TYPE = 'odrSessionSweepWorkflow';
+export const ODR_SWEEP_SCHEDULE_ID = 'odr-session-sweep';
+
 /**
  * Real: the real backend on a real device. Mock: mocked backend (Kape). Which tools serve each is swappable (D16).
  * Devicefarm: a real phone on AWS Device Farm, which reaches no TEST; only a run that asked for that farm goes there.
