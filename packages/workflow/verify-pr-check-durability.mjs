@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// E2E journey for the PR check's durability (L1): one prCheckWorkflow on the good preview, its worker
+// E2E journey for the PR check's durability (L1): one prCheckWorkflow on a preview, its worker
 // killed (SIGKILL, the whole process group, e2e and Chromium included) once the child's Run is admitted
 // and its e2e runner is mid-steps (the reference stores Step results when an attempt ends, so none is
 // stored yet), then a new worker on the same store and the same start delivered
@@ -10,6 +10,9 @@
 // testRunWorkflow's runLanes tries the attempt again (https://docs.temporal.io/encyclopedia/detecting-activity-failures).
 //
 //   TEMPORAL_ADDRESS            a Temporal service for this journey (e.g. temporal server start-dev)
+//   QA_ARMY_DURABILITY_TARGET   good (default) or broken. On the broken preview the claim never holds, so
+//                               e2e waits out its deadline and the lost runner is still running when the
+//                               next attempt's farm prepares: the farm's stop path is exercised for sure
 //   QA_ARMY_E2E_ARTIFACT_DIR    where receipts and histories are written (default: a temp dir)
 //   QAARMY_AGENT_MODEL, QAARMY_AGENT_REGION, AWS_PROFILE: the Bedrock model the agent and judge use
 import { spawn, execFileSync } from "node:child_process";
@@ -32,7 +35,8 @@ const failures = [];
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failures.push(what); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const build = join(here, "fixtures/pr-target/good");
+const TARGET = process.env.QA_ARMY_DURABILITY_TARGET === "broken" ? "broken" : "good";
+const build = join(here, `fixtures/pr-target/${TARGET}`);
 const hash = createHash("sha1");
 for (const name of (await readdir(build)).sort()) hash.update(name).update(await readFile(join(build, name)));
 const headSha = hash.digest("hex");
@@ -145,6 +149,11 @@ await sleep(1500);
 // e2e and Chromium outlive the worker; the farm of the next attempt must stop them (farm.ts prepare()).
 const survivors = before.filter((p) => alive([p.pid]).length > 0).map((p) => ({ pid: p.pid, cmd: p.cmd.slice(0, 160) }));
 mark("after the kill", { e2eProcessesBefore: before.filter((p) => E2E_PROCESS.test(p.cmd)).length, survivors: survivors.length });
+// When the last survivor ends, whoever ends it: on its own (its run finished) or stopped by the next attempt's farm.
+let survivorsEndedAt = survivors.length === 0 ? Date.now() : null;
+const watchSurvivors = setInterval(() => {
+  if (survivorsEndedAt === null && alive(survivors.map((p) => p.pid)).length === 0) survivorsEndedAt = Date.now();
+}, 200);
 
 // The same start delivered again, then a new worker on the same store.
 let redelivery;
@@ -166,10 +175,20 @@ try {
   await writeFile(join(out, "worker.log"), logs.join(""));
 }
 mark("parent completed", { aggregate: summary.aggregate });
+clearInterval(watchSurvivors);
+if (survivorsEndedAt !== null) mark("survivors of the kill ended", { at: new Date(survivorsEndedAt).toISOString() });
 const leftAtEnd = before.filter((p) => alive([p.pid]).length > 0).map((p) => ({ pid: p.pid, cmd: p.cmd.slice(0, 160) }));
 const stopLines = logs.join("").split("\n").filter((l) => l.includes("stopped the e2e runner a lost attempt left running"));
 check(leftAtEnd.length === 0, `no e2e or browser process of the killed worker outlives the check (${before.length} before the kill, ${survivors.length} survived it, ${leftAtEnd.length} left at the end)`);
-check(survivors.length === 0 || stopLines.length > 0, `the next attempt's farm stopped the runner the lost worker left (${stopLines.length} stop line(s) in worker-2's log)`);
+const childEvents = JSON.parse(JSON.stringify(await client.getHandle(childId).fetchHistory())).events ?? []; // times as strings
+const runFlowIds = childEvents.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "runFlow").map((e) => String(e.eventId));
+const retryStarted = childEvents.find((e) => String(e.activityTaskStartedEventAttributes?.scheduledEventId ?? "") === runFlowIds[1]);
+const retryStartedAt = retryStarted ? Number(retryStarted.eventTime?.seconds ?? 0) * 1000 + Math.floor(Number(retryStarted.eventTime?.nanos ?? 0) / 1e6) : null;
+const endedBeforeRetry = survivorsEndedAt !== null && retryStartedAt !== null && survivorsEndedAt < retryStartedAt;
+check(survivors.length === 0 || stopLines.length > 0 || endedBeforeRetry,
+  stopLines.length > 0
+    ? `the next attempt's farm stopped the runner the lost worker left (${stopLines.length} stop line(s) in worker-2's log)`
+    : `the runner the lost worker left ended on its own before the next attempt started (${survivors.length} survivors; ended ${survivorsEndedAt && retryStartedAt ? Math.round((retryStartedAt - survivorsEndedAt) / 1000) : "?"} s before it), so no stop was needed`);
 for (const o of leftAtEnd) { try { process.kill(Number(o.pid), "SIGKILL"); } catch {} } // leave nothing running after the journey
 
 const parentHistory = await handle.fetchHistory();
