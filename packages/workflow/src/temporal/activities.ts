@@ -57,6 +57,11 @@ export interface ActivityDeps {
    * Idempotent, and a no-op for a run it doesn't know (sweepByFarm).
    */
   sweepDevice?: (runId: string, farm?: DeviceFarmName) => Promise<void>;
+  /**
+   * Sweeps orphaned device/browser sessions across configured providers (OdrSessionSweepWorkflow).
+   * Unset: safe no-op returning `{ swept: 0, unverified: 0 }`.
+   */
+  sweepOrphanedSessions?: () => Promise<{ swept: number; unverified: number }>;
   /** How often runFlow proves it's alive. Keep it well under the workflow's heartbeat timeout. */
   heartbeatMs?: number;
   /** The runs' evidence: collectArtifacts writes each run's manifest and checks it. */
@@ -369,6 +374,12 @@ export function createActivities(deps: ActivityDeps) {
       const run = await store.getRun(ref.teamId, ref.runId).catch(() => null);
       const farm: DeviceFarmName | undefined = run ? (run.input?.farm === 'aws-device-farm' ? 'aws-device-farm' : 'browserstack') : undefined;
       await deps.sweepDevice(ref.runId, farm);
+    },
+
+    /** Sweeps orphaned device/browser sessions across configured providers. */
+    async sweepOrphanedSessions(): Promise<{ swept: number; unverified: number }> {
+      if (!deps.sweepOrphanedSessions) return { swept: 0, unverified: 0 };
+      return deps.sweepOrphanedSessions();
     },
   };
 }

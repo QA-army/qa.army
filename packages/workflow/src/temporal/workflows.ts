@@ -124,6 +124,16 @@ const appMaps = proxyActivities<Pick<RunActivities, 'placeOnAppMap'>>({
 // The loop workflows, on the orchestration queue; each lives in a file of its own.
 export { prCheckWorkflow } from './pr-check.ts';
 
+/**
+ * Periodic sweep for orphaned ODR/device sessions on RUNS_QUEUE with bounded retries (control proxy).
+ * Exported under both OdrSessionSweepWorkflow and ODR_SWEEP_WORKFLOW_TYPE ('odrSessionSweepWorkflow').
+ */
+export async function OdrSessionSweepWorkflow(): Promise<{ swept: number; unverified: number }> {
+  return await control.sweepOrphanedSessions();
+}
+
+export { OdrSessionSweepWorkflow as odrSessionSweepWorkflow };
+
 export async function testRunWorkflow(input: TestRunInput): Promise<void> {
   const ref = { teamId: input.teamId, runId: input.runId };
   const plan = await control.planRun(input);

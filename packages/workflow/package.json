@@ -45,6 +45,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify:odr-sweep": "node verify-odr-sweep.mjs",
     "verify:pr-check": "node verify-pr-check.mjs",
     "start:pr-check-worker": "node src/pr-check-worker.ts"
   },

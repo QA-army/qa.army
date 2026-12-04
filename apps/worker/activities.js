@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
 
+import { readdir, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveLocalCredentials } from "./test-account-secret.js";
 import { Context } from "@temporalio/activity";
-import { executeRun, getAdapter, reapAttemptScratch, recoverInterruptedBrowser } from "@qa-army/runner";
+import { executeRun, getAdapter, reapAttemptScratch, recoverInterruptedBrowser, sweepAttemptOdr } from "@qa-army/runner";
 import { recordOutcome, persistStep, finalizeAttempt, startAttempt } from "./state.js";
 
 function supports(engine) {
@@ -28,7 +31,36 @@ async function writeWithRetry(write) {
   }
 }
 
-export function makeActivities(store, { runner = executeRun, localModel } = {}) {
+async function defaultSweepOrphanedSessions(scratchRoot) {
+  const root = scratchRoot || process.env.QA_ARMY_RUNNER_SCRATCH_ROOT || join(tmpdir(), "qa-army-runner-" + (process.getuid?.() ?? "local"));
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return { swept: 0, unverified: 0 };
+    throw error;
+  }
+  let swept = 0;
+  let unverified = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || (!entry.name.startsWith("attempt-") && !entry.name.startsWith("retiring-"))) continue;
+    const attemptDir = join(root, entry.name);
+    const odrStat = await stat(join(attemptDir, "odr")).catch(() => null);
+    if (!odrStat?.isDirectory()) continue;
+    const results = await sweepAttemptOdr(attemptDir).catch(() => null);
+    if (!Array.isArray(results)) {
+      unverified += 1;
+      continue;
+    }
+    for (const item of results) {
+      if (item?.action === "closed") swept += 1;
+      else if (item?.action === "closure_unverified") unverified += 1;
+    }
+  }
+  return { swept, unverified };
+}
+
+export function makeActivities(store, { runner = executeRun, localModel, sweepSessions, scratchRoot } = {}) {
   let busy = Promise.resolve();
   const serialize = (fn) => {
     const next = busy.then(fn, fn);
@@ -93,6 +125,9 @@ export function makeActivities(store, { runner = executeRun, localModel } = {}) 
         const cleanupUnconfirmed = await finalizeAttempt(store, ref, recovered);
         if (cleanupUnconfirmed) await reapAttemptScratch(ref);
       } catch { throw new Error("Attempt finalization could not be recorded."); }
+    },
+    async sweepOrphanedSessions() {
+      return await (sweepSessions ? sweepSessions() : defaultSweepOrphanedSessions(scratchRoot));
     },
   };
 }
