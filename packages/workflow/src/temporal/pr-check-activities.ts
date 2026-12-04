@@ -155,7 +155,8 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
 
       const runId = prCheckRunId(check.verificationId, test.id, check.attempt);
       const executionMode = test.settings?.executionMode ?? 'fast';
-      const prCheck = { repo: target.repo, prNumber: target.prNumber, headSha: target.headSha, previewUrl: target.previewUrl, verificationId: check.verificationId, attempt: check.attempt, coverage: selected.coverage, testRevision: selected.revision };
+      // chargeable: false marks a differential base Run; the local store has no wallet, so it is only recorded.
+      const prCheck = { repo: target.repo, prNumber: target.prNumber, headSha: target.headSha, previewUrl: target.previewUrl, verificationId: check.verificationId, attempt: check.attempt, coverage: selected.coverage, testRevision: selected.revision, chargeable: input.chargeable !== false };
       const preview = project.environments.find((e) => e.kind === 'pr_preview');
       if (!(await store.getRun(check.teamId, runId))) {
         const run: RunRecord = {

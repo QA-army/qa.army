@@ -16,6 +16,7 @@
 import { CancellationScope, defineSignal, isCancellation, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
 import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
+import { baseVerificationId, type DynamicSubject, type DynamicValidation, validateDynamic } from './dynamic-validation.ts';
 import type { PrCheckActivities } from './pr-check-activities.ts';
 import { PRIORITY, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
 import type { testRunWorkflow } from './workflows.ts';
@@ -58,6 +59,16 @@ export interface PrCheckInput {
    * child's activities at attempt time.
    */
   tests: PrCheckTest[];
+  /**
+   * Differential acceptance of Dynamic coverage (dynamic-validation.ts, behind DYNAMIC_DIFFERENTIAL_PATCH).
+   * Optional, so L0/L1 starts still decode. With a base, each subject's saved Test (a Dynamic Test in
+   * `tests`) runs again on the base preview after every head child has ended. Those base Runs are not
+   * charged, and head plus base count against PR_CHECK_MAX_TESTS.
+   */
+  baseSha?: string;
+  basePreviewUrl?: string | null;
+  /** planPrCheck's dynamicSubjects, plus each saved toAuthor Test with its distinguishingAssertion. */
+  dynamicSubjects?: DynamicSubject[];
 }
 
 /** A repeat delivery of the event that started the check (Signal-With-Start). */
@@ -84,6 +95,8 @@ export interface AdmitPrCheckRunInput {
   check: PrCheckInput;
   target: PrTarget;
   test: PrCheckTest;
+  /** false for a differential base Run: it is a Run, but the wallet is not charged for it. Absent means chargeable. */
+  chargeable?: boolean;
 }
 
 /** The admission port's idempotency key: one canonical Run per verification, Test and attempt. */
@@ -161,6 +174,10 @@ export interface PrCheckSummary {
   counts: Partial<Record<RunStatus, number>>;
   byCoverage: Record<Coverage, Partial<Record<RunStatus, number>>>;
   items: PrCheckItem[];
+  /** The differential base Runs (one per Dynamic subject), never part of aggregate, counts or conclusion. */
+  baseItems?: PrCheckItem[];
+  /** Differential acceptance of the Dynamic items, at TERMINAL. dynamicValidated false turns success into action_required. */
+  dynamicValidation?: DynamicValidation;
 }
 
 /** What publishPrCheck reports back: Seat 2's GitHub check run, or the stub's refusal to claim one. */
@@ -193,6 +210,9 @@ const control = proxyActivities<PrCheckActivities>({
  */
 export const PR_CHECK_CONTRACT_PATCH = 'prcheck-l1-contract';
 
+/** Differential acceptance (base children, wallet-free base Runs, head plus base under the cap, dynamicValidated). */
+export const DYNAMIC_DIFFERENTIAL_PATCH = 'prcheck-dynamic-differential';
+
 const emptyItem = (base: Pick<PrCheckItem, 'testId' | 'revision' | 'coverage' | 'childWorkflowId'>, rest: Partial<PrCheckItem> = {}): PrCheckItem => ({
   ...base,
   runId: null,
@@ -217,6 +237,10 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
 
   const target = await control.resolvePrTarget(input);
   const items: PrCheckItem[] = [];
+  const baseItems: PrCheckItem[] = [];
+  let dynamicValidation: DynamicValidation | undefined;
+  // Only a check that carries Dynamic subjects records the marker, so other new histories stay as L1's.
+  const differential = (input.dynamicSubjects?.length ?? 0) > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH);
   const summarize = (phase: PrCheckPhase, list: PrCheckItem[] = items): PrCheckSummary => {
     const ended = list.filter((i) => i.ended);
     const aggregate = aggregateStatus((phase === 'TERMINAL' ? list : ended).map((i) => i.status));
@@ -236,17 +260,31 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
       counts: count(phase === 'TERMINAL' ? list : ended),
       byCoverage: { regression: count(list.filter((i) => i.coverage === 'regression' && (phase === 'TERMINAL' || i.ended))), dynamic: count(list.filter((i) => i.coverage === 'dynamic' && (phase === 'TERMINAL' || i.ended))) },
       items: list,
+      ...(differential ? { baseItems } : {}),
+      ...(dynamicValidation ? { dynamicValidation } : {}),
     };
   };
 
   // Seam: Seat 4's planPrCheck activity moves selection into the parent here, behind a patch of its own.
   const tests = input.tests;
 
+  // The differential base side: each subject's Dynamic Test, once, on the base preview (a base preview is required).
+  const baseCheck: PrCheckInput | null = differential && input.baseSha && input.basePreviewUrl
+    ? { ...input, headSha: input.baseSha, previewUrl: input.basePreviewUrl, verificationId: baseVerificationId(input.verificationId) }
+    : null;
+  const baseTests = baseCheck
+    ? tests.filter((t) => t.coverage === 'dynamic' && input.dynamicSubjects!.some((s) => s.testId === t.testId && s.revision === t.revision))
+    : [];
+
   // Over the cap: the whole check is refused up front, every Test named, none dropped and none run.
-  if (tests.length > PR_CHECK_MAX_TESTS) {
+  // Head plus base Runs count: a base Run takes a slot like any other.
+  if (tests.length + baseTests.length > PR_CHECK_MAX_TESTS) {
+    const why = baseTests.length > 0
+      ? `TOO_MANY_TESTS: ${tests.length} Tests selected plus ${baseTests.length} base Runs for Dynamic differential acceptance; one check runs at most ${PR_CHECK_MAX_TESTS}`
+      : `TOO_MANY_TESTS: ${tests.length} Tests selected; one check runs at most ${PR_CHECK_MAX_TESTS}`;
     for (const test of tests) {
       items.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: test.coverage, childWorkflowId: childWorkflowId(input.verificationId, test.testId, input.attempt) }, {
-        reason: `TOO_MANY_TESTS: ${tests.length} Tests selected; one check runs at most ${PR_CHECK_MAX_TESTS}`,
+        reason: why,
         ended: true,
       }));
     }
@@ -258,6 +296,9 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   for (const test of tests) {
     const id = childWorkflowId(input.verificationId, test.testId, input.attempt);
     items.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: test.coverage, childWorkflowId: id }, { ended: false }));
+  }
+  for (const test of baseTests) {
+    baseItems.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: 'dynamic', childWorkflowId: childWorkflowId(baseCheck!.verificationId, test.testId, input.attempt) }, { ended: false }));
   }
   await control.publishPrCheck(summarize('STARTED'));
 
@@ -293,11 +334,51 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
       Object.assign(next.s.item, read, { ended: true });
       if (pending.size > 0) await control.publishPrCheck(summarize('PROGRESS'));
     }
+
+    if (differential) {
+      // Base children only after every head child has ended. A base Run is uncharged (chargeable: false).
+      if (baseCheck) {
+        const baseTarget: PrTarget = { ...target, headSha: baseCheck.headSha, previewUrl: baseCheck.previewUrl, resolvedBy: `${target.resolvedBy}:base` };
+        const baseStarted: { item: PrCheckItem; done: Promise<'completed' | 'failed'> }[] = [];
+        for (const item of baseItems) {
+          const test = baseTests.find((t) => t.testId === item.testId)!;
+          const admitted = await control.admitPrCheckRun({ check: baseCheck, target: baseTarget, test, chargeable: false });
+          if (!admitted.admitted) {
+            Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
+            continue;
+          }
+          item.runId = admitted.runId;
+          const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+            workflowId: item.childWorkflowId,
+            taskQueue: RUNS_QUEUE,
+            args: [admitted.childInput],
+            parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+            workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+            priority: { priorityKey: PRIORITY.prGate },
+            memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: baseCheck.verificationId, runId: admitted.runId, side: 'base' },
+          });
+          baseStarted.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
+        }
+        for (const { item, done } of baseStarted) {
+          const read = await control.readPrCheckRun({ teamId: input.teamId, runId: item.runId!, testId: item.testId, childEnded: await done });
+          Object.assign(item, read, { ended: true });
+        }
+      }
+      dynamicValidation = validateDynamic({
+        verificationId: input.verificationId,
+        attempt: input.attempt,
+        head: { sha: target.headSha, previewUrl: target.previewUrl },
+        base: baseCheck ? { sha: baseCheck.headSha, previewUrl: baseCheck.previewUrl } : null,
+        subjects: input.dynamicSubjects!,
+        headItems: items.filter((i) => i.coverage === 'dynamic'),
+        baseItems,
+      });
+    }
   } catch (error) {
     if (isCancellation(error)) {
       // A cancelled check never sticks at in progress: what ended keeps its verdict, the rest is CANCELLED.
       await CancellationScope.nonCancellable(async () => {
-        for (const item of items) if (!item.ended) Object.assign(item, { status: 'CANCELLED', reason: 'CANCELLED: the check was cancelled before this Test ended', ended: true });
+        for (const item of [...items, ...baseItems]) if (!item.ended) Object.assign(item, { status: 'CANCELLED', reason: 'CANCELLED: the check was cancelled before this Test ended', ended: true });
         await control.publishPrCheck(summarize('TERMINAL'));
       });
     }
@@ -305,6 +386,8 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   }
 
   const summary = summarize('TERMINAL');
+  // A Dynamic item that fails differential acceptance leaves the plan INCOMPLETE: the check is not green.
+  if (dynamicValidation && !dynamicValidation.dynamicValidated && summary.conclusion === 'success') summary.conclusion = 'action_required';
   await control.publishPrCheck(summary);
   return summary;
 }
