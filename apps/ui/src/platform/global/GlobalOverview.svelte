@@ -28,11 +28,13 @@
   import WorkspaceCard from './WorkspaceCard.svelte';
   import type { LiveTest } from './boards.ts';
   import type { CreateRequest, CreateResult } from './create-dialog.ts';
-  import type { PageView } from './global-view.ts';
+  import { toPageView, type PageView } from './global-view.ts';
+  import { provideWorkspaceHost, type GlobalWorkspaceHost } from './host.ts';
   import { REFRESH_MS, loadGlobal } from './live.ts';
 
   /** The test a #/workspaces?test= link points at, or null. */
-  let { focus = null }: { focus?: string | null } = $props();
+  let { focus = null, host }: { focus?: string | null; host?: GlobalWorkspaceHost } = $props();
+  provideWorkspaceHost(() => host);
 
   // The client teams' getting-started guide, a two-minute read; CONTRIBUTING.md has the details.
   const GUIDE_HREF = 'https://wiki.qa.army/internal/qa-army-soldier-design';
@@ -65,12 +67,12 @@
     if (refreshTimer) clearTimeout(refreshTimer);
     if (live.state !== 'ready') live = { state: 'loading' };
     try {
-      const next = await loadGlobal();
+      const next = host ? toPageView(await host.loadGlobal()) : await loadGlobal();
       if (!alive || mine !== generation) return;
       live = { state: 'ready', view: next, stale: null };
     } catch (error) {
       if (!alive || mine !== generation) return;
-      live = live.state === 'ready' ? { ...live, stale: message(error) } : { state: 'failed', message: message(error) };
+      live = !host && live.state === 'ready' ? { ...live, stale: message(error) } : { state: 'failed', message: message(error) };
     }
     schedule();
   }
@@ -147,7 +149,7 @@
 </script>
 
 <div class="gw-page">
-  <TopBar current="workspaces" />
+  <TopBar current="workspaces" workspacesHref={host?.links.workspaces} runsHref={host?.links.runs} />
 
   <main class="qa-main">
     <header class="qa-hero">
@@ -156,7 +158,7 @@
         <h1>Global Workspace</h1>
         <p class="qa-lede">A workspace of workspaces: every team's workspace in one place, each with its own projects, test groups and tests, live from the API.</p>
       </div>
-      <a class="qa-guide" href={GUIDE_HREF} target="_blank" rel="noreferrer" title="Getting Started for Client Teams, in Confluence">Getting started<span aria-hidden="true"> ↗</span></a>
+      <a class="qa-guide" href={host?.links.guide ?? GUIDE_HREF} target="_blank" rel="noreferrer" title={host ? 'Getting started' : 'Getting Started for Client Teams, in Confluence'}>Getting started<span aria-hidden="true"> ↗</span></a>
     </header>
 
     {#if live.state === 'loading'}
@@ -186,7 +188,7 @@
             expanded={!!expanded[card.slug]}
             onToggle={() => toggle(card.slug)}
             onRun={openRun}
-            onCreate={(request) => { creating = request; }}
+            onCreate={(request) => { if (host) host.openCreate(request); else creating = request; }}
           />
         {/each}
         <TicketQaCard boards={view.tickets} registry={view.registry} generatedAt={view.generatedAt} expanded={!!expanded.jira} onToggle={() => toggle('jira')} />
