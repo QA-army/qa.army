@@ -150,7 +150,8 @@ export class LocalChromiumFarm implements DeviceFarm {
     return stopped;
   }
 
+  /** The worker's Test Account pool never reaches e2e: the engine adds the one leased account (QAARMY_USER_*) after this. */
   scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-    return env;
+    return Object.fromEntries(Object.entries(env).filter(([key]) => key !== 'QA_ARMY_TEST_USERS' && !key.startsWith('QA_ARMY_USER_')));
   }
 }

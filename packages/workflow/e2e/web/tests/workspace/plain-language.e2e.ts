@@ -7,9 +7,17 @@
 //               (evidence.dom, from the test's settings.verify), once the screen settles (settled() below).
 //               The judge's frame is written beside the report (lib/judged.ts), so a check's picture is
 //               the frame it was judged on
+//   login       the agent too, with the leased Test Account (QAARMY_USER_*), as on e2e/mobile: the model
+//               fills the password as a secret (secrets.get('qaarmy-user-password'), declared in
+//               e2e.config.ts): it sees only the name, e2e types the value, masks it in screenshots when
+//               the field is a password input, and redacts it from reports and traces
+//               (https://e2e.com/docs/authentication). After it, the login's outcome is checked as on
+//               e2e/mobile. The Web lane's signal for "signed in" is generic (the login screen is gone):
+//               the reference's account button belongs to its own app. A one-time passcode is not on the
+//               Web lane yet (the reference types it with a phone-only helper)
 //   screenshot  a named screenshot
-// Not on Web in this lane (each throws, so the run ends ERROR, never a pass): login, "Watch: …" bursts,
-// explore, relaunch and lobby swipes, which the reference implements with phone-only helpers.
+// Not on Web in this lane (each throws, so the run ends ERROR, never a pass): one-time passcodes,
+// "Watch: …" bursts, explore, relaunch and lobby swipes, which the reference implements with phone-only helpers.
 //
 // Every other step is followed by a screenshot named "<n>-<words>", exactly as on e2e/mobile, so the
 // reference engine (backend runs/e2e/device-engine.ts plainLanguageRows) puts it on that step's row.
@@ -21,15 +29,16 @@
 import { test } from '@e2e-dev/web';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { VisionMode } from 'e2e';
+import { secrets, type VisionMode } from 'e2e';
 import { type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 
 const plan = readPlan();
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
-/** What the automatic check judges after the last act: its goal (e2e/mobile's outcome(), without the login case). */
+/** What the automatic check judges: the login's known outcome, or the last act's goal (e2e/mobile's outcome()). */
 function outcome(step: PlainStep): string {
+  if (step.type === 'login') return 'A user is logged in: no login or passcode screen is showing.';
   return `This goal is achieved and shows on screen: ${step.title}`;
 }
 
@@ -79,8 +88,20 @@ async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | '
     case 'screenshot':
       await app.screenshot(step.title || label);
       return;
-    case 'login':
-      throw new Error('A login step is not on the Web lane yet: the run has no Test Account');
+    case 'login': {
+      const email = process.env.QAARMY_USER_EMAIL;
+      const password = process.env.QAARMY_USER_PASSWORD; // only for the guard below: the model gets the secret, not this value
+      const otp = process.env.QAARMY_USER_OTP;
+      if (!email || !password) throw new Error('A login step needs the leased user (QAARMY_USER_EMAIL and QAARMY_USER_PASSWORD)');
+      if (otp) throw new Error('A login with a one-time passcode is not on the Web lane yet');
+      // Every login sub-step starts "Log in", so the run page folds them into one row (device-engine.ts).
+      // The password is a secret param: the model sees its name, e2e fills it into the password field.
+      await agent.act(
+        'Log in: open the login screen, enter the email {email} and continue, then enter the password {password} and submit it. Close any overlay that follows. Finish when the login screen is gone.',
+        { params: { email, password: secrets.get('qaarmy-user-password') } },
+      );
+      return;
+    }
   }
 }
 
@@ -94,7 +115,7 @@ if (plan) {
       try {
         await runStep(step, { app, agent }, label);
         const last = i === plan.steps.length - 1;
-        if (last && step.type === 'act') await settledOnWeb(agent, outcome(step), true);
+        if (step.type === 'login' || (last && step.type === 'act')) await settledOnWeb(agent, outcome(step), true);
       } catch (err) {
         if (step.setup && process.env.E2E_OUTPUT) {
           writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message: (err as Error).message }));

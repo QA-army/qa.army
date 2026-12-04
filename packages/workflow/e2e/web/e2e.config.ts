@@ -26,6 +26,16 @@ export default {
   workers: 1,
   // The reference agent and judge, unchanged: Bedrock, QAARMY_AGENT_MODEL, judged frames beside the report.
   agents: { default: qaArmyAgent() },
+  // The leased Test Account's password (and passcode), as on e2e/mobile: declared here so it is redacted
+  // from reports, traces and console. The worker's engine sets QAARMY_USER_* for the run's lease only.
+  ...(process.env.QAARMY_USER_PASSWORD
+    ? {
+        secrets: {
+          'qaarmy-user-password': process.env.QAARMY_USER_PASSWORD,
+          ...(process.env.QAARMY_USER_OTP ? { 'qaarmy-user-otp': process.env.QAARMY_USER_OTP } : {}),
+        },
+      }
+    : {}),
   // The worker sets QAARMY_VIDEO=on so every run keeps its replay for the run page, as on e2e/mobile.
   ...(process.env.QAARMY_VIDEO ? { video: process.env.QAARMY_VIDEO as NonNullable<E2EConfig['video']> } : {}),
 } satisfies E2EConfig;
