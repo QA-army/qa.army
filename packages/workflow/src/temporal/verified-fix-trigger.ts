@@ -9,7 +9,7 @@
 // once with REJECT_DUPLICATE and ABANDON, so the check ends now and the fix runs on. The item carries
 // a fix link; the check's conclusion is not touched, so the original head keeps its verdict.
 import { ParentClosePolicy, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
-import type { PrCheckInput, PrCheckItem, PrCheckSummary } from './pr-check.ts';
+import type { AssertionResult, PrCheckInput, PrCheckItem, PrCheckSummary } from './pr-check.ts';
 
 export const FIX_CONTROL_QUEUE = 'qa-fix-control';
 export const VERIFIED_FIX_WORKFLOW_TYPE = 'verifiedFixWorkflow';
@@ -38,7 +38,8 @@ export interface RequestVerifiedFixInput {
   key: string;
   actorId: string;
   check: Pick<PrCheckInput, 'teamId' | 'projectId' | 'repo' | 'prNumber' | 'headSha' | 'previewUrl' | 'verificationId' | 'attempt'>;
-  failed: { testId: string; revision: string; runId: string; assertion: string };
+  /** The FAILED assertion: its title, and its 0-based position in the saved Test revision's steps (the job's assertion_position). */
+  failed: { testId: string; revision: string; runId: string; assertion: string; position: number };
 }
 
 export type RequestedVerifiedFix = { jobId: string; created: boolean } | { refused: string };
@@ -51,10 +52,14 @@ const fixes = proxyActivities<VerifiedFixTriggerActivities>({ taskQueue: FIX_CON
 
 export const verifiedFixKey = (verificationId: string, attempt: number, failedRunId: string) => `fix:${verificationId}:${attempt}:${failedRunId}`;
 
-/** A child the fix job may start from: FAILED (never ERROR or CANCELLED), with a judged FAILED assertion. */
-export function fixableAssertion(item: PrCheckItem): string | null {
+/**
+ * A child the fix job may start from: FAILED (never ERROR or CANCELLED), with a judged FAILED assertion
+ * that names its saved step (position), so two assertions with one title stay apart.
+ */
+export function fixableAssertion(item: PrCheckItem): (AssertionResult & { position: number }) | null {
   if (item.status !== 'FAILED' || !item.runId) return null;
-  return item.assertions.find((a) => a.status === 'FAILED' && a.evaluated && a.judgedFrame)?.title ?? null;
+  const failed = item.assertions.find((a) => a.status === 'FAILED' && a.evaluated && a.judgedFrame && Number.isInteger(a.position));
+  return failed ? failed as AssertionResult & { position: number } : null;
 }
 
 /** Requests and starts the fix jobs; returns the links it set on the summary's items. */
@@ -62,13 +67,14 @@ export async function requestVerifiedFixes(input: PrCheckInput, optIn: VerifiedF
   if (!optIn?.optedIn || optIn.maxJobs < 1) return [];
   const links: PrCheckFixLink[] = [];
   for (const item of summary.items) {
-    const assertion = fixableAssertion(item);
-    if (!assertion || links.length >= optIn.maxJobs) continue;
+    const failed = fixableAssertion(item);
+    if (!failed || links.length >= optIn.maxJobs) continue;
+    const assertion = failed.title;
     const key = verifiedFixKey(input.verificationId, input.attempt, item.runId!);
     const got = await fixes.requestVerifiedFix({
       key, actorId: optIn.ownerActorId,
       check: { teamId: input.teamId, projectId: input.projectId, repo: input.repo, prNumber: input.prNumber, headSha: summary.headSha, previewUrl: summary.previewUrl, verificationId: input.verificationId, attempt: input.attempt },
-      failed: { testId: item.testId, revision: item.revision, runId: item.runId!, assertion },
+      failed: { testId: item.testId, revision: item.revision, runId: item.runId!, assertion, position: failed.position },
     });
     let link: PrCheckFixLink;
     if ('refused' in got) {

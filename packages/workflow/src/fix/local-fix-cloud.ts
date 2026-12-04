@@ -218,8 +218,9 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       if (input.check.prNumber !== deps.pr.number || input.check.repo !== deps.pr.repository) return { refused: 'PR_NOT_BOUND' };
       if (pr.headSha !== input.check.headSha) return { refused: 'PR_HEAD_CHANGED' };
       const steps = ((run.input?.steps ?? []) as TestStep[]);
-      const position = steps.findIndex((s) => s.type === 'assert' && s.title === input.failed.assertion);
-      if (position < 0) return { refused: 'ASSERTION_NOT_IN_TEST' };
+      // The failed assertion is the saved step at the reported position (not the first step with its title).
+      const position = input.failed.position;
+      if (!Number.isInteger(position) || steps[position]?.type !== 'assert' || steps[position]?.title !== input.failed.assertion) return { refused: 'ASSERTION_NOT_IN_TEST' };
       const at = now();
       const job: LocalFixJob = {
         id, request_key: input.key, team_id: input.check.teamId, workspace_id: deps.workspace.id, project_id: input.check.projectId, integration_id: 'local',
@@ -299,7 +300,7 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       const run = await deps.store.getRun(job.team_id, input.runId!);
       const steps = ((run?.input?.steps ?? []) as TestStep[]);
       if (testHash({ steps }) !== job.test_hash || steps[job.assertion_position]?.title !== job.assertion_title) return unverified('TEST_REVISION_CHANGED');
-      const same = input.item.assertions?.find((a) => a.title === job.assertion_title);
+      const same = input.item.assertions?.find((a) => a.position === job.assertion_position);
       event(job.id, 'verification-read', { runId: input.runId, status: input.item.status, assertion: same ?? null });
       if (input.item.status === 'PASSED' && same?.status === 'PASSED' && same.evaluated && same.judgedFrame) {
         advance(job.id, { state: 'VERIFIED' });

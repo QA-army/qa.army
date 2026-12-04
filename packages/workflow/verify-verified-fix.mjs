@@ -148,7 +148,7 @@ try {
   if (!link?.jobId) throw new Error(`no fix job: ${JSON.stringify(summary.fixes)}`);
 
   // Repeats while the job runs: the same request key, and a second start of the same workflow ID.
-  duplicates.request = await cloud.requestVerifiedFix({ key: link.key, actorId: owner, check: { ...input, previewUrl: headPreview }, failed: { testId: test.id, revision: test.updatedAt, runId: link.failedRunId, assertion: link.failedAssertion } });
+  duplicates.request = await cloud.requestVerifiedFix({ key: link.key, actorId: owner, check: { ...input, previewUrl: headPreview }, failed: { testId: test.id, revision: test.updatedAt, runId: link.failedRunId, assertion: link.failedAssertion, position: summary.items[0].assertions.find((a) => a.status === "FAILED")?.position } });
   try { await client.start("verifiedFixWorkflow", { taskQueue: "qa-fix-control", workflowId: link.workflowId, args: [{ jobId: link.jobId, actorId: owner }] }); duplicates.start = "started-twice"; }
   catch (e) { duplicates.start = e instanceof WorkflowExecutionAlreadyStartedError ? "rejected" : String(e); }
 
@@ -209,7 +209,7 @@ const lines = changed.reduce((n, f) => n + changedLineCount(execFileSync("git", 
 check(changed.length >= 1 && lines <= verifiedFixPolicy.maxChangedLines && job.fix_branch?.startsWith("qa-army/fix/"), `patch: ${changed.map((f) => f.path).join(", ")}, ${lines} changed line(s), on local ${job.fix_branch} @ ${job.fix_head_sha?.slice(0, 12)}`);
 check(receipts.green.parent === fixWorkflowId && receipts.green.status === "COMPLETED", `green: ${receipts.green.workflowId} is a testRunWorkflow child of ${fixWorkflowId}`);
 const ga = receipts.verificationRead?.assertion;
-check(receipts.verificationRead?.status === "PASSED" && ga?.title === ASSERTION && ga.status === "PASSED" && ga.evaluated && Boolean(ga.judgedFrame), `green: Run ${job.verification_run_id} PASSED the same assertion on ${ga?.judgedFrame} (fix preview ${receipts.green.previewUrl})`);
+check(receipts.verificationRead?.status === "PASSED" && ga?.title === ASSERTION && ga.position === job.assertion_position && ga.status === "PASSED" && ga.evaluated && Boolean(ga.judgedFrame), `green: Run ${job.verification_run_id} PASSED the same assertion on ${ga?.judgedFrame} (fix preview ${receipts.green.previewUrl})`);
 for (const [n, r] of [["red", receipts.red], ["green", receipts.green]]) check(r.probe?.streams?.[0]?.codec_name === "h264" && Number(r.probe?.format?.duration) > 0, `${n}: replay MP4 decodes`);
 const draft = JSON.parse(await readFile(join(out, "job", "draft-pr-request.json"), "utf8"));
 check(draft.draft === true && draft.head === job.fix_branch && draft.base === pr.headRef && draft.body.includes(red.runId) && draft.body.includes(job.verification_run_id), `draft PR request prepared (not sent): ${draft.head} → ${draft.base}, body links failed ${red.runId} and passed ${job.verification_run_id}`);
