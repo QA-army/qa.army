@@ -1,0 +1,35 @@
+# From the repository root:
+# docker compose -f compose.yaml -f infra/local-pglite/compose.yaml up -d --build --wait
+# PGlite owns application data. The local Temporal server keeps its PostgreSQL store.
+services:
+  pglite:
+    build: ./infra/local-pglite
+    image: qa-army-pglite:${QA_ARMY_IMAGE_TAG:-local}
+    networks: [app-database]
+    volumes:
+      - pglite-data:/var/lib/pglite
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('node:net').connect(5432,'127.0.0.1',()=>s.end());s.on('error',()=>process.exit(1));"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  api:
+    environment:
+      DATABASE_URL: postgresql://postgres@pglite:5432/postgres
+    depends_on:
+      pglite: { condition: service_healthy }
+    networks: [default, app-database]
+
+  worker:
+    environment:
+      DATABASE_URL: postgresql://postgres@pglite:5432/postgres
+    networks: [default, app-database]
+
+networks:
+  app-database:
+    internal: true
+
+volumes:
+  pglite-data:
