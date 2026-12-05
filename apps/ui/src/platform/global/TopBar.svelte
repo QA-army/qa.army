@@ -7,7 +7,19 @@
   import { RUNS_HASH, WORKSPACES_HASH } from '../lib/routes.ts';
   import { currentTheme, setTheme, syncStoredTheme, type Theme } from '../lib/theme.ts';
 
-  let { current, workspacesHref = WORKSPACES_HASH, runsHref = RUNS_HASH }: { current: 'workspaces' | 'runs'; workspacesHref?: string; runsHref?: string } = $props();
+  let {
+    current,
+    workspacesHref = WORKSPACES_HASH,
+    runsHref = RUNS_HASH,
+    brand = 'qa-army-platform',
+    onNavigate,
+  }: {
+    current: 'workspaces' | 'runs';
+    workspacesHref?: string;
+    runsHref?: string;
+    brand?: string;
+    onNavigate?: (href: string) => void;
+  } = $props();
   // The stored choice, applied as the bar mounts (another tab may have changed it).
   let theme = $state<Theme>(syncStoredTheme());
 
@@ -22,17 +34,25 @@
     theme = theme === 'light' ? 'dark' : 'light';
     setTheme(theme);
   }
+
+  function handleLink(event: MouseEvent, href: string) {
+    if (!onNavigate || href.startsWith('#') || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    onNavigate(href);
+  }
 </script>
 
 <header class="gw-topbar">
   <div class="gw-topbar__inner">
-    <a class="gw-brand" href={workspacesHref} aria-label="qa-army-platform, Workspaces">
+    <a class="gw-brand" href={workspacesHref} aria-label="{brand}, Workspaces" onclick={(event) => handleLink(event, workspacesHref)}>
       <span class="gw-brand__mark" aria-hidden="true">QA</span>
-      <span>qa-army-platform</span>
+      <span>{brand}</span>
     </a>
     <nav class="gw-topnav" aria-label="Main">
-      <a href={workspacesHref} aria-current={current === 'workspaces' ? 'page' : undefined}>Workspaces</a>
-      <a href={runsHref} aria-current={current === 'runs' ? 'page' : undefined}>Runs</a>
+      <a href={workspacesHref} aria-current={current === 'workspaces' ? 'page' : undefined} onclick={(event) => handleLink(event, workspacesHref)}>Workspaces</a>
+      <a href={runsHref} aria-current={current === 'runs' ? 'page' : undefined} onclick={(event) => handleLink(event, runsHref)}>Runs</a>
     </nav>
     <button class="gw-theme" type="button" onclick={toggleTheme} aria-label="Use {theme === 'light' ? 'dark' : 'light'} mode">
       <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" /></svg>

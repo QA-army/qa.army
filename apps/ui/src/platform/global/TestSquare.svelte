@@ -149,7 +149,17 @@
       {/if}
       <div class="qa-pop__actions">
         {#if runId}
-          <a class="qa-pop__btn" href={workspaceHost()?.runHref(runId) ?? runHref(runId)}>View run</a>
+          {@const href = workspaceHost()?.runHref(runId) ?? runHref(runId)}
+          <a
+            class="qa-pop__btn"
+            {href}
+            onclick={(event) => {
+              const onNavigate = workspaceHost()?.onNavigate;
+              if (!onNavigate || href.startsWith('#') || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              onNavigate(href);
+            }}
+          >View run</a>
         {:else}
           <span class="qa-pop__btn" aria-disabled="true">View run</span>
         {/if}

@@ -69,6 +69,14 @@
     try {
       const next = host ? toPageView(await host.loadGlobal()) : await loadGlobal();
       if (!alive || mine !== generation) return;
+      if (host && next.boards.length > 0) {
+        const missing = next.boards.filter((board) => !(board.slug in expanded));
+        if (missing.length > 0) {
+          const additions: Record<string, boolean> = {};
+          for (const board of missing) additions[board.slug] = true;
+          expanded = { ...expanded, ...additions };
+        }
+      }
       live = { state: 'ready', view: next, stale: null };
     } catch (error) {
       if (!alive || mine !== generation) return;
@@ -136,7 +144,7 @@
   });
 
   onMount(() => {
-    document.title = 'Global Workspace · qa-army-platform';
+    document.title = host?.title ? `${host.title} · QA.army` : 'Global Workspace · qa-army-platform';
     document.addEventListener('visibilitychange', onVisibility);
     void load();
   });
@@ -149,14 +157,14 @@
 </script>
 
 <div class="gw-page">
-  <TopBar current="workspaces" workspacesHref={host?.links.workspaces} runsHref={host?.links.runs} />
+  <TopBar current="workspaces" workspacesHref={host?.links.workspaces} runsHref={host?.links.runs} brand={host?.brand} onNavigate={host?.onNavigate} />
 
   <main class="qa-main">
     <header class="qa-hero">
       <div>
-        <p class="qa-eyebrow">qa-army-platform</p>
-        <h1>Global Workspace</h1>
-        <p class="qa-lede">A workspace of workspaces: every team's workspace in one place, each with its own projects, test groups and tests, live from the API.</p>
+        <p class="qa-eyebrow">{host?.eyebrow ?? 'qa-army-platform'}</p>
+        <h1>{host?.title ?? 'Global Workspace'}</h1>
+        <p class="qa-lede">{host?.lede ?? "A workspace of workspaces: every team's workspace in one place, each with its own projects, test groups and tests, live from the API."}</p>
       </div>
       <a class="qa-guide" href={host?.links.guide ?? GUIDE_HREF} target="_blank" rel="noreferrer" title={host ? 'Getting started' : 'Getting Started for Client Teams, in Confluence'}>Getting started<span aria-hidden="true"> ↗</span></a>
     </header>
@@ -171,7 +179,9 @@
 
     {#if view}
       <div class="qa-cards">
-        <GlobalCard areas={view.focus} {latest} expanded={!!expanded.global} onToggle={() => toggle('global')} />
+        {#if !host || view.focus.length > 0}
+          <GlobalCard areas={view.focus} {latest} expanded={!!expanded.global} onToggle={() => toggle('global')} />
+        {/if}
         {#each view.boards as card (card.slug)}
           <WorkspaceCard
             slug={card.slug}
@@ -191,7 +201,9 @@
             onCreate={(request) => { if (host) host.openCreate(request); else creating = request; }}
           />
         {/each}
-        <TicketQaCard boards={view.tickets} registry={view.registry} generatedAt={view.generatedAt} expanded={!!expanded.jira} onToggle={() => toggle('jira')} />
+        {#if !host || view.tickets.length > 0}
+          <TicketQaCard boards={view.tickets} registry={view.registry} generatedAt={view.generatedAt} expanded={!!expanded.jira} onToggle={() => toggle('jira')} />
+        {/if}
       </div>
     {/if}
   </main>
