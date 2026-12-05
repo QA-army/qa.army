@@ -6,6 +6,7 @@ import type { CreateRequest } from './create-dialog.ts';
 /** Optional bindings for an application mounting the Global Workspace in its own router. */
 export interface GlobalWorkspaceHost {
   readonly links: { readonly workspaces: string; readonly runs: string; readonly guide: string };
+  readonly primaryAction?: { readonly label: string; readonly href: string };
   readonly brand?: string;
   readonly eyebrow?: string;
   readonly title?: string;
