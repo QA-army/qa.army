@@ -143,6 +143,14 @@
     });
   });
 
+  function handleHeroLink(event: MouseEvent, href: string) {
+    if (!host?.onNavigate || href.startsWith('#') || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    host.onNavigate(href);
+  }
+
   onMount(() => {
     document.title = host?.title ? `${host.title} · QA.army` : 'Global Workspace · qa-army-platform';
     document.addEventListener('visibilitychange', onVisibility);
@@ -166,7 +174,16 @@
         <h1>{host?.title ?? 'Global Workspace'}</h1>
         <p class="qa-lede">{host?.lede ?? "A workspace of workspaces: every team's workspace in one place, each with its own projects, test groups and tests, live from the API."}</p>
       </div>
-      <a class="qa-guide" href={host?.links.guide ?? GUIDE_HREF} target="_blank" rel="noreferrer" title={host ? 'Getting started' : 'Getting Started for Client Teams, in Confluence'}>Getting started<span aria-hidden="true"> ↗</span></a>
+      <div class="qa-hero__actions">
+        {#if host?.primaryAction}
+          <a
+            class="qa-create qa-create--primary"
+            href={host.primaryAction.href}
+            onclick={(event) => handleHeroLink(event, host.primaryAction!.href)}
+          >{host.primaryAction.label}</a>
+        {/if}
+        <a class="qa-guide" href={host?.links.guide ?? GUIDE_HREF} target="_blank" rel="noreferrer" title={host ? 'Getting started' : 'Getting Started for Client Teams, in Confluence'}>Getting started<span aria-hidden="true"> ↗</span></a>
+      </div>
     </header>
 
     {#if live.state === 'loading'}
