@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 QA.army
+#
+# Publishes each same-repo PR's exact-head arm64 offline Compose bundle onto the
+# dedicated OSS qualification receiver and creates a non-production GitHub Deployment
+# so the QA.army GitHub App verifies the exact candidate build.
+name: Qualification Publish
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  # pull_request_target runs against the base branch (main) so cleanup satisfies the
+  # main-only deployment branch protection on qualification-publish without checking out PR code.
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  actions: read
+  contents: read
+  deployments: write
+  id-token: write
+  pull-requests: read
+
+jobs:
+  publish:
+    name: Publish PR candidate to OSS qualification receiver
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    environment: qualification-publish
+    timeout-minutes: 20
+    concurrency:
+      group: qualification-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted main scripts
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Resolve same-repo non-draft PR for exact CI head SHA
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RECEIVER_INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          RECEIVER_DEPLOY_ROLE_ARN: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
+          RECEIVER_STAGING_BUCKET: ${{ vars.RECEIVER_STAGING_BUCKET }}
+          RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
+          RECEIVER_PROFILE_SHA256: ${{ vars.RECEIVER_PROFILE_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
+          pr_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" | jq -sc --arg sha "$HEAD_SHA" '[.[][] | select(.head.sha == $sha and .base.ref == "main" and .draft == false and .head.repo.id == .base.repo.id)]')"
+          count="$(jq 'length' <<< "$pr_json")"
+          if [ "$count" -ne 1 ]; then
+            echo "Skipping qualification publish: found $count open non-draft same-repo PR(s) at head $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          : "${RECEIVER_INSTANCE_ID:?RECEIVER_INSTANCE_ID environment variable is required}"
+          : "${RECEIVER_DEPLOY_ROLE_ARN:?RECEIVER_DEPLOY_ROLE_ARN environment variable is required}"
+          : "${RECEIVER_STAGING_BUCKET:?RECEIVER_STAGING_BUCKET environment variable is required}"
+          [[ "$RECEIVER_DOMAIN" == oss-preview.qa.army ]]
+          [[ "$RECEIVER_PROFILE_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
+            echo "Set the reviewed, installed isolation profile digest in qualification-publish to enable publication." >&2
+            exit 1
+          }
+
+          pr_number="$(jq -r '.[0].number' <<< "$pr_json")"
+          [[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number: $pr_number" >&2; exit 1; }
+          sha12="${HEAD_SHA:0:12}"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "sha12=$sha12" >> "$GITHUB_OUTPUT"
+          echo "preview_url=https://pr-${pr_number}-${sha12}.${RECEIVER_DOMAIN}/" >> "$GITHUB_OUTPUT"
+          echo "deployment_env=qualification/pr-${pr_number}/${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify exact CI artifact and bundle
+        id: verify
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          expected_name="qa-army-candidate-${HEAD_SHA}-linux-arm64"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/artifacts?name=$expected_name" > artifacts.json
+          artifact_id="$(jq -er --arg name "$expected_name" --arg sha "$HEAD_SHA" --arg run "$CI_RUN_ID" '
+            [.artifacts[] | select(.name == $name and .expired == false and
+              .workflow_run.head_sha == $sha and (.workflow_run.id | tostring) == $run)] |
+            select(length == 1) | .[0].id' artifacts.json)"
+          artifact_digest="$(jq -er --argjson id "$artifact_id" '.artifacts[] | select(.id == $id) | .digest' artifacts.json)"
+          [[ "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > candidate.zip
+          printf '%s  candidate.zip\n' "${artifact_digest#sha256:}" | sha256sum --check --status
+          bundle_sha256="$(python3 .github/qualification/read-candidate.py candidate.zip "$HEAD_SHA" transport)"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+          echo "artifact_digest=$artifact_digest" >> "$GITHUB_OUTPUT"
+          echo "bundle_sha256=$bundle_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Verify any existing deployment still identifies this artifact
+        id: existing
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          DEPLOYMENT_ENV: ${{ steps.pr.outputs.deployment_env }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+          ARTIFACT_ID: ${{ steps.verify.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.verify.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          gh api -X GET "repos/$GITHUB_REPOSITORY/deployments" -f sha="$HEAD_SHA" -f environment="$DEPLOYMENT_ENV" > existing.json
+          if ! jq -e 'length == 0' existing.json >/dev/null; then
+            id="$(jq -er --arg sha "$HEAD_SHA" --arg digest "$BUNDLE_SHA256" --arg zip "$ARTIFACT_DIGEST" --argjson id "$ARTIFACT_ID" '
+              select(length == 1) | .[0] | select(.creator.login == "github-actions[bot]" and
+                .task == "deploy:oss-qualification" and .sha == $sha and .payload.source_revision == $sha and
+                .payload.artifact_id == $id and .payload.artifact_digest == $zip and .payload.bundle_sha256 == $digest) | .id' existing.json)"
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure AWS credentials via OIDC
+        if: steps.pr.outputs.publish == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Activate independently approved exact images via the fixed receiver document
+        id: ssm
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+          RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
+          RECEIVER_PROFILE_SHA256: ${{ vars.RECEIVER_PROFILE_SHA256 }}
+        run: bash .github/qualification/receiver-command.sh Publish
+
+      - name: Verify a fresh ordinary OSS Run on the public TLS candidate
+        id: witness
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          PREVIEW_URL: ${{ steps.pr.outputs.preview_url }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+        run: bash .github/qualification/witness-receiver.sh
+
+      - name: Publish GitHub Deployment and success status
+        if: steps.pr.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          SHA12: ${{ steps.pr.outputs.sha12 }}
+          PREVIEW_URL: ${{ steps.pr.outputs.preview_url }}
+          DEPLOYMENT_ENV: ${{ steps.pr.outputs.deployment_env }}
+          DEPLOYMENT_ID: ${{ steps.existing.outputs.id }}
+          RUN_ID: ${{ steps.witness.outputs.run_id }}
+          RECEIPT_SHA256: ${{ steps.witness.outputs.receipt_sha256 }}
+          ARTIFACT_ID: ${{ steps.verify.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.verify.outputs.artifact_digest }}
+          BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e --arg sha "$HEAD_SHA" '
+            .state == "open" and .draft == false and .head.sha == $sha and
+            .head.repo.id == .base.repo.id and .base.ref == "main"' >/dev/null
+          dep_id="$DEPLOYMENT_ID"
+          if [ -z "$dep_id" ]; then
+            dep_id="$(jq -n \
+              --arg ref "$HEAD_SHA" \
+              --argjson artifact "$ARTIFACT_ID" --arg zip "$ARTIFACT_DIGEST" --arg bundle "$BUNDLE_SHA256" \
+              --arg run "$RUN_ID" --arg receipt "$RECEIPT_SHA256" --arg env "$DEPLOYMENT_ENV" \
+              --arg desc "OSS qualification candidate for PR #${PR_NUMBER} (${SHA12})" \
+              '{
+                ref: $ref,
+                task: "deploy:oss-qualification",
+                payload: {source_revision: $ref, artifact_id: $artifact, artifact_digest: $zip, bundle_sha256: $bundle, run_id: $run, receipt_sha256: $receipt},
+                auto_merge: false,
+                required_contexts: [],
+                environment: $env,
+                description: $desc,
+                transient_environment: true,
+                production_environment: false
+              }' | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments" --input - --jq '.id')"
+          fi
+
+          jq -n \
+            --arg url "$PREVIEW_URL" \
+            --arg log "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --arg desc "OSS candidate ${SHA12} healthy on qualification receiver" \
+            '{
+              state: "success",
+              environment_url: $url,
+              log_url: $log,
+              description: $desc,
+              auto_inactive: false
+            }' | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments/${dep_id}/statuses" --input - >/dev/null
+
+          echo "Published Deployment ${dep_id} (${DEPLOYMENT_ENV}) -> ${PREVIEW_URL}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retire this head after failed publication
+        if: failure() && steps.ssm.outcome == 'success'
+        env:
+          INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: bash .github/qualification/receiver-command.sh Cleanup
+
+  cleanup:
+    name: Clean up closed PR receiver stack and deployments
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    runs-on: ubuntu-24.04
+    environment: qualification-publish
+    timeout-minutes: 10
+    concurrency:
+      group: qualification-${{ github.event.pull_request.head.repo.id }}-${{ github.event.pull_request.head.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted main cleanup script
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Tear down PR stacks on receiver host via SSM
+        env:
+          INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/qualification/receiver-command.sh Cleanup
+
+      - name: Mark PR qualification deployments inactive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          prefix="qualification/pr-${PR_NUMBER}/"
+          dep_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/deployments?per_page=100" \
+            | jq -r --arg p "$prefix" '.[] | select(.environment | startswith($p)) | .id')"
+          for dep_id in $dep_ids; do
+            jq -n '{state: "inactive", description: "Pull request closed"}' \
+              | gh api --method POST "repos/${GITHUB_REPOSITORY}/deployments/${dep_id}/statuses" --input - >/dev/null
+          done

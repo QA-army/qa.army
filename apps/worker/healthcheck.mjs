@@ -20,7 +20,8 @@ const address = process.env.TEMPORAL_ADDRESS ?? "temporal:7233";
 const namespace = process.env.TEMPORAL_NAMESPACE ?? "default";
 const taskQueue = process.env.TEMPORAL_TASK_QUEUE ?? "qa-army-runs";
 const freshMs = 30_000;
-const suffix = "@" + hostname();
+const host = hostname();
+const suffix = "@" + host;
 
 function fail(reason) {
   console.error("worker not ready: " + reason);
@@ -31,11 +32,37 @@ async function pollers(connection, queue, taskQueueType) {
   const response = await connection.workflowService.describeTaskQueue({
     namespace, taskQueue: { name: queue }, taskQueueType,
   });
-  const now = Date.now();
-  return (response.pollers ?? []).filter(p => {
-    const seconds = Number(p.lastAccessTime?.seconds ?? 0);
-    return typeof p.identity === "string" && p.identity.endsWith(suffix) && now - seconds * 1000 < freshMs;
-  });
+  return (response.pollers ?? []).filter(p =>
+    typeof p.identity === "string" && p.identity.endsWith(suffix) && recent(p.lastAccessTime));
+}
+
+function recent(time) {
+  const age = Date.now() - (Number(time?.seconds ?? 0) * 1000 + Math.floor((time?.nanos ?? 0) / 1e6));
+  return age >= 0 && age < freshMs;
+}
+
+async function workerHeartbeats(connection) {
+  const reports = [];
+  let nextPageToken;
+  do {
+    let page;
+    try {
+      page = await connection.workflowService.listWorkers({
+        namespace, query: `HostName = '${host.replaceAll("'", "''")}'`, pageSize: 100, nextPageToken,
+      });
+    } catch (error) {
+      if (error.code === 12) return []; // gRPC UNIMPLEMENTED on older self-hosted Temporal servers.
+      throw error;
+    }
+    for (const { workerHeartbeat } of page.workersInfo ?? []) {
+      if (workerHeartbeat?.hostInfo?.hostName === host &&
+          workerHeartbeat.workerIdentity === `${workerHeartbeat.hostInfo.processId}@${host}`) {
+        reports.push(workerHeartbeat);
+      }
+    }
+    nextPageToken = page.nextPageToken;
+  } while (nextPageToken?.length);
+  return reports;
 }
 
 function tcp(port, probe) {
@@ -67,7 +94,17 @@ try {
   const processes = parallelRuns();
   const distinct = list => new Set(list.map(p => p.identity)).size;
   const queues = taskQueue === "qa-army-runs" ? [taskQueue, "tq-e2e-web", "tq-midscene-web"] : [taskQueue];
+  const reports = await workerHeartbeats(connection);
   for (const queue of queues) {
+    const observed = reports.filter(worker => worker.taskQueue === queue);
+    if (observed.length) {
+      const ready = new Set(observed.filter(worker => worker.status === 1 && recent(worker.heartbeatTime) &&
+        worker.workflowPollerInfo?.currentPollers > 0 && worker.activityPollerInfo?.currentPollers > 0)
+        .map(worker => worker.workerIdentity));
+      if (ready.size < processes) fail(`${ready.size} of ${processes} workers polling workflows and activities on ${queue}`);
+      continue;
+    }
+    // Before the first heartbeat, or on older servers, require fresh observed polls.
     const workflow = distinct(await pollers(connection, queue, 1)), activity = distinct(await pollers(connection, queue, 2));
     if (workflow < processes) fail(`${workflow} of ${processes} workflow pollers from this container on ` + queue);
     if (activity < processes) fail(`${activity} of ${processes} activity pollers from this container on ` + queue);

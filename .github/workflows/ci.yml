@@ -30,6 +30,7 @@ jobs:
       pull-requests: read
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
+      install_matrix: ${{ steps.scope.outputs.install_matrix }}
     steps:
       - id: scope
         env:
@@ -37,15 +38,27 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          if [ -z "$PR" ]; then echo "runtime=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          full_matrix='[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
+          arm_matrix='[{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
+          if [ -z "$PR" ]; then
+            echo "runtime=true" >> "$GITHUB_OUTPUT"
+            echo "install_matrix=$full_matrix" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' > files.txt
           echo "Changed files:"; cat files.txt
-          test -s files.txt || { echo "runtime=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ ! -s files.txt ]; then
+            echo "runtime=true" >> "$GITHUB_OUTPUT"
+            echo "install_matrix=$full_matrix" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if grep -Ev '^(docs/.+\.md|[A-Za-z0-9_-]+\.md|LICENSE)$' files.txt | grep -q . || grep -q '^docs/quickstart/' files.txt; then
             echo "runtime=true" >> "$GITHUB_OUTPUT"
+            echo "install_matrix=$full_matrix" >> "$GITHUB_OUTPUT"
           else
             echo "runtime=false" >> "$GITHUB_OUTPUT"
-            echo "Documentation-only change: runtime journeys skipped." >> "$GITHUB_STEP_SUMMARY"
+            echo "install_matrix=$arm_matrix" >> "$GITHUB_OUTPUT"
+            echo "Documentation-only change: runtime journeys skipped; building arm64 qualification bundle for QA.army check." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   packages:
@@ -126,13 +139,11 @@ jobs:
   install:
     name: Self-host install, first Run, restart and offline receipt${{ matrix.arch == 'arm64' && ' (arm64)' || '' }}
     needs: scope
-    if: needs.scope.outputs.runtime == 'true'
+    if: needs.scope.result == 'success'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: amd64, runner: ubuntu-24.04 }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
+        include: ${{ fromJSON(needs.scope.outputs.install_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -185,7 +196,8 @@ jobs:
     # A fresh macOS machine installs only the package and verifies the receipts the Linux
     # install produced, and refuses tampered copies, with no network access to the stack.
     name: Offline receipt verification on macOS
-    needs: install
+    needs: [scope, install]
+    if: needs.scope.outputs.runtime == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -231,7 +243,8 @@ jobs:
 
   receive:
     name: Load the exact build offline and repeat the journey${{ matrix.arch == 'arm64' && ' (arm64)' || '' }}
-    needs: install
+    needs: [scope, install]
+    if: needs.scope.outputs.runtime == 'true'
     strategy:
       fail-fast: false
       matrix:
