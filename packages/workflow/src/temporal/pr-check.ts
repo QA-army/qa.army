@@ -18,7 +18,7 @@ import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
 import { baseVerificationId, type DynamicSubject, type DynamicValidation, validateDynamic } from './dynamic-validation.ts';
 import type { PrCheckActivities } from './pr-check-activities.ts';
-import { PRIORITY, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
+import { PRIORITY, PRCHECK_HERMES_PLAN_PATCH, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
 import { type PrCheckFixLink, requestVerifiedFixes, type VerifiedFixOptIn } from './verified-fix-trigger.ts';
 import type { testRunWorkflow } from './workflows.ts';
 
@@ -82,6 +82,12 @@ export interface PrCheckInput {
    * already closed is recorded and left alone.
    */
   supersedes?: string[];
+  /**
+   * ADR-007: when true (behind PRCHECK_HERMES_PLAN_PATCH), the parent invokes `selectPrCheckTests`
+   * (Hermes `planPrCheck` over API projection) to select Regression + Dynamic coverage and return
+   * `dynamicSubjects` directly inside the workflow rather than relying on legacy Bedrock pre-planning.
+   */
+  planInWorkflow?: boolean;
 }
 
 /** A repeat delivery of the event that started the check (Signal-With-Start). */
@@ -315,7 +321,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   const baseItems: PrCheckItem[] = [];
   let dynamicValidation: DynamicValidation | undefined;
   // Only a check that carries Dynamic subjects records the marker, so other new histories stay as L1's.
-  const differential = (input.dynamicSubjects?.length ?? 0) > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH);
+  let differential = (input.dynamicSubjects?.length ?? 0) > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH);
   const summarize = (phase: PrCheckPhase, list: PrCheckItem[] = items): PrCheckSummary => {
     const ended = list.filter((i) => i.ended);
     const aggregate = aggregateStatus((phase === 'TERMINAL' ? list : ended).map((i) => i.status));
@@ -342,15 +348,26 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
     };
   };
 
-  // Seam: Seat 4's planPrCheck activity moves selection into the parent here, behind a patch of its own.
-  const tests = input.tests;
+  // ADR-007 Seam: Seat 4's planPrCheck activity runs selection inside the parent when requested.
+  let tests = input.tests;
+  let resolvedDynamicSubjects = input.dynamicSubjects;
+  if (input.planInWorkflow === true && patched(PRCHECK_HERMES_PLAN_PATCH)) {
+    const planned = await control.selectPrCheckTests({ check: input, target });
+    tests = planned.tests;
+    if (planned.dynamicSubjects !== undefined) {
+      resolvedDynamicSubjects = planned.dynamicSubjects;
+      if (!differential && resolvedDynamicSubjects.length > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH)) {
+        differential = true;
+      }
+    }
+  }
 
   // The differential base side: each subject's Dynamic Test, once, on the base preview (a base preview is required).
-  const baseCheck: PrCheckInput | null = differential && input.baseSha && input.basePreviewUrl
+  const baseCheck: PrCheckInput | null = differential && input.baseSha && input.basePreviewUrl && resolvedDynamicSubjects
     ? { ...input, headSha: input.baseSha, previewUrl: input.basePreviewUrl, verificationId: baseVerificationId(input.verificationId) }
     : null;
-  const baseTests = baseCheck
-    ? tests.filter((t) => t.coverage === 'dynamic' && input.dynamicSubjects!.some((s) => s.testId === t.testId && s.revision === t.revision))
+  const baseTests = baseCheck && resolvedDynamicSubjects
+    ? tests.filter((t) => t.coverage === 'dynamic' && resolvedDynamicSubjects.some((s) => s.testId === t.testId && s.revision === t.revision))
     : [];
 
   // Over the cap: the whole check is refused up front, every Test named, none dropped and none run.
@@ -451,7 +468,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           attempt: input.attempt,
           head: { sha: target.headSha, previewUrl: target.previewUrl },
           base: baseCheck ? { sha: baseCheck.headSha, previewUrl: baseCheck.previewUrl } : null,
-          subjects: input.dynamicSubjects!,
+          subjects: resolvedDynamicSubjects!,
           headItems: items.filter((i) => i.coverage === 'dynamic'),
           baseItems,
         });

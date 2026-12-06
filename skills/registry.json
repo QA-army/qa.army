@@ -1,0 +1,40 @@
+{
+  "schema": "qa.skill-registry.v1",
+  "skills": [
+    {
+      "slug": "e2e-explore",
+      "title": "Goal & Persona Live Exploration",
+      "minTier": "free",
+      "runnerPrimitive": "explore-runs",
+      "description": "Drives live goal- and persona-scoped e2e explore charters, populates AppMap coverage/frontier, and converts findings into deterministic repro Tests."
+    },
+    {
+      "slug": "scout-openapi",
+      "title": "Scout OpenAPI Contract & Coverage Sweep",
+      "minTier": "pro",
+      "runnerPrimitive": "explore-runs",
+      "description": "Parses OpenAPI specs, executes read-only/governed @testerarmy/scout sweeps, checks auth/tenant boundaries, and tracks endpoint coverage."
+    },
+    {
+      "slug": "unbox-traces",
+      "title": "Unbox AI Trace & Context Diagnostics",
+      "minTier": "pro",
+      "runnerPrimitive": "runs",
+      "description": "Inspects qa.unbox-trace.v1 step timelines, .e2e/cache/ hit rates, and model token/decision context to separate product regressions from stale locators."
+    },
+    {
+      "slug": "ux-accessibility",
+      "title": "Senior UX & WCAG AA Accessibility Auditor",
+      "minTier": "starter",
+      "runnerPrimitive": "explore-runs",
+      "description": "Audits visual hierarchy, cognitive load, square-corner design rules, target sizes, contrast, and WCAG AA screen-tree labels."
+    },
+    {
+      "slug": "security-skeptic",
+      "title": "Security, Auth Boundary & Edge-Input Skeptic",
+      "minTier": "dedicated",
+      "runnerPrimitive": "explore-runs",
+      "description": "Exercises cross-tenant IDs, unauthenticated route guards, edge-input matrices, and arithmetic/state invariants across reloads."
+    }
+  ]
+}

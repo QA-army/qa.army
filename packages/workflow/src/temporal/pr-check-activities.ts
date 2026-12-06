@@ -13,8 +13,9 @@ import { readStoredSteps, STEPS_FILE } from '../runs/steps.ts';
 import { VIDEO_FILE } from '../runs/e2e/evidence.ts';
 import { asEvidenceFacts, statusOfRun } from '../status/run-status.ts';
 import type { ProjectRecord, RunRecord, Store } from '../store/store.ts';
+import type { DynamicSubject } from './dynamic-validation.ts';
 import { prCheckAdmissionKey } from './pr-check.ts';
-import type { AdmitPrCheckRunInput, AdmittedRun, AssertionResult, EngineReceipt, PrCheckInput, PrCheckItem, PrCheckSummary, PrTarget, PublishedCheck } from './pr-check.ts';
+import type { AdmitPrCheckRunInput, AdmittedRun, AssertionResult, EngineReceipt, PrCheckInput, PrCheckItem, PrCheckSummary, PrCheckTest, PrTarget, PublishedCheck } from './pr-check.ts';
 
 /** The e2e Web lane's original recording (devices/local-chromium/farm.ts WEB_RECORDING_FILE). */
 const ORIGINAL_RECORDING = 'recording.webm';
@@ -32,6 +33,14 @@ export interface PrCheckPorts {
    * the local admission below, on the reference store.
    */
   admitPrCheckRun(input: AdmitPrCheckRunInput & { idempotencyKey: string }): Promise<AdmittedRun | AdmissionRefused>;
+  /**
+   * ADR-007: In-workflow Hermes PR check planning (`planPrCheck` over API projection).
+   * Selects Regression + Dynamic coverage and returns `dynamicSubjects` for differential validation.
+   */
+  selectPrCheckTests?(input: { check: PrCheckInput; target: PrTarget }): Promise<{
+    tests: PrCheckTest[];
+    dynamicSubjects?: DynamicSubject[];
+  }>;
 }
 
 /** The hosted admission's refusal: a code (TEST_NOT_FOUND, TEST_DISABLED, PLATFORM_UNSUPPORTED, TEST_REVISION_CHANGED, WALLET_EXHAUSTED, …) and no Run. */
@@ -261,6 +270,19 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
 
     async publishPrCheck(summary: PrCheckSummary): Promise<PublishedCheck> {
       return publish(summary);
+    },
+
+    async selectPrCheckTests(input: { check: PrCheckInput; target: PrTarget }): Promise<{
+      tests: PrCheckTest[];
+      dynamicSubjects?: DynamicSubject[];
+    }> {
+      if (deps.ports?.selectPrCheckTests) {
+        return await deps.ports.selectPrCheckTests(input);
+      }
+      return {
+        tests: input.check.tests,
+        ...(input.check.dynamicSubjects !== undefined ? { dynamicSubjects: input.check.dynamicSubjects } : {}),
+      };
     },
   };
 }

@@ -11,6 +11,9 @@ import { localBrowserEvidence, sweepAttemptOdr } from "./local-chromium.js";
 import { failureReason } from "./failure-reason.js";
 export { localBrowserEvidence, sweepAttemptOdr };
 export { recoverInterruptedBrowser, reapAttemptScratch } from "./scratch.js";
+export { packE2eCacheDir, unpackE2eCacheBundle, assertCacheSecretFree } from "./e2e-cache.js";
+export { extractOpenApiOperations, computeScoutCoverage, runScoutSweep } from "./scout-runner.js";
+export { buildUnboxTrace, redactTraceString } from "./unbox-trace.js";
 
 function validateSelection(run, test, project) {
   const admission = run.admission;

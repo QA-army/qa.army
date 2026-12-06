@@ -1,0 +1,23 @@
+{
+  "schema": "qa.soldier-profile.v1",
+  "tier": "free",
+  "displayName": "Free Shared Pool",
+  "monthlyPriceUsd": 0,
+  "compute": {
+    "mode": "shared-pool",
+    "instanceTypes": ["t4g.small"],
+    "dedicatedQueue": false
+  },
+  "limits": {
+    "maxParallelRuns": 2,
+    "monthlyIncludedRuns": 100,
+    "maxSavedTests": 10,
+    "maxFixDraftPrsPerMonth": 3,
+    "maxPersonas": 1,
+    "chatBoxEnabled": false,
+    "customSkillsAllowed": false
+  },
+  "skills": [
+    "e2e-explore"
+  ]
+}

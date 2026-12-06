@@ -123,6 +123,10 @@ const appMaps = proxyActivities<Pick<RunActivities, 'placeOnAppMap'>>({
 
 // The loop workflows, on the orchestration queue; each lives in a file of its own.
 export { prCheckWorkflow } from './pr-check.ts';
+export { ExecuteGroupBatchWorkflow } from './group-batch.ts';
+export { DiscoveryRunWorkflow } from './discovery-run.ts';
+export { BugHuntWorkflow } from './bug-hunt.ts';
+export { ScoutCoordinatorWorkflow, RunScoutWorkflow } from './scout-coordinator.ts';
 
 /**
  * Periodic sweep for orphaned ODR/device sessions on RUNS_QUEUE with bounded retries (control proxy).

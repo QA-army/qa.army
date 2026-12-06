@@ -2,10 +2,44 @@
 export * from './temporal/shared.ts';
 export * from './temporal/activities.ts';
 export * from './temporal/workflows.ts';
+export type * from './temporal/group-batch.ts';
+export type * from './temporal/discovery-run.ts';
+export type * from './temporal/bug-hunt.ts';
+export type * from './temporal/scout-coordinator.ts';
 export * from './runs/engine.ts';
 export * from './runs/lifecycle.ts';
 export * from './runs/evidence.ts';
 export * from './runs/manifest.ts';
+export {
+  liveScreens,
+  placeRun,
+  placementsOf,
+  makeAppMapPlacement,
+  mergeScreens,
+  splitScreen,
+  renameScreen,
+  appMapWords,
+} from './runs/app-map.ts';
+export type { AppMapOutcome, PlacementDecision } from './runs/app-map.ts';
+export {
+  pathOf,
+  frontierOf,
+  sightingsOf,
+  coverageOf,
+  diffOf,
+} from './appmap/queries.ts';
+export type {
+  PathStep,
+  PathAnswer,
+  FrontierWhy,
+  FrontierScreen,
+  BuildField,
+  Sighting,
+  ScreenRef,
+  MoveRef,
+  Coverage as AppMapCoverage,
+  BuildDiff as AppMapBuildDiff,
+} from './appmap/queries.ts';
 export {
   STATUS_RULES,
   STATUSES,

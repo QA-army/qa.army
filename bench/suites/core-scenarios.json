@@ -1,0 +1,75 @@
+{
+  "schema": "qa.bench-suite.v1",
+  "id": "e2e-bench-and-vostride-core",
+  "description": "Reproducible head-to-head scenarios modeled on e2e-inc/e2e-bench (bug-garden + mobile-benchmark) and vostride/agent-qa (self-healing + memory + parallel scale).",
+  "scenarios": [
+    {
+      "id": "bg-01-negative-stock",
+      "source": "e2e-bench/bug-garden",
+      "surface": "web",
+      "route": "/catalog",
+      "seededDefect": true,
+      "defectKind": "numeric-invariant",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": true,
+      "falsePositiveTrap": false
+    },
+    {
+      "id": "bg-02-cart-quantity-total-stale",
+      "source": "e2e-bench/bug-garden",
+      "surface": "web",
+      "route": "/cart",
+      "seededDefect": true,
+      "defectKind": "state-arithmetic",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": true,
+      "falsePositiveTrap": false
+    },
+    {
+      "id": "bg-03-deep-billing-focus-trap",
+      "source": "e2e-bench/bug-garden",
+      "surface": "web",
+      "route": "/settings/billing/invoices",
+      "seededDefect": true,
+      "defectKind": "wcag-a11y",
+      "requiresFrontierPartition": true,
+      "requiresPersonaSkeptic": false,
+      "falsePositiveTrap": false
+    },
+    {
+      "id": "bg-04-target-blank-lazy-image-trap",
+      "source": "e2e-bench/explore-bench",
+      "surface": "web",
+      "route": "/about",
+      "seededDefect": false,
+      "defectKind": "explorer-artifact-trap",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": false,
+      "falsePositiveTrap": true
+    },
+    {
+      "id": "vos-01-renamed-cta-self-heal",
+      "source": "vostride/agent-qa",
+      "surface": "web",
+      "route": "/checkout",
+      "seededDefect": false,
+      "defectKind": "locator-drift",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": false,
+      "falsePositiveTrap": false,
+      "cacheableSteps": 8
+    },
+    {
+      "id": "vos-02-mobile-permission-sheet",
+      "source": "e2e-bench/mobile-benchmark+vostride",
+      "surface": "android",
+      "route": "app://onboarding/permissions",
+      "seededDefect": true,
+      "defectKind": "mobile-state-loss",
+      "requiresFrontierPartition": true,
+      "requiresPersonaSkeptic": false,
+      "falsePositiveTrap": false,
+      "cacheableSteps": 6
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "qa.soldier-profile.v1",
+  "tier": "dedicated",
+  "displayName": "Dedicated 50-Parallel Autonomous QA & Fix Soldier",
+  "monthlyPriceUsd": 499,
+  "compute": {
+    "mode": "dedicated-heavy",
+    "instanceTypes": ["c7g.large", "t4g.large"],
+    "warmRepoCache": true,
+    "localBuildSandbox": true,
+    "dedicatedQueue": true
+  },
+  "limits": {
+    "maxParallelRuns": 50,
+    "monthlyIncludedRuns": 2000,
+    "maxSavedTests": null,
+    "maxFixDraftPrsPerMonth": null,
+    "maxPersonas": null,
+    "chatBoxEnabled": true,
+    "customSkillsAllowed": true
+  },
+  "skills": [
+    "e2e-explore",
+    "ux-accessibility",
+    "scout-openapi",
+    "unbox-traces",
+    "security-skeptic"
+  ]
+}
