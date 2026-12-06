@@ -1,0 +1,24 @@
+{
+  "schema": "qa.soldier-profile.v1",
+  "tier": "starter",
+  "displayName": "Starter Dedicated Micro Soldier",
+  "monthlyPriceUsd": 39,
+  "compute": {
+    "mode": "dedicated-micro",
+    "instanceTypes": ["t4g.nano", "t4g.micro"],
+    "dedicatedQueue": false
+  },
+  "limits": {
+    "maxParallelRuns": 5,
+    "monthlyIncludedRuns": 100,
+    "maxSavedTests": null,
+    "maxFixDraftPrsPerMonth": null,
+    "maxPersonas": 3,
+    "chatBoxEnabled": true,
+    "customSkillsAllowed": false
+  },
+  "skills": [
+    "e2e-explore",
+    "ux-accessibility"
+  ]
+}

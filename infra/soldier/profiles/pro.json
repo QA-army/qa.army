@@ -1,0 +1,27 @@
+{
+  "schema": "qa.soldier-profile.v1",
+  "tier": "pro",
+  "displayName": "Pro Multi-Persona & API Scout Soldier",
+  "monthlyPriceUsd": 149,
+  "compute": {
+    "mode": "dedicated-standard",
+    "instanceTypes": ["t4g.small", "t4g.medium"],
+    "warmRepoCache": true,
+    "dedicatedQueue": false
+  },
+  "limits": {
+    "maxParallelRuns": 25,
+    "monthlyIncludedRuns": 500,
+    "maxSavedTests": null,
+    "maxFixDraftPrsPerMonth": null,
+    "maxPersonas": null,
+    "chatBoxEnabled": true,
+    "customSkillsAllowed": false
+  },
+  "skills": [
+    "e2e-explore",
+    "ux-accessibility",
+    "scout-openapi",
+    "unbox-traces"
+  ]
+}

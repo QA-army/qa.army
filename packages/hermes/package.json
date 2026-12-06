@@ -1,0 +1,11 @@
+{
+  "name": "@qa-army/hermes",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "main": "./index.js",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

@@ -5,7 +5,18 @@ import type { StepResult, TestOutput } from '@qa-army-platform/contracts';
 import type { RunJob } from '../runs/engine.ts';
 import type { RunError } from '../runs/lifecycle.ts';
 
-/** Control work: planning, users, pre-flight, evidence, the status stamp. */
+/** Canonical ADR-005 / ADR-007 two-queue topology (control vs elastic stateless soldier fleet). */
+export const CONTROL_QUEUE = 'qa-army-control';
+export const SOLDIER_QUEUE = 'qa-army-soldier';
+export function dedicatedSoldierQueue(workspaceId: string): string {
+  const cleaned = workspaceId.trim();
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(cleaned)) {
+    throw new Error(`Invalid workspaceId for dedicated soldier queue: "${workspaceId}"`);
+  }
+  return `qa-army-soldier-${cleaned}`;
+}
+
+/** Control work: planning, users, pre-flight, evidence, the status stamp (retained alias during cutover drain). */
 export const RUNS_QUEUE = 'qaarmy-runs';
 /**
  * The one activity that holds a device (runFlow). Its worker allows as many at once as there are
@@ -26,6 +37,12 @@ export const DEVICE_FARM_QUEUE = 'qaarmy-device-farm';
 export const ORCHESTRATION_QUEUE = 'qaarmy-orchestration';
 
 export const WORKFLOW_TYPE = 'testRunWorkflow';
+export const GROUP_BATCH_WORKFLOW_TYPE = 'ExecuteGroupBatchWorkflow';
+export const DISCOVERY_RUN_WORKFLOW_TYPE = 'DiscoveryRunWorkflow';
+export const BUG_HUNT_WORKFLOW_TYPE = 'BugHuntWorkflow';
+export const SCOUT_COORDINATOR_WORKFLOW_TYPE = 'ScoutCoordinatorWorkflow';
+export const RUN_SCOUT_WORKFLOW_TYPE = 'RunScoutWorkflow';
+export const PRCHECK_HERMES_PLAN_PATCH = 'prcheck-hermes-plan';
 
 /** Periodic ODR orphaned-session sweep workflow and schedule ID (ADR-003 / ADR-005). */
 export const ODR_SWEEP_WORKFLOW_TYPE = 'odrSessionSweepWorkflow';

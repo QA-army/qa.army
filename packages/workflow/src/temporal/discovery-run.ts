@@ -1,0 +1,120 @@
+// DiscoveryRunWorkflow: executes one bounded `e2e explore` (and/or `@testerarmy/scout` API sweep)
+// under the strict 4-activity contract (acquireOdrSession -> executeExploreOrScout ->
+// persistDiscoveryArtifacts + keepScreengraph + placeOnAppMap -> releaseOdrSession in non-cancellable finally).
+import { CancellationScope, isCancellation, proxyActivities } from '@temporalio/workflow';
+import { CONTROL_QUEUE, SOLDIER_QUEUE, dedicatedSoldierQueue } from './shared.ts';
+
+export type ExploreSafetyMode = 'read-only' | 'guarded';
+
+export interface ExploreFindingRecord {
+  readonly id: string;
+  readonly kind: 'issue' | 'warning';
+  readonly severity: 1 | 2 | 3 | 4 | 5;
+  readonly title: string;
+  readonly expected: string;
+  readonly actual: string;
+  readonly reproduction: readonly string[];
+  readonly path?: string;
+  readonly screenshotEvidenceId?: string;
+}
+
+export interface DiscoveryRunInput {
+  readonly exploreRunId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly targetUrl: string;
+  readonly surface: 'web' | 'android' | 'ios';
+  readonly goal: string;
+  readonly startRoute?: string;
+  readonly mode: ExploreSafetyMode;
+  readonly maxSteps: number;
+  readonly timeoutMs: number;
+  readonly personaId?: string;
+  readonly personaPrompt?: string;
+  readonly testAccountId?: string;
+  readonly openApiSpecUrl?: string;
+  readonly dedicatedSoldier?: boolean;
+}
+
+export interface DiscoveryLeaseHandle {
+  readonly leaseId: string;
+  readonly provider: string;
+  readonly poolId: string;
+}
+
+export interface DiscoveryExecutionResult {
+  readonly ended: 'finished' | 'step-limit' | 'time' | 'stuck' | 'aborted';
+  readonly summary: string;
+  readonly stepsCompleted: number;
+  readonly findings: readonly ExploreFindingRecord[];
+  readonly scoutCoveragePercent?: number;
+  readonly screensPlaced: number;
+  readonly newScreens: number;
+  readonly unboxTraceEvidenceId?: string;
+}
+
+export interface DiscoveryActivities {
+  acquireExploreSession(input: DiscoveryRunInput): Promise<DiscoveryLeaseHandle>;
+  executeExploreOrScout(input: { run: DiscoveryRunInput; lease: DiscoveryLeaseHandle }): Promise<DiscoveryExecutionResult>;
+  persistDiscoveryArtifacts(input: {
+    exploreRunId: string;
+    workspaceId: string;
+    projectId: string;
+    result: DiscoveryExecutionResult;
+  }): Promise<void>;
+  releaseExploreSession(input: {
+    exploreRunId: string;
+    workspaceId: string;
+    lease: DiscoveryLeaseHandle;
+    outcome: 'ok' | 'failed' | 'cancelled';
+  }): Promise<void>;
+}
+
+export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<DiscoveryExecutionResult> {
+  const runnerQueue = input.dedicatedSoldier ? dedicatedSoldierQueue(input.workspaceId) : SOLDIER_QUEUE;
+
+  const controlActs = proxyActivities<Pick<DiscoveryActivities, 'persistDiscoveryArtifacts'>>({
+    taskQueue: CONTROL_QUEUE,
+    startToCloseTimeout: '2 minutes',
+    retry: { maximumAttempts: 3 },
+  });
+
+  const soldierActs = proxyActivities<
+    Pick<DiscoveryActivities, 'acquireExploreSession' | 'executeExploreOrScout' | 'releaseExploreSession'>
+  >({
+    taskQueue: runnerQueue,
+    startToCloseTimeout: '20 minutes',
+    heartbeatTimeout: '45 seconds',
+    retry: { maximumAttempts: 1 },
+  });
+
+  let lease: DiscoveryLeaseHandle | undefined;
+  let releaseOutcome: 'ok' | 'failed' | 'cancelled' = 'ok';
+
+  try {
+    lease = await soldierActs.acquireExploreSession(input);
+    const result = await soldierActs.executeExploreOrScout({ run: input, lease });
+    await controlActs.persistDiscoveryArtifacts({
+      exploreRunId: input.exploreRunId,
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      result,
+    });
+    return result;
+  } catch (err) {
+    releaseOutcome = isCancellation(err) ? 'cancelled' : 'failed';
+    throw err;
+  } finally {
+    if (lease) {
+      const heldLease = lease;
+      await CancellationScope.nonCancellable(async () => {
+        await soldierActs.releaseExploreSession({
+          exploreRunId: input.exploreRunId,
+          workspaceId: input.workspaceId,
+          lease: heldLease,
+          outcome: releaseOutcome,
+        });
+      });
+    }
+  }
+}
