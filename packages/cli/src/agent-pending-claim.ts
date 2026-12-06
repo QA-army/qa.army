@@ -27,7 +27,7 @@ export class NativePendingAgentClaimStore implements PendingAgentClaimStore {
   }
 
   async get(): Promise<PendingAgentClaim | undefined> {
-    let value: string | undefined;
+    let value: string | null | undefined;
     try {
       value = await (await this.entry(this.account)).getPassword(AbortSignal.timeout(5_000));
     } catch {

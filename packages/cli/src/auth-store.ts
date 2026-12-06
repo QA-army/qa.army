@@ -15,7 +15,7 @@ export interface ApiKeyCredentialStore {
 }
 
 export interface NativeKeyringEntry {
-  getPassword(signal?: AbortSignal): Promise<string | undefined>;
+  getPassword(signal?: AbortSignal): Promise<string | null | undefined>;
   setPassword(secret: string, signal?: AbortSignal): Promise<void>;
   deleteCredential(signal?: AbortSignal): Promise<boolean>;
 }

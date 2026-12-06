@@ -49,11 +49,11 @@
     "verify:public": "npm run package:cli && node scripts/verify-public.mjs"
   },
   "dependencies": {
-    "@napi-rs/keyring": "2.0.0"
+    "@napi-rs/keyring": "2.1.2"
   },
   "devDependencies": {
-    "@types/node": "26.2.0",
-    "typescript": "7.0.2",
+    "@types/node": "26.6.11",
+    "typescript": "5.9.3",
     "vitest": "4.1.11"
   }
 }
