@@ -79,6 +79,12 @@ test("HTTP journey binds one admission to its scoped evidence, context and cance
   await request("POST", base + "/runs", 409, admission);
   await request("PUT", base + memoryKey, 200, memory);
   await request("PUT", base + memoryKey, 409, { ...memory, state: "proposed" });
+  await request("PUT", base + "/memory/secret-leak/versions/1", 422, {
+    ...memory,
+    id: "secret-leak",
+    revision: 1,
+    text: "Use header Authorization: Bearer synthetic_secret_token_1234567890",
+  });
   await request("POST", base + "/runs", 409, { ...admission, contextDigest: "a".repeat(64) });
   await request("POST", base + "/runs", 422, { ...admission, candidate: { ...admission.candidate, previewUrl: "https://other.example.test" } });
   await request("POST", base + "/runs", 422, {

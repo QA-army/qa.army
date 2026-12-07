@@ -1,55 +1,104 @@
 {
   "schema": "qa.bench-suite.v1",
   "id": "e2e-bench-and-vostride-core",
-  "description": "Reproducible head-to-head scenarios modeled on e2e-inc/e2e-bench (bug-garden + mobile-benchmark) and vostride/agent-qa (self-healing + memory + parallel scale).",
+  "description": "Reproducible head-to-head scenarios modeled on e2e-inc/e2e-bench (web-benchmark, bug-garden, explore-bench, mobile-benchmark) and vostride/agent-qa (self-healing, run memory, parallel scale).",
   "scenarios": [
     {
       "id": "bg-01-negative-stock",
       "source": "e2e-bench/bug-garden",
+      "track": "bug-garden",
       "surface": "web",
       "route": "/catalog",
       "seededDefect": true,
       "defectKind": "numeric-invariant",
       "requiresFrontierPartition": false,
       "requiresPersonaSkeptic": true,
-      "falsePositiveTrap": false
+      "falsePositiveTrap": false,
+      "cacheableSteps": 6
     },
     {
       "id": "bg-02-cart-quantity-total-stale",
       "source": "e2e-bench/bug-garden",
+      "track": "bug-garden",
       "surface": "web",
       "route": "/cart",
       "seededDefect": true,
       "defectKind": "state-arithmetic",
       "requiresFrontierPartition": false,
       "requiresPersonaSkeptic": true,
-      "falsePositiveTrap": false
+      "falsePositiveTrap": false,
+      "cacheableSteps": 6
     },
     {
       "id": "bg-03-deep-billing-focus-trap",
       "source": "e2e-bench/bug-garden",
+      "track": "bug-garden",
       "surface": "web",
       "route": "/settings/billing/invoices",
       "seededDefect": true,
       "defectKind": "wcag-a11y",
       "requiresFrontierPartition": true,
       "requiresPersonaSkeptic": false,
-      "falsePositiveTrap": false
+      "falsePositiveTrap": false,
+      "cacheableSteps": 6
     },
     {
       "id": "bg-04-target-blank-lazy-image-trap",
       "source": "e2e-bench/explore-bench",
+      "track": "explore-bench",
       "surface": "web",
       "route": "/about",
       "seededDefect": false,
       "defectKind": "explorer-artifact-trap",
       "requiresFrontierPartition": false,
       "requiresPersonaSkeptic": false,
-      "falsePositiveTrap": true
+      "falsePositiveTrap": true,
+      "cacheableSteps": 5
+    },
+    {
+      "id": "wb-01-shadow-dom-checkout",
+      "source": "e2e-bench/web-benchmark",
+      "track": "web-benchmark",
+      "surface": "web",
+      "route": "/e/shadow-dom",
+      "seededDefect": false,
+      "defectKind": "adversarial-dom",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": false,
+      "falsePositiveTrap": false,
+      "cacheableSteps": 7
+    },
+    {
+      "id": "wb-02-nested-iframe-dialog",
+      "source": "e2e-bench/web-benchmark",
+      "track": "web-benchmark",
+      "surface": "web",
+      "route": "/e/nested-iframe",
+      "seededDefect": false,
+      "defectKind": "adversarial-dom",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": false,
+      "falsePositiveTrap": false,
+      "cacheableSteps": 6
+    },
+    {
+      "id": "bg-05-aria-hidden-submit-trap",
+      "source": "e2e-bench/bug-garden",
+      "track": "bug-garden",
+      "surface": "web",
+      "route": "/e/aria-hidden-flow",
+      "seededDefect": false,
+      "defectKind": "a11y-trap",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": false,
+      "requiresMemorySuppression": true,
+      "falsePositiveTrap": true,
+      "cacheableSteps": 5
     },
     {
       "id": "vos-01-renamed-cta-self-heal",
       "source": "vostride/agent-qa",
+      "track": "self-healing",
       "surface": "web",
       "route": "/checkout",
       "seededDefect": false,
@@ -62,6 +111,7 @@
     {
       "id": "vos-02-mobile-permission-sheet",
       "source": "e2e-bench/mobile-benchmark+vostride",
+      "track": "mobile-benchmark",
       "surface": "android",
       "route": "app://onboarding/permissions",
       "seededDefect": true,
@@ -70,6 +120,47 @@
       "requiresPersonaSkeptic": false,
       "falsePositiveTrap": false,
       "cacheableSteps": 6
+    },
+    {
+      "id": "vos-03-memory-suppressed-false-positive",
+      "source": "vostride/agent-qa",
+      "track": "memory-learning",
+      "surface": "web",
+      "route": "/pricing",
+      "seededDefect": false,
+      "defectKind": "known-benign-banner",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": false,
+      "requiresMemorySuppression": true,
+      "falsePositiveTrap": true,
+      "cacheableSteps": 5
+    },
+    {
+      "id": "mob-01-ios-payment-sheet",
+      "source": "e2e-bench/mobile-benchmark",
+      "track": "mobile-benchmark",
+      "surface": "ios",
+      "route": "app://checkout/payment-sheet",
+      "seededDefect": true,
+      "defectKind": "ios-sheet-dismissal",
+      "requiresFrontierPartition": true,
+      "requiresPersonaSkeptic": false,
+      "falsePositiveTrap": false,
+      "cacheableSteps": 7
+    },
+    {
+      "id": "scout-01-openapi-tenant-boundary",
+      "source": "qa-army/scout-openapi",
+      "track": "api-contract",
+      "surface": "api",
+      "route": "/v1/workspaces/{workspaceId}/projects",
+      "seededDefect": true,
+      "defectKind": "cross-tenant-leak",
+      "requiresFrontierPartition": false,
+      "requiresPersonaSkeptic": true,
+      "requiresOpenApiScout": true,
+      "falsePositiveTrap": false,
+      "cacheableSteps": 4
     }
   ]
 }

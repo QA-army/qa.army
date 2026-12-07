@@ -196,6 +196,10 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
     reproResults,
   });
 
+  if (!finalized.memoryReceiptId || finalized.memoryReceiptId.trim().length === 0) {
+    throw new Error('BugHuntWorkflow requires a non-empty session-end memoryReceiptId.');
+  }
+
   return {
     huntId: input.huntId,
     huntersPlanned: charters.length,
