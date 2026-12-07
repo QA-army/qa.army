@@ -30,6 +30,11 @@ import {
   draftPrBody, fixBranchName, isAllowedFixBranch, isForbiddenFixPath, terminalVerifiedFixStates, testHash, validatePatch, verifiedFixPolicy,
   type VerifiedFixJob, type VerifiedFixState,
 } from './verified-fix.ts';
+import {
+  assertionPredictionKey,
+  failureFingerprint,
+  FileSimLedger,
+} from './sim-ledger.ts';
 
 /** The job as #273 stores it, plus the local facts the checkpoints need. */
 export type LocalFixJob = { -readonly [K in keyof VerifiedFixJob]: VerifiedFixJob[K] } & {
@@ -154,6 +159,7 @@ export interface LocalFixCloudDeps {
   resolveFixTarget(sha: string): Promise<{ url: string } | undefined>;
   soldier: SoldierRuntime;
   appOrigin: string;
+  simLedger?: FileSimLedger;
   now?: () => number;
   /** Fault injection for the retry proofs: throw once right after the named step has written its effect. */
   faults?: { afterReserve?: number; afterBind?: number };
@@ -166,6 +172,18 @@ export const fixJobId = (key: string) => `fix_${sha256(`qa-army/verified-fix/${k
 export function createLocalFixCloud(deps: LocalFixCloudDeps) {
   const now = deps.now ?? Date.now;
   const faults = { afterReserve: deps.faults?.afterReserve ?? 0, afterBind: deps.faults?.afterBind ?? 0 };
+  const simLedger = deps.simLedger ?? new FileSimLedger(join(deps.dir, 'sim-ledger.json'), {
+    workspace_id: deps.workspace.id,
+    project_id: deps.pr.repositoryId,
+  });
+  const simKeys = (job: LocalFixJob) => ({
+    fingerprint: failureFingerprint({
+      testId: job.test_id,
+      assertionPosition: job.assertion_position,
+      assertionTitle: job.assertion_title,
+    }),
+    predKey: assertionPredictionKey(job.test_id, job.assertion_position),
+  });
   const file = join(deps.dir, 'jobs.json');
   mkdirSync(deps.dir, { recursive: true });
   const read = (): Record<string, LocalFixJob> => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return {}; } };
@@ -185,6 +203,20 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
   };
   const finish = (job: LocalFixJob, state: VerifiedFixState, code: string): VerifiedFixCheckpoint => {
     if (job.meter_state === 'RESERVED') deps.wallet.release(job);
+    if (job.patch_hash && (state === 'CANCELLED' || state === 'EXPIRED' || state === 'REJECTED')) {
+      const { predKey } = simKeys(job);
+      simLedger.reconcileAttemptOutcome({
+        job_id: job.id,
+        claim_id: job.claim_id,
+        outcome: state,
+        observed_fixed: [],
+        observed_missed: [predKey],
+        passed: 0,
+        total: 1,
+        fix_head_sha: job.fix_head_sha,
+        observed_at: iso(now()),
+      });
+    }
     const done = advance(job.id, { state, failure_code: code, claim_id: null, ...(job.meter_state === 'RESERVED' ? { meter_state: 'RELEASED' as const } : {}) });
     return { state: 'DONE', job: done.id, outcome: done.state };
   };
@@ -295,7 +327,21 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
     async observeFixVerification(input: VerifiedFixRef & { runId: string | null; item: Partial<PrCheckItem> }): Promise<{ state: string }> {
       const job = get(input.jobId);
       if (!job || job.state !== 'VERIFYING') return { state: job?.state ?? 'UNKNOWN' };
-      const unverified = (code: string) => ({ state: (finish(job, 'UNVERIFIED', code) as { outcome: string }).outcome });
+      const { predKey } = simKeys(job);
+      const unverified = (code: string) => {
+        simLedger.reconcileAttemptOutcome({
+          job_id: job.id,
+          claim_id: job.claim_id,
+          outcome: 'UNVERIFIED',
+          observed_fixed: [],
+          observed_missed: [predKey],
+          passed: 0,
+          total: 1,
+          fix_head_sha: job.fix_head_sha,
+          observed_at: iso(now()),
+        });
+        return { state: (finish(job, 'UNVERIFIED', code) as { outcome: string }).outcome };
+      };
       if (input.runId !== job.verification_run_id) return unverified('VERIFICATION_RUN_MISMATCH');
       const run = await deps.store.getRun(job.team_id, input.runId!);
       const steps = ((run?.input?.steps ?? []) as TestStep[]);
@@ -303,6 +349,17 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       const same = input.item.assertions?.find((a) => a.position === job.assertion_position);
       event(job.id, 'verification-read', { runId: input.runId, status: input.item.status, assertion: same ?? null });
       if (input.item.status === 'PASSED' && same?.status === 'PASSED' && same.evaluated && same.judgedFrame) {
+        simLedger.reconcileAttemptOutcome({
+          job_id: job.id,
+          claim_id: job.claim_id,
+          outcome: 'VERIFIED',
+          observed_fixed: [predKey],
+          observed_missed: [],
+          passed: 1,
+          total: 1,
+          fix_head_sha: job.fix_head_sha,
+          observed_at: iso(now()),
+        });
         advance(job.id, { state: 'VERIFIED' });
         return { state: 'VERIFIED' };
       }
@@ -320,6 +377,8 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       const paths = pr.changedPaths.filter((p) => !isForbiddenFixPath(p)).slice(0, 20);
       const files = deps.publisher.readFiles(job.pr_head_sha, paths);
       const output = run.output && 'result' in run.output ? run.output : null;
+      const { fingerprint } = simKeys(job);
+      const simHistory = simLedger.selectContext({ fingerprint, testId: job.test_id, files: paths });
       return {
         job: { id: job.id, repository: job.repository_full_name, pr_number: job.pr_number, pr_head_sha: job.pr_head_sha },
         failure: {
@@ -329,6 +388,7 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
           failed_steps: [`assert ${job.assertion_position + 1}: FAILED: ${job.assertion_title}`],
         },
         files: [...files].map(([path, content]) => ({ path, content })),
+        sim_history: simHistory,
         policy: { max_files: verifiedFixPolicy.maxFiles, max_changed_lines: verifiedFixPolicy.maxChangedLines },
       };
     },
@@ -339,16 +399,57 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       if (!job || job.state !== 'CLAIMED' || job.claim_id !== ref.claimId) throw new Error('Fix claim is no longer current');
       const rationale = typeof raw.rationale === 'string' ? raw.rationale.slice(0, 4000) : '';
       const modelId = typeof raw.model_id === 'string' ? raw.model_id : 'unknown';
+      const { fingerprint, predKey } = simKeys(job);
+      const provenance = {
+        repository: job.repository_full_name,
+        test_id: job.test_id,
+        test_hash: job.test_hash,
+        pr_number: job.pr_number,
+        pr_head_sha: job.pr_head_sha,
+        fix_head_sha: job.fix_head_sha,
+        model_id: modelId,
+        domain: 'verified-fix',
+      };
+      const requested = Array.isArray((raw.patch as { files?: unknown })?.files)
+        ? ((raw.patch as { files: { path?: unknown }[] }).files).map((f) => String(f?.path ?? ''))
+        : [];
       try {
-        const requested = Array.isArray((raw.patch as { files?: unknown })?.files) ? ((raw.patch as { files: { path?: unknown }[] }).files).map((f) => String(f?.path ?? '')) : [];
         const pr = deps.publisher.pullRequest();
         if (pr.headSha !== job.pr_head_sha) { finish(job, 'CANCELLED', 'PR_HEAD_CHANGED'); return { accepted: false, state: 'PR_HEAD_CHANGED' }; }
         const current = deps.publisher.readFiles(job.pr_head_sha, requested.filter((p) => pr.changedPaths.includes(p) && !isForbiddenFixPath(p)).slice(0, verifiedFixPolicy.maxFiles));
         const { patch, hash, changedLines } = validatePatch(raw.patch, new Set(pr.changedPaths), current);
+        simLedger.recordProposedAttempt({
+          attempt_id: `${job.id}:${ref.claimId}`,
+          fingerprint,
+          problem_name: job.assertion_title,
+          job_id: job.id,
+          claim_id: ref.claimId,
+          accepted: true,
+          outcome: 'PENDING',
+          what: rationale || 'Proposed minimal fix',
+          files: patch.files.map((f) => f.path),
+          predicted: [predKey],
+          provenance,
+          recorded_at: iso(now()),
+        });
         advance(job.id, { state: 'PATCH_PROPOSED', patch_json: patch, patch_hash: hash, rationale, model_id: modelId });
         event(job.id, 'patch-accepted', { changedLines, hash, files: patch.files.map((f) => f.path) });
         return { accepted: true, state: 'PATCH_PROPOSED' };
       } catch (error) {
+        simLedger.recordProposedAttempt({
+          attempt_id: `${job.id}:${ref.claimId}`,
+          fingerprint,
+          problem_name: job.assertion_title,
+          job_id: job.id,
+          claim_id: ref.claimId,
+          accepted: false,
+          outcome: 'PATCH_INVALID',
+          what: rationale || (error instanceof Error ? error.message : String(error)),
+          files: requested,
+          predicted: [predKey],
+          provenance,
+          recorded_at: iso(now()),
+        });
         event(job.id, 'patch-rejected', error instanceof Error ? error.message : String(error));
         finish(job, 'PATCH_INVALID', 'PATCH_REJECTED');
         return { accepted: false, state: 'PATCH_REJECTED' };

@@ -99,3 +99,30 @@ export type { PrCheckFixLink, VerifiedFixOptIn } from './temporal/verified-fix-t
 export { PR_CHECK_WORKFLOW_TYPE, PR_CHECK_MAX_TESTS, PR_CHECK_CONTRACT_PATCH, DYNAMIC_DIFFERENTIAL_PATCH, VERIFIED_FIX_PATCH, SUPERSESSION_PATCH, prSupersededSignal, prCheckWorkflowId, childWorkflowId, prCheckAdmissionKey, prEventSignal } from './temporal/pr-check.ts';
 export { baseVerificationId, validateDynamic } from './temporal/dynamic-validation.ts';
 export type * from './temporal/dynamic-validation.ts';
+export {
+  SIM_LEDGER_SCHEMA,
+  FileSimLedger,
+  assertionPredictionKey,
+  createSimLedger,
+  failureFingerprint,
+  mergeProblems,
+  reconcileAttemptOutcome,
+  recordProposedAttempt,
+  resolveProblemId,
+  scrubSimText,
+  selectSimContext,
+} from './fix/sim-ledger.ts';
+export type {
+  ReconcileAttemptOutcomeInput,
+  RecordProposedAttemptInput,
+  SimAttempt,
+  SimAttemptOutcome,
+  SimAttemptProvenance,
+  SimCarriedFrom,
+  SimContextAttempt,
+  SimContextEntry,
+  SimContextFilter,
+  SimLedgerDocument,
+  SimLedgerScope,
+  SimProblemEntry,
+} from './fix/sim-ledger.ts';
