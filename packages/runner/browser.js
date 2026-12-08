@@ -10,6 +10,8 @@ import { captureApprovedObservation, mediaApproval } from "./approved-observatio
 import { signInWithTestAccount } from "./test-account.js";
 import { localBrowserProvider } from "./local-chromium.js";
 import { startReplay } from "./replay.js";
+import { projectE2eSubsteps } from "./e2e-substeps.js";
+import { redactTraceString } from "./unbox-trace.js";
 
 function localModelConfig(model) {
   const local = readLocalModel({ QA_ARMY_LOCAL_MODEL_URL: model?.baseUrl, QA_ARMY_LOCAL_MODEL_NAME: model?.name,
@@ -73,7 +75,7 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
       const raw = base64.includes(",") ? base64.split(",")[1] : base64;
       return { matches, screenshot: Buffer.from(raw, "base64"), observedUrl: target, approvedDocumentSha256: undefined };
     }
-    return { observe, replayOffsetMs: () => undefined, finishReplay: async () => undefined };
+    return { observe, replayOffsetMs: () => undefined, finishReplay: async () => undefined, debuggerLogs: () => ({ console: [], network: [] }) };
   }
   const ref = { runId, attemptId };
   let scratch;
@@ -95,6 +97,83 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   const session = await host.openSession({ name: runId, signal, timeout: 120000 });
   cleanup.push(() => session.close());
   const surface = surfaceOf(engine);
+  const secrets = new Set();
+  const redactText = (value) => {
+    let text = redactTraceString(String(value ?? ""));
+    for (const secret of secrets) {
+      if (secret) text = text.replaceAll(secret, "[REDACTED]");
+    }
+    return text.slice(0, 4000);
+  };
+  const safePathUrl = (raw) => {
+    try {
+      const parsed = new URL(raw);
+      return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      return "";
+    }
+  };
+  const debuggerStartedAt = Date.now();
+  const consoleLogs = [];
+  const networkLogs = [];
+  let debuggerSequence = 0;
+  let requestCounter = 0;
+  const requestIds = new WeakMap();
+  const pushConsole = (level, text, source) => {
+    if (consoleLogs.length >= 2000) return;
+    const now = Date.now();
+    consoleLogs.push({
+      sequence: ++debuggerSequence,
+      observedAt: new Date(now).toISOString(),
+      monotonicMs: Math.max(0, now - debuggerStartedAt),
+      kind: "console",
+      pageId: "runtime-page-main",
+      payload: { level, type: level, text: redactText(text), source: redactText(source) },
+    });
+  };
+  const pushNetwork = (requestId, kind, payload) => {
+    if (networkLogs.length >= 2000) return;
+    const now = Date.now();
+    networkLogs.push({
+      requestId,
+      sequence: ++debuggerSequence,
+      observedAt: new Date(now).toISOString(),
+      monotonicMs: Math.max(0, now - debuggerStartedAt),
+      kind,
+      pageId: "runtime-page-main",
+      payload,
+    });
+  };
+  const attachedPages = new WeakSet();
+  const attachPage = (targetPage) => {
+    if (!targetPage || attachedPages.has(targetPage)) return;
+    attachedPages.add(targetPage);
+    targetPage.on("console", (msg) => {
+      const level = msg.type?.() ?? "log";
+      const loc = msg.location?.();
+      const source = loc?.url ? `${safePathUrl(loc.url)}${typeof loc.lineNumber === "number" ? `:${loc.lineNumber}` : ""}` : "page";
+      pushConsole(level, msg.text?.() ?? "", source || "page");
+    });
+    targetPage.on("pageerror", (err) => {
+      pushConsole("error", err?.message ?? String(err), "pageerror");
+    });
+    targetPage.on("request", (req) => {
+      const id = `req_${++requestCounter}`;
+      requestIds.set(req, id);
+      pushNetwork(id, "network.request", { url: safePathUrl(req.url?.() ?? ""), method: req.method?.() ?? "GET", resource_type: req.resourceType?.() ?? "other" });
+    });
+    targetPage.on("response", (res) => {
+      const req = res.request?.();
+      const id = (req && requestIds.get(req)) || `req_${++requestCounter}`;
+      pushNetwork(id, "network.response", { url: safePathUrl(res.url?.() ?? ""), status: res.status?.() ?? 0, mime_type: "", from_cache: false });
+    });
+    targetPage.on("requestfailed", (req) => {
+      const id = requestIds.get(req) || `req_${++requestCounter}`;
+      pushNetwork(id, "network.failed", { url: safePathUrl(req.url?.() ?? ""), outcome: "TRANSPORT_FAILED", reason: req.failure?.()?.errorText ?? "transport failure", byte_count: 0, duration_ms: 0 });
+    });
+  };
+  for (const p of surface.context().pages?.() ?? []) attachPage(p);
+  surface.context().on("page", attachPage);
   const assertNetwork = await restrictNetwork(surface.context(), origin, scope);
   const { browser, screen } = session.fixtures;
   const finishReplay = await startReplay(session, recordReplay && !testAccount);
@@ -103,8 +182,12 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   if (testAccount) {
     await browser.goto(testAccount.loginUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
     const page = surface.page();
+    attachPage(page);
     const landing = await signInWithTestAccount({ page, origin, scope, account: testAccount, resolveCredentials: async () => {
       const values = await resolveCredentials();
+      for (const value of Object.values(values ?? {})) {
+        if (typeof value === "string" && value.length >= 3) secrets.add(value);
+      }
       approval = mediaApproval(values, test);
       return values;
     }, signal, assertNetwork });
@@ -128,6 +211,7 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
     else await browser.goto(target, navigation);
     assertNetwork();
     const page = surface.page();
+    attachPage(page);
     const assertTarget = () => {
       if (page.url() !== target) throw new RunnerError("Browser left the admitted candidate document.");
       assertNetwork();
@@ -137,6 +221,8 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
       await verifyIdentity(page);
       checkIdentityOnStep = false;
     }
+    const beforeSteps = session.steps().length;
+    const stepStartedAt = Date.now();
     let matches;
     if (adapter === "midscene") {
       if (!model) {
@@ -158,14 +244,29 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
         matches = false;
       }
     }
+    const recordedSteps = session.steps().slice(beforeSteps);
     assertTarget();
     const approved = matches && approval ? await captureApprovedObservation({ page, response, url: target, approval,
       account: testAccount, step, scratchPath: scratch.path, recordReplay, signal }) : undefined;
     approvedReplay = approved?.replay;
     const screenshot = testAccount ? approved?.screenshot : await page.screenshot({ timeout: 5000 });
     assertTarget();
-    return { matches, screenshot, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined };
+    const substeps = projectE2eSubsteps(step.id, recordedSteps, {
+      navigatedUrl: testAccount ? undefined : safePathUrl(page.url()),
+      expectation: step.expectedText,
+      observed: matches ? "Expected text was visible." : "Expected text was not visible.",
+      passed: matches,
+      startedAtMs: stepStartedAt,
+      endedAtMs: Date.now(),
+      judgedFrom: adapter === "midscene" ? { screenshot: true, dom: false, degraded: null, logs: null } : { screenshot: false, dom: true, degraded: null, logs: null },
+    });
+    return { matches, screenshot, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined, substeps };
   }
   // Main-session recording clock only: approved account observations record a separate replay.
-  return { observe, replayOffsetMs: () => finishReplay.offsetMs?.(), finishReplay: retain => approvedReplay && retain ? approvedReplay : finishReplay(retain) };
+  return {
+    observe,
+    replayOffsetMs: () => finishReplay.offsetMs?.(),
+    finishReplay: retain => approvedReplay && retain ? approvedReplay : finishReplay(retain),
+    debuggerLogs: () => ({ console: [...consoleLogs], network: [...networkLogs] }),
+  };
 }

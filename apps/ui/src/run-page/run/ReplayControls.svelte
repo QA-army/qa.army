@@ -2,14 +2,16 @@
   import type { Snippet } from 'svelte';
   import type { ReplaySpeed } from './replay-speed';
   import { formatDuration } from './run-detail-model';
-  let { enabled, canSeek, playing, pending, positionMs, durationMs, speed, actualRate, hasSteps,
+  let { enabled, canSeek = true, playing, pending, positionMs = null, durationMs = null, speed, actualRate, hasSteps,
     canFullscreen, retryAvailable, error, onToggle, onSeek, onSpeed, onStep, onFullscreen, onRetry, label = 'Replay controls', children }: {
-    enabled: boolean; canSeek: boolean; playing: boolean; pending: boolean; positionMs: number; durationMs: number;
+    enabled: boolean; canSeek?: boolean; playing: boolean; pending: boolean; positionMs: number | null; durationMs: number | null;
     speed: ReplaySpeed; actualRate: number; hasSteps: boolean; canFullscreen: boolean;
     retryAvailable: boolean; error: string | null; label?: string;
     onToggle: () => void; onSeek: (offsetMs: number) => void; onSpeed: (speed: ReplaySpeed) => void;
     onStep: (direction: -1 | 1) => void; onFullscreen: () => void; onRetry: () => void; children?: Snippet;
   } = $props();
+  let safePosition = $derived(positionMs ?? 0);
+  let safeDuration = $derived(durationMs ?? 0);
 </script>
 
 <!-- Same transport for replay and live. Play needs a recording. Seeking follows the shared clock
@@ -19,9 +21,9 @@
     <button class="replay-control-panel__play" disabled={!enabled || pending} aria-label={playing ? 'Pause recording' : 'Play recording'} onclick={onToggle}>{#if playing}<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M3.5 2.5h2.4v9H3.5zM8.1 2.5h2.4v9H8.1z" /></svg>{:else}<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M4.6 2.2 4.6 11.8 12 7z" /></svg>{/if}</button>
     <button class="replay-control-panel__step" disabled={!canSeek || !hasSteps} aria-label="Previous step in replay" title="Previous step" onclick={() => onStep(-1)}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M9 2.5 4 7l5 4.5" /></svg></button>
     <button class="replay-control-panel__step" disabled={!canSeek || !hasSteps} aria-label="Next step in replay" title="Next step" onclick={() => onStep(1)}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M5 2.5 10 7 5 11.5" /></svg></button>
-    <output class="replay-control-panel__time" aria-label="Playback time">{formatDuration(Math.min(positionMs, durationMs))} / {formatDuration(durationMs)}</output>
+    <output class="replay-control-panel__time" aria-label="Playback time">{positionMs === null ? '—' : formatDuration(durationMs === null ? safePosition : Math.min(safePosition, safeDuration))} / {durationMs === null ? '—' : formatDuration(safeDuration)}</output>
     <div class="replay-control-panel__seek">
-    <input class="replay-control-panel__scrubber" type="range" min="0" max={Math.max(1, durationMs)} step="100" value={Math.min(Math.max(0, positionMs), Math.max(0, durationMs))} disabled={!canSeek || durationMs <= 0} aria-label="Playback position" aria-valuemin={0} aria-valuemax={Math.max(0, durationMs)} aria-valuenow={Math.min(Math.max(0, positionMs), Math.max(0, durationMs))} aria-valuetext={`${formatDuration(positionMs)} of ${formatDuration(durationMs)}`} oninput={event => onSeek(event.currentTarget.valueAsNumber)} />
+    <input class="replay-control-panel__scrubber" type="range" min="0" max={Math.max(1, safeDuration)} step="100" value={Math.min(Math.max(0, safePosition), Math.max(0, safeDuration))} disabled={!canSeek || safeDuration <= 0} aria-label="Playback position" aria-valuemin={0} aria-valuemax={Math.max(0, safeDuration)} aria-valuenow={Math.min(Math.max(0, safePosition), Math.max(0, safeDuration))} aria-valuetext={`${formatDuration(safePosition)} of ${formatDuration(safeDuration)}`} oninput={event => onSeek(event.currentTarget.valueAsNumber)} />
     {#if children}{@render children()}{/if}
     </div>
     <select title={speed === 'smart' ? `Smart: ${actualRate}× now; 1× near steps, 4× between` : 'Playback speed'} aria-label="Playback speed" value={speed} disabled={!enabled} onchange={event => onSpeed(event.currentTarget.value as ReplaySpeed)}><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="smart">Smart</option></select>

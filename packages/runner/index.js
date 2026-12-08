@@ -65,7 +65,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       const files = [];
       let status = "skipped";
       let observed;
-      let observedUrl, approvedDocumentSha256, replayOffsetMs;
+      let observedUrl, approvedDocumentSha256, replayOffsetMs, substeps;
       let reason;
       if (signal?.aborted) state = "cancelled";
       if (state === "passed") {
@@ -83,6 +83,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           signal?.throwIfAborted();
           observedUrl = new URL(result.observedUrl);
           approvedDocumentSha256 = result.approvedDocumentSha256;
+          substeps = result.substeps;
           if (result.screenshot) files.push(evidenceFile(run, instruction, sequence, "screenshot", result.screenshot));
           status = result.matches ? "passed" : "failed";
           observed = result.matches ? "Expected text was visible." : "Expected text was not visible.";
@@ -109,10 +110,24 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
         files.push(evidenceFile(run, instruction, sequence, "transcript", Buffer.from(transcript, "utf8")));
       }
       const step = validateContract("Step", { id: instruction.id, sequence, label: instruction.label,
-        expected: instruction.expectedText, status, ...(observed ? { observed } : {}), ...(replayOffsetMs !== undefined ? { replayOffsetMs } : {}), evidenceIds: files.map(f => f.descriptor.id) });
+        expected: instruction.expectedText, status, ...(observed ? { observed } : {}), ...(replayOffsetMs !== undefined ? { replayOffsetMs } : {}), ...(substeps?.length ? { substeps } : {}), evidenceIds: files.map(f => f.descriptor.id) });
       steps.push(step);
       evidence.push(...files);
       await onStep?.({ step, evidence: files });
+    }
+    if (browser && !testAccount && browser.debuggerLogs) {
+      const logs = browser.debuggerLogs();
+      for (const [id, records] of [["console", logs.console], ["network", logs.network]]) {
+        const body = Buffer.from(records.map(record => JSON.stringify(record)).join("\n") + (records.length ? "\n" : ""), "utf8");
+        evidence.push({
+          descriptor: validateContract("Evidence", {
+            id, workspaceId: run.workspaceId, projectId: run.projectId, runId: run.runId,
+            attemptId: run.attemptId, kind: "trace", file: `${id}.ndjson`, mediaType: "application/x-ndjson",
+            bytes: body.length, sha256: createHash("sha256").update(body).digest("hex"),
+          }),
+          bytes: body,
+        });
+      }
     }
     if (browser && ["passed", "failed"].includes(state)) {
       const bytes = await browser.finishReplay(true);

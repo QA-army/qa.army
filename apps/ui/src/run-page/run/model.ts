@@ -36,6 +36,7 @@ export interface RunEvent {
   readonly attempt: number | null;
   readonly sequence: number;
   readonly elapsedMs: number;
+  readonly attemptElapsedMs?: number | null;
   readonly replayOffsetMs: number | null;
   readonly kind: string;
   readonly type: string;
@@ -64,9 +65,55 @@ export interface EvidenceArtifact {
   readonly capturedAt: string;
 }
 
+export const maximumScreenshotGalleryBytes = 24 * 1024 * 1024;
+export const runHistoryOnlyMessage = "This deployment only reads Run history. Execution and live browser views are unavailable.";
+
+export function isAuthFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  return ["unauthenticated", "forbidden", "not_found"].includes(String((error as { readonly code?: unknown }).code));
+}
+
 export interface RunScreenshot {
   readonly evidence: EvidenceArtifact;
   readonly bytes: Uint8Array;
+}
+
+export interface ScreenshotLoadFailure {
+  readonly evidenceId: string;
+  readonly message: string;
+}
+
+export interface RunScreenshotGallery {
+  readonly screenshots: readonly RunScreenshot[];
+  readonly failures: readonly ScreenshotLoadFailure[];
+}
+
+export interface StepPresentation {
+  readonly eventId: string;
+  readonly stepId: string;
+  readonly attempt: number;
+  readonly outcome: "SKIPPED";
+  readonly disposition: "UNREACHED" | "DISABLED" | "UNSPECIFIED";
+}
+
+export interface NativeFrameViewport {
+  readonly width: number;
+  readonly height: number;
+  readonly device_pixel_ratio: number;
+}
+
+export interface NativeFrame {
+  readonly attempt: number;
+  readonly sequence: number;
+  readonly offsetMs: number;
+  readonly viewport: NativeFrameViewport;
+  readonly sha256: string;
+  readonly bytes: Uint8Array;
+}
+
+export interface NativeFrameClient {
+  readonly accessMode?: "full" | "history-only";
+  getFrame(runId: string, attempt: number, signal?: AbortSignal): Promise<NativeFrame>;
 }
 
 export interface ReplayVideo {
@@ -189,8 +236,10 @@ export interface RunAppMapView {
 
 /** Evidence the page reads. The open package does not call the hosted API. */
 export interface RunClient {
-  loadScreenshots(runId: string, evidenceIds: readonly string[]): Promise<readonly RunScreenshot[]>;
-  loadReplayVideo(runId: string): Promise<ReplayVideo>;
+  readonly accessMode?: "full" | "history-only";
+  readonly nativeFrames?: NativeFrameClient;
+  loadScreenshots(runId: string, evidenceIds: readonly string[]): Promise<readonly RunScreenshot[] | RunScreenshotGallery>;
+  loadReplayVideo(runId: string, attempt?: number): Promise<ReplayVideo>;
   getLiveView(runId: string): Promise<LiveViewCapability>;
   loadDebugger(runId: string, type: "console" | "network"): Promise<readonly BrowserDebuggerRecord[]>;
   readActivity?(runId: string): Promise<RunActivitySnapshot>;
@@ -227,6 +276,8 @@ export interface RunPageState {
   readonly warning: string | null;
   readonly run: Run | null;
   readonly events: readonly RunEvent[];
+  readonly stepPresentations?: readonly StepPresentation[];
+  readonly capturedPlan?: boolean;
 }
 
 /** A diagnostic tab. Omit one to hide that panel. Labels are the host's words. */

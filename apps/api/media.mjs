@@ -11,6 +11,7 @@ export function evidenceMediaType(metadata, bytes) {
       prefix.subarray(0, 8).equals(pngSignature) && prefix.toString("ascii", 12, 16) === "IHDR") return "image/png";
   if (metadata.kind === "video" && metadata.mediaType === "video/webm" &&
       prefix.subarray(0, 4).equals(ebmlSignature) && prefix.includes(webmDocType)) return "video/webm";
+  if (metadata.kind === "trace" && metadata.mediaType === "application/x-ndjson") return "application/x-ndjson";
   return "application/octet-stream";
 }
 

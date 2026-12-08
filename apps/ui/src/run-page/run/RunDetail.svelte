@@ -10,6 +10,8 @@
   // A sub-step's outcome: the shared icon, which draws ERROR as its own mark, not as a failure.
   import SubstepOutcomeIcon from '../components/OutcomeIcon.svelte';
   import type { EvidencePanel, RunClient, RunMetric, RunPageState, RunTest } from './model';
+  import { projectRecordingAvailability } from './recording-availability';
+  import { projectNativeDevice, projectRunActivity, projectRunMediaKind, type NativeRunDevice } from './run-presentation';
   import { projectRunTimeline, projectTranscript, type TranscriptStep } from './run-transcript';
   import { judgedFromText } from './judged-from';
   import { logLinesText, substepRow } from './substep-row';
@@ -21,16 +23,31 @@
   import RunSummary from './RunSummary.svelte';
   import RunFeedback from './RunFeedback.svelte';
   import StepKindBadge from './StepKindBadge.svelte';
-  import ShareRun from './ShareRun.svelte';
+  import RunTitleMenu from './RunTitleMenu.svelte';
   import RunScreenshots from './RunScreenshots.svelte';
 
-  let { page, test = null, client, shareUrl = null, onClose, onRefresh, onRerun, onCancel, productName = 'qa-army-platform', themeStorageKey = 'qa-army-platform-ui-theme', hasRecording = true, panels = undefined, metrics = undefined, details, review, reviewedRows = undefined, issues, topBar, themeToggle = true }: {
+  let { page, test = null, client, shareUrl = null, sourceTestHref = undefined, onNavigateLink = undefined, onClose, onRefresh, onRerun, onCancel, onRunAssistant = undefined, productName = 'qa-army-platform', themeStorageKey = 'qa-army-platform-ui-theme', hasRecording = true, mediaKind = 'unknown', nativeDevice = null, awaitingFinalResult = false, cancellationRequested = false, historyOnly = false, rerunDisabled = false, rerunDisabledTitle = undefined, rerunError = null, cancelError = null, externalCancelling = undefined, externalRerunning = undefined, recordingNote = null, panels = undefined, metrics = undefined, details, review, reviewedRows = undefined, issues, summaryExtra, overlays, rerunErrorExtra, warningBanner, themeControl, topBar, themeToggle = true }: {
     page: RunPageState; test?: RunTest | null; client: RunClient; shareUrl?: string | null;
+    sourceTestHref?: (testId: string) => string;
+    onNavigateLink?: (event: MouseEvent) => void;
     onClose: () => void; onRefresh: () => void;
     onRerun?: () => Promise<void>; onCancel?: () => Promise<void>;
+    onRunAssistant?: () => void;
     productName?: string; themeStorageKey?: string; hasRecording?: boolean;
+    mediaKind?: 'browser' | 'native' | 'generic' | 'unknown';
+    nativeDevice?: NativeRunDevice | { readonly platform: 'ios' | 'android' | 'desktop'; readonly state?: string } | null;
+    awaitingFinalResult?: boolean;
+    cancellationRequested?: boolean;
+    historyOnly?: boolean;
+    rerunDisabled?: boolean;
+    rerunDisabledTitle?: string;
+    rerunError?: string | null;
+    cancelError?: string | null;
+    externalCancelling?: boolean;
+    externalRerunning?: boolean;
+    recordingNote?: string | null;
     panels?: readonly EvidencePanel[]; metrics?: readonly RunMetric[];
-    details?: Snippet; issues?: Snippet;
+    details?: Snippet; issues?: Snippet; summaryExtra?: Snippet; overlays?: Snippet; rerunErrorExtra?: Snippet; warningBanner?: Snippet; themeControl?: Snippet;
     /** Drawn right after the status badge, never inside it. */
     review?: Snippet;
     /** The stored rows (as the transcript numbers its steps) a review looked at: each shows Reviewed. */
@@ -52,9 +69,13 @@
     return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
   let cancelling = $state(false);
-  let cancelError = $state<string | null>(null);
+  let cancelFailure = $state<string | null>(null);
   let rerunning = $state(false);
-  let rerunError = $state<string | null>(null);
+  let rerunFailure = $state<string | null>(null);
+  let activeCancelError = $derived(cancelError ?? cancelFailure);
+  let activeRerunError = $derived(rerunError ?? rerunFailure);
+  let isCancelling = $derived(externalCancelling ?? cancelling);
+  let isRerunning = $derived(externalRerunning ?? rerunning);
   let themeChoice = $state<'light' | 'dark' | null>(null);
   let theme = $derived.by(() => {
     if (themeChoice) return themeChoice;
@@ -70,6 +91,7 @@
   let active = true;
   onDestroy(() => { active = false; });
   let run = $derived(page.kind === 'ready' ? page.run : null);
+  let isCancellationRequested = $derived(Boolean(cancellationRequested || run?.cancellationRequestedAt));
   $effect(() => {
     if (!run) return;
     const previousTitle = document.title;
@@ -80,31 +102,65 @@
   let events = $derived(page.kind === 'ready' ? page.events : []);
   let terminal = $derived(run ? isTerminalStatus(run.status) : false);
   let summaryRecording = $derived(terminal && recording?.runId === run?.id ? recording : null);
-  let steps = $derived(projectTranscript(events, test?.steps));
-  // A running step, and a step whose latest attempt failed or errored, opens itself.
-  // The latch is recorded after render. It stays open until the person closes it.
-  // A manual close sticks across refresh. Passed steps stay collapsed.
+  let strictTruth = $derived(page.capturedPlan !== undefined);
+  let planSteps = $derived(page.capturedPlan === false ? undefined : test?.steps);
+  let steps = $derived(projectTranscript(events, test?.steps, page.stepPresentations ?? []));
   $effect(() => {
     for (const step of steps) {
-      const latest = step.attempts.at(-1)?.outcome;
-      if (latest === 'STARTED' || latest === 'FAILED' || latest === 'ERROR') latchedOpen.add(step.stepId);
+      const attempt = step.attempts.at(-1);
+      if (attempt && (['STARTED', 'FAILED', 'ERROR'].includes(attempt.outcome ?? '') || attempt.activities.some(candidate => candidate.kind === 'assertion' && candidate.outcome === 'FAILED'))) latchedOpen.add(step.stepId);
     }
   });
+  let progress = $derived.by(() => {
+    const counted = steps.filter(step => step.enabled || step.attempts.length > 0);
+    let settled = 0, issue = false, current = 0;
+    counted.forEach((step, index) => {
+      const outcome = step.attempts.at(-1)?.outcome;
+      if (outcome === 'PASSED' || outcome === 'FAILED' || outcome === 'ERROR' || outcome === 'CANCELLED' || outcome === 'SKIPPED') settled += 1;
+      if (outcome === 'FAILED' || outcome === 'ERROR') issue = true;
+      if (outcome === 'STARTED') current = index + 1;
+    });
+    const total = counted.length;
+    const known = page.capturedPlan !== false || terminal;
+    return { total, settled, current, issue, known, percent: total ? Math.round(settled * 100 / total) : 0 };
+  });
+  let progressLabel = $derived(!run ? '' : terminal ? `${progress.settled} of ${progress.total} steps settled · ${run.status}`
+    : progress.current ? `Step ${progress.current}${progress.known ? ` of ${progress.total}` : ''} running · ${progress.settled} settled`
+    : `${progress.settled}${progress.known ? ` of ${progress.total}` : ''} steps settled · ${run.status}`);
   let notes = $derived(new Map((test?.steps ?? []).flatMap(step => step.note ? [[step.id, step.note] as const] : [])));
-  let timeline = $derived(projectRunTimeline(events));
+  let finalResult = $derived([...events].reverse().find(event => event.kind === 'result.final'));
+  let mediaAttempt = $derived(strictTruth && terminal && finalResult ? (typeof finalResult.safePayload.effective_attempt === 'number' ? finalResult.safePayload.effective_attempt : null) : undefined);
+  let recordingAvailability = $derived(strictTruth
+    ? projectRecordingAvailability({ terminal, recordingFinalization: finalResult?.safePayload.recording_finalization, effectiveAttempt: mediaAttempt, planSteps: test?.steps ?? [], events })
+    : (terminal ? { kind: 'playable' as const, attempt: undefined } : { kind: 'live' as const }));
+  let resolvedNativeDevice = $derived<NativeRunDevice | null>(
+    nativeDevice && 'viewport' in nativeDevice && nativeDevice.viewport
+      ? nativeDevice as NativeRunDevice
+      : projectNativeDevice(events, mediaAttempt),
+  );
+  let resolvedMediaKind = $derived<'browser' | 'native' | 'unknown'>(
+    mediaKind === 'browser' || mediaKind === 'native' ? mediaKind
+      : strictTruth ? projectRunMediaKind(events, mediaAttempt)
+        : (client.loadScreengraph ? 'browser' : projectRunMediaKind(events, mediaAttempt)),
+  );
+  let liveViewReady = $derived(run ? (strictTruth ? projectRunActivity(run, events).liveViewReady : events.some(event => (event.kind === 'browser.state' || event.kind === 'device.state') && event.type === 'LIVE_VIEW_READY')) : false);
+  let timeline = $derived(projectRunTimeline(events, test?.steps));
+  let mediaTimeline = $derived(terminal && typeof mediaAttempt === 'number' ? projectRunTimeline(events.filter(event => event.attempt === mediaAttempt), test?.steps) : timeline);
   let selectedId = $derived.by(() => {
     const chosen = events.find(event => event.eventId === selection.eventId);
-    const latest = timeline.at(-1);
+    const latest = mediaTimeline.at(-1) ?? timeline.at(-1);
     if (!terminal && latest && chosen?.correlation.stepId !== latest.stepId) return latest.eventId;
     return chosen?.eventId ?? (terminal ? (timeline.find(step => step.outcome === 'FAILED' || step.outcome === 'ERROR') ?? timeline[0])?.eventId : latest?.eventId) ?? null;
   });
   let recordedViewport = $derived.by(() => {
-    const event = [...events].reverse().find(event => event.kind === 'browser.state' && Number.isInteger(event.safePayload.viewport_width) && Number.isInteger(event.safePayload.viewport_height));
+    const attempt = mediaAttempt !== undefined ? mediaAttempt : Math.max(0, ...events.map(candidate => candidate.attempt ?? 0));
+    const event = [...events].reverse().find(event => (!strictTruth || event.attempt === attempt) && event.kind === 'browser.state' && (!strictTruth || ['ALLOCATED', 'LIVE_VIEW_READY'].includes(event.type)) && Number.isInteger(event.safePayload.viewport_width) && Number.isInteger(event.safePayload.viewport_height));
     return event ? { width: Number(event.safePayload.viewport_width), height: Number(event.safePayload.viewport_height) } : null;
   });
   let selectedEvent = $derived(events.find(event => event.eventId === selectedId));
-  let result = $derived(resultSummary(events, steps));
-  let duration = $derived(finalDuration(events));
+  let mediaSelection = $derived(terminal && typeof mediaAttempt === 'number' && selectedEvent?.attempt !== mediaAttempt ? undefined : selectedEvent);
+  let result = $derived(resultSummary(events, strictTruth ? steps.filter(step => step.attempts.length > 0) : steps, strictTruth));
+  let duration = $derived(strictTruth ? finalDuration(events, run?.status) : finalDuration(events));
   const select = (eventId: string) => { selection = { eventId, seekVersion: selection.seekVersion + 1 }; };
   const follow = (eventId: string) => { selection = { ...selection, eventId }; };
   // After the run, the step the replay is on stands out in the transcript and fills as it plays.
@@ -158,7 +214,8 @@
   $effect(() => {
     const pane = transcriptPane, stepId = playingStepId;
     if (!pane || !stepId || !replayPlaying || held) return;
-    pane.querySelector(`[data-step-id="${CSS.escape(stepId)}"]`)?.scrollIntoView({ block: 'nearest', behavior: quietMotion() ? 'auto' : 'smooth' });
+    const escapedStepId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(stepId) : stepId.replace(/["\\]/g, '\\$&');
+    pane.querySelector(`[data-step-id="${escapedStepId}"]`)?.scrollIntoView?.({ block: 'nearest', behavior: quietMotion() ? 'auto' : 'smooth' });
   });
   function toggleTheme() {
     const next = theme === 'light' ? 'dark' : 'light';
@@ -168,17 +225,19 @@
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#f2efe9' : '#0b0b0e');
   }
   async function cancel() {
-    if (!run || cancelling || !onCancel) return;
-    cancelling = true; cancelError = null;
+    if (!run || isCancelling || !onCancel || historyOnly || awaitingFinalResult || isCancellationRequested) return;
+    if (externalCancelling !== undefined) { await onCancel(); return; }
+    cancelling = true; cancelFailure = null;
     try { await onCancel?.(); if (active) onRefresh(); }
-    catch (error) { if (active) cancelError = error instanceof Error ? error.message : 'Run cancellation failed.'; }
+    catch (error) { if (active) cancelFailure = error instanceof Error ? error.message : 'Run cancellation failed.'; }
     finally { if (active) cancelling = false; }
   }
   async function rerun() {
-    if (!run || !terminal || rerunning || !onRerun || test?.enabled === false) return;
-    rerunning = true; rerunError = null;
+    if (!run || !terminal || isRerunning || !onRerun || test?.enabled === false || historyOnly || rerunDisabled) return;
+    if (externalRerunning !== undefined) { await onRerun(); return; }
+    rerunning = true; rerunFailure = null;
     try { await onRerun(); }
-    catch { if (active) rerunError = 'Could not create a new Run. Try again.'; }
+    catch { if (active) rerunFailure = 'Could not create a new Run. Try again.'; }
     finally { if (active) rerunning = false; }
   }
 </script>
@@ -191,7 +250,7 @@
 {:else if run}
   <div class="run-shell" data-renderer="svelte">
     <header class="run-header">
-      <div class="run-header__identity"><span class="run-status-dot run-status-dot--{run.status.toLowerCase()}" aria-hidden="true"></span><div><div class="run-title-row"><h1 id="run-title">{test?.name ?? 'Test Run'}</h1><ShareRun url={shareUrl} shareTitle={`${test?.name ?? 'Test Run'} · ${run.status} · ${productName}`} /></div><p>{formatDate(run.resolvedAt)}</p>{#if details}<div class="run-provenance">{@render details()}</div>{/if}</div></div>
+      <div class="run-header__identity"><span class="run-status-dot run-status-dot--{run.status.toLowerCase()}" aria-hidden="true"></span><div><div class="run-title-row"><h1 id="run-title">{test?.name ?? 'Test Run'}</h1><RunTitleMenu url={shareUrl} {onRunAssistant} /></div><p>{formatDate(run.resolvedAt)}</p>{#if details}<div class="run-provenance">{@render details()}</div>{/if}</div></div>
       <div class="run-header__actions">
         <!-- Rerun and Stop Test are the rightmost header controls.
              Passed, Failed, and Error sit to the left of the elapsed time.
@@ -203,26 +262,32 @@
           <span class="run-connection run-connection--{page.connection}" role="status"><i aria-hidden="true"></i>{page.connection === 'reconnecting' ? 'Reconnecting' : page.connection === 'refreshing' ? 'Syncing' : 'Ready'}</span>
         </div>
         {/if}
-        {#if run.status !== 'RUNNING'}<strong class="run-badge run-badge--{run.status.toLowerCase()}">{run.status}</strong>{/if}{#if review}{@render review()}{/if}<strong class="run-header__duration" class:run-header__duration--live={!terminal && run.status !== 'READY'}>{formatDuration(duration)}</strong>
-        {#if terminal}<button class="run-header-cta run-rerun" title={test?.enabled === false ? 'Enable this Test to rerun it' : 'Run the latest saved Test again'} onclick={rerun} disabled={rerunning || !onRerun || test?.enabled === false} aria-describedby={rerunError ? 'run-rerun-error' : undefined}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg><span aria-live="polite">{rerunning ? 'Starting…' : 'Rerun'}</span></button>
-        {:else if run.status !== 'READY'}<button class="run-header-cta run-stop" onclick={cancel} disabled={cancelling || !onCancel || Boolean(run.cancellationRequestedAt)} aria-describedby={cancelError ? 'run-cancel-error' : undefined}><span aria-hidden="true">■</span><span aria-live="polite">{cancelling || run.cancellationRequestedAt ? 'Stopping…' : 'Stop Test'}</span></button>{/if}
+        {#if run.status !== 'RUNNING'}<strong class="run-badge run-badge--{run.status.toLowerCase()}">{run.status}</strong>{/if}{#if review}{@render review()}{/if}<strong class="run-header__duration" class:run-header__duration--live={!terminal && run.status !== 'READY' && run.status !== 'QUEUED' && !awaitingFinalResult && !historyOnly}>{formatDuration(duration)}</strong>
+        {#if terminal}<button class="run-header-cta run-rerun" title={rerunDisabledTitle ?? (test?.enabled === false ? 'Enable this Test to rerun it' : 'Run the latest saved Test again')} onclick={rerun} disabled={historyOnly || isRerunning || rerunDisabled || !onRerun || test?.enabled === false} aria-describedby={activeRerunError ? 'run-rerun-error' : undefined}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg><span aria-live="polite">{isRerunning ? 'Starting…' : 'Rerun'}</span></button>
+        {:else if run.status !== 'READY'}<button class="run-header-cta run-stop" onclick={cancel} disabled={historyOnly || awaitingFinalResult || isCancelling || !onCancel || isCancellationRequested} aria-describedby={activeCancelError ? 'run-cancel-error' : undefined}><span aria-hidden="true">■</span><span aria-live="polite">{awaitingFinalResult ? (nativeDevice ? 'Device unavailable' : 'Browser stopped') : isCancelling || isCancellationRequested ? (run.status === 'QUEUED' ? 'Cancelling…' : 'Stopping…') : run.status === 'QUEUED' ? 'Cancel queued Run' : 'Stop Test'}</span></button>{/if}
       </div>
     </header>
-    {#if cancelError}<div id="run-cancel-error" class="run-cancel-error" role="alert">{cancelError}</div>{/if}
-    {#if rerunError}<div id="run-rerun-error" class="run-cancel-error" role="alert">{rerunError}</div>{/if}
+    {#if activeCancelError}<div id="run-cancel-error" class="run-cancel-error" role="alert">{activeCancelError}</div>{/if}
+    {#if activeRerunError}<div id="run-rerun-error" class="run-cancel-error" role="alert">{activeRerunError}{#if rerunErrorExtra} {@render rerunErrorExtra()}{/if}</div>{/if}
     {#if page.warning}<div class="run-connection-warning" role="status">{page.warning}</div>{/if}
+    {#if warningBanner}{@render warningBanner()}{/if}
     <main class="run-workbench" aria-labelledby="run-title">
-      <RunSplit label="Resize transcript and browser columns" initial={45} minimum={25} maximum={65}>
+      <RunSplit label={resolvedMediaKind === 'browser' ? 'Resize transcript and browser columns' : 'Resize transcript and media columns'} initial={45} minimum={25} maximum={65}>
       {#snippet first()}
       <section class="run-transcript-pane" aria-label="Trusted Run transcript" bind:this={transcriptPane} onfocusin={event => { keyboardFocus = event.target instanceof Element && event.target.matches(':focus-visible'); }} onfocusout={() => { keyboardFocus = false; }}>
         <div class="run-transcript-heading">
-          <strong>Execution Transcript</strong><span>{steps.length} steps</span><span class="run-transcript-heading__time">{formatDuration(duration)}</span>
+          <strong>Execution Transcript</strong><span>{page.capturedPlan === true ? `${test?.steps.length ?? steps.length} captured steps` : page.capturedPlan === false ? `${steps.length} recorded steps` : `${steps.length} steps`}</span><span class="run-transcript-heading__time">{formatDuration(duration)}</span>
         </div>
+        {#if strictTruth && progress.total > 0}<div class="run-progress" class:is-live={!terminal} class:is-indeterminate={!progress.known} class:is-passed={terminal && run.status === 'PASSED'} class:is-issue={progress.issue || (terminal && run.status !== 'PASSED')}>
+          <div class="run-progress__track" role="progressbar" aria-label="Run step progress" aria-valuemin={progress.known ? 0 : undefined} aria-valuemax={progress.known ? progress.total : undefined} aria-valuenow={progress.known ? progress.settled : undefined} aria-valuetext={progressLabel}><span class="run-progress__fill" style:width="{progress.percent}%"></span></div>
+          <span class="run-progress__label" aria-live="polite">{progressLabel}</span>
+        </div>{/if}
+        {#if page.capturedPlan === false}<p class="run-connection-warning">Captured plan unavailable. Showing recorded steps.</p>{/if}
         {#if steps.length === 0}<div class="run-empty"><h2>{terminal ? 'No journey steps recorded' : 'Waiting for journey steps'}</h2><p>{terminal ? 'This Run ended without a recorded step result. Its final status is shown below.' : 'The trusted transcript will appear when execution starts.'}</p></div>{/if}
         {#if run.journey}<details class="journey-details">
           <summary>Journey sources and identities</summary>
           <p>{run.journey.goal}</p><p>Source steps describe existing Tests. Each Run checks the behavior again.</p>
-          <ul>{#each run.journey.sources as source (source.fragment_id)}<li>Source Test · version {source.test_version} · {source.primitive}</li>{/each}</ul>
+          <ul>{#each run.journey.sources as source (source.fragment_id)}<li>{#if sourceTestHref}<a href={sourceTestHref(source.test_id)} onclick={onNavigateLink}>Source Test · version {source.test_version}</a>{:else}Source Test · version {source.test_version}{/if} · {source.primitive}</li>{/each}</ul>
           {#each run.journey.bindings as binding (binding.name)}<fieldset><legend>Observe {binding.name}</legend><p>Step {binding.source_position + 1}: {binding.query}</p></fieldset>{/each}
           {#each run.journey.binding_checks as check (check)}<fieldset><legend>Verify {check.binding}</legend><p>Step {check.position + 1}: {check.query}</p></fieldset>{/each}
           {#if run.journey.unresolved_prerequisites.length}<div role="alert"><strong>Resolve before running</strong><ul>{#each prerequisites as prerequisite (prerequisite)}<li>{prerequisite.message}</li>{/each}</ul></div>{/if}
@@ -231,29 +296,32 @@
         <ol class="transcript-steps">
           {#each steps as step (step.stepId)}
             {@const attempt = step.attempts.at(-1)}
+            {@const assertionFailed = attempt?.activities.some(candidate => candidate.kind === 'assertion' && candidate.outcome === 'FAILED')}
+            {@const outcome = attempt?.outcome && attempt.outcome !== 'STARTED' ? attempt.outcome : assertionFailed ? 'FAILED' : attempt?.outcome ?? (strictTruth ? 'Waiting' : step.enabled ? 'Waiting' : 'SKIPPED')}
             {@const isExpanded = stepOpen(step)}
             {@const engaged = hoveredStepId === step.stepId || focusedStepId === step.stepId}
             {@const actionReveal = engaged ? (quietMotion() ? 'full' : 'type') : 'icon'}
-            {@const outcome = attempt?.outcome ?? (step.enabled ? 'Waiting' : 'SKIPPED')}
-            {@const outcomeLabel = !step.enabled && !attempt ? 'DISABLED (EDITOR)'
-              : outcome === 'STARTED' ? 'RUNNING'
-              : outcome === 'Waiting' ? (terminal ? 'UNEXECUTED' : run.status === 'READY' ? 'READY' : 'QUEUED') : outcome}
+            {@const outcomeLabel = attempt?.outcome === 'SKIPPED' && attempt.presentation?.disposition === 'UNREACHED' ? 'UNEXECUTED'
+              : attempt?.outcome === 'SKIPPED' && attempt.presentation?.disposition === 'DISABLED' ? 'DISABLED'
+              : !step.enabled && !attempt ? (strictTruth ? 'DISABLED (CAPTURED PLAN)' : 'DISABLED (EDITOR)')
+              : outcome === 'STARTED' ? (awaitingFinalResult || terminal ? 'RESULT PENDING' : 'RUNNING')
+              : outcome === 'Waiting' ? (terminal ? (strictTruth ? 'RESULT NOT REPORTED' : 'UNEXECUTED') : run.status === 'READY' ? 'READY' : 'QUEUED') : outcome}
             <li class={step.stepId === selectedEvent?.correlation.stepId ? 'is-selected' : ''} class:is-playing={step.stepId === playingStepId} style:--step-progress={step.stepId === playingStepId ? `${playingProgress * 100}%` : undefined} aria-current={step.stepId === playingStepId ? 'step' : undefined} data-step-id={step.stepId} onmouseenter={() => { hoveredStepId = step.stepId; }} onmouseleave={() => { if (hoveredStepId === step.stepId) hoveredStepId = null; }}>
               <div class="transcript-step-row">
                 <!-- A step with a place on the replay takes the video there too, as its ▶ time does. -->
                 <button class="transcript-step" aria-expanded={isExpanded} onclick={() => { expanded[step.stepId] = !isExpanded; if (attempt?.replayOffsetMs !== null && attempt?.replayOffsetMs !== undefined) select(attempt.startedEventId); }} onfocus={() => { focusedStepId = step.stepId; }} onblur={() => { if (focusedStepId === step.stepId) focusedStepId = null; }}>
                   <span class="transcript-step__number">{step.position}</span>
-                  <span class="transcript-step__content"><StepKindBadge type={step.stepType} reveal={actionReveal} /><span class="transcript-step__title" class:is-pending={outcome === 'Waiting' || outcome === 'SKIPPED'}>{step.title}</span>{#if notes.get(step.stepId)}<span class="step-note">{notes.get(step.stepId)}</span>{/if}{#if reviewedRows?.has(step.position)}<span class="step-reviewed" title="The review looked at this step">Reviewed</span>{/if}</span>
+                  <span class="transcript-step__content"><StepKindBadge type={step.stepType} reveal={actionReveal} /><span class="transcript-step__title" class:is-pending={outcome === 'Waiting' || outcome === 'SKIPPED'}>{step.title}</span>{#if notes.get(step.stepId)}<span class="step-note">{notes.get(step.stepId)}</span>{/if}{#if strictTruth && page.capturedPlan && !step.capturedPlan}<small>Recorded step outside captured plan</small>{/if}{#if reviewedRows?.has(step.position)}<span class="step-reviewed" title="The review looked at this step">Reviewed</span>{/if}</span>
                   <!-- Passed, failed, error, unexecuted, and queued are the square only. The word stays for assistive tech. -->
-                  <span class="step-outcome step-outcome--{outcome.toLowerCase()}" class:step-outcome--mark={iconOnlyOutcome(outcome, outcomeLabel)}><OutcomeIcon outcome={outcomeLabel === 'UNEXECUTED' ? 'UNEXECUTED' : outcome === 'Waiting' ? outcomeLabel : outcome} />{#if iconOnlyOutcome(outcome, outcomeLabel)}<span class="visually-hidden">{outcomeLabel}</span>{:else}{outcomeLabel}{/if}</span>
+                  <span class="step-outcome step-outcome--{outcomeLabel === 'RESULT PENDING' ? 'pending' : outcome.toLowerCase()}" class:step-outcome--mark={iconOnlyOutcome(outcome, outcomeLabel)}><OutcomeIcon outcome={outcomeLabel === 'UNEXECUTED' || outcomeLabel === 'RESULT PENDING' || outcome === 'Waiting' ? outcomeLabel : outcome} />{#if iconOnlyOutcome(outcome, outcomeLabel)}<span class="visually-hidden">{outcomeLabel}</span>{:else}{outcomeLabel}{/if}</span>
                 </button>
                 {#if attempt?.replayOffsetMs !== null && attempt?.replayOffsetMs !== undefined}<button class="transcript-step__seek" aria-label="Go to {formatDuration(attempt.replayOffsetMs)}" onclick={() => select(attempt.startedEventId)}>▶ {formatDuration(attempt.replayOffsetMs)}</button>{/if}
               </div>
               {#if isExpanded}<div class="transcript-attempts">
-                {#if step.attempts.length === 0}<section class="transcript-attempt" aria-label={`Step ${step.position} ${step.enabled ? (terminal ? "unexecuted" : "waiting") : "disabled"}`}><p>{!step.enabled ? 'Disabled in the Test editor' : terminal ? 'This step was not executed.' : 'Waiting…'}</p></section>{/if}
+                {#if step.attempts.length === 0}<section class="transcript-attempt" aria-label={`Step ${step.position} ${step.enabled ? (terminal ? (strictTruth ? "result not reported" : "unexecuted") : "waiting") : "disabled"}`}><p>{!step.enabled ? (strictTruth ? 'Disabled in the captured Run plan. No execution result reported.' : 'Disabled in the Test editor') : terminal ? (strictTruth ? 'No execution result was reported for this captured step.' : 'This step was not executed.') : 'Waiting…'}</p></section>{/if}
                 {#each step.attempts as candidate (candidate.attempt)}
                   <section class="transcript-attempt" aria-label="Attempt {candidate.attempt}">
-                    <div class="attempt-divider"><span>Attempt {candidate.attempt}</span><span>{candidate.activities.length} {candidate.activities.length === 1 ? 'substep' : 'substeps'} · {candidate.outcome === 'STARTED' ? 'Running' : candidate.outcome ?? 'Pending'}</span></div>
+                    <div class="attempt-divider"><span>Attempt {candidate.attempt}</span><span>{candidate.activities.length} {candidate.activities.length === 1 ? 'substep' : 'substeps'} · {candidate.presentation?.disposition === 'UNREACHED' ? 'Unexecuted · recorded SKIPPED' : candidate.presentation?.disposition === 'DISABLED' ? 'Disabled · recorded SKIPPED' : candidate.outcome === 'STARTED' ? (awaitingFinalResult || terminal || candidate !== attempt ? 'Result not recorded' : 'Running') : candidate.outcome ?? 'Pending'}</span></div>
                     <ul>{#each candidate.activities as activity (activity.id)}{@const row = substepRow(activity.substep, activity.outcome)}<li><button class={activity.eventId === selectedId ? 'is-selected' : ''} onclick={() => select(activity.eventId)}>
                       <span class="activity-branch" aria-hidden="true"></span><span>{#if row.decision}<span class="substep-mark substep-mark--decision">{row.decision}</span>{:else if row.outcome}<span class="substep-mark"><SubstepOutcomeIcon outcome={row.outcome} /><span class="visually-hidden">{row.outcome.toLowerCase()}</span></span>{:else if row.tag}<span class="substep-mark" aria-hidden="true"></span>{/if}{#if row.tag}<span class="substep-tag">{row.tag}</span>{/if}{activity.label}{#if row.meta}<span class="substep-meta">{row.meta}</span>{/if}
                         {#if activity.reason}<span class="verification-detail"><span>Why: {activity.reason}</span></span>{/if}
@@ -271,23 +339,23 @@
           {/each}
         </ol>
       <div class="run-summary-pane">
-        <RunSummary status={run.status} passedSteps={result.passedSteps} failedSteps={result.failedSteps} errorSteps={result.errorSteps} elapsedMs={duration}>
+        <RunSummary {awaitingFinalResult} status={run.status} passedSteps={result.passedSteps} failedSteps={result.failedSteps} errorSteps={result.errorSteps} elapsedMs={duration}>
           {#snippet footer()}
           <div class="run-footer-actions">
-            {#if themeToggle}<button class="theme-toggle" aria-label="Use {theme === 'light' ? 'dark' : 'light'} mode" title={theme === 'light' ? 'Use dark mode' : 'Use light mode'} onclick={toggleTheme}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" /></svg></button>{/if}
+            {#if themeControl}{@render themeControl()}{:else if themeToggle}<button class="theme-toggle" aria-label="Use {theme === 'light' ? 'dark' : 'light'} mode" title={theme === 'light' ? 'Use dark mode' : 'Use light mode'} onclick={toggleTheme}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" /></svg></button>{/if}
             {#key run.id}<RunFeedback runs={client} runId={run.id} {terminal} />{/key}
           </div>
           {/snippet}
           {#if issues}<div class="run-issues">{@render issues()}</div>{/if}
-          <RunScreenshots runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} planSteps={test?.steps ?? []} />
+          <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} />
           <section class="run-recording-download" aria-label="Video recording evidence">
             <strong>Video recording</strong>
             {#if !hasRecording}
-              <p>This run records screenshots and does not include a video.</p>
+              <p>{recordingNote ?? 'This run records screenshots and does not include a video.'}</p>
             {:else if summaryRecording?.url}
               <div class="run-recording-attachment">
                 <span class="run-recording-attachment__file">
-                  <span>Full-Chrome recording</span>
+                  <span>{resolvedNativeDevice ? `${resolvedNativeDevice.platform === 'ios' ? 'iOS' : 'Android'} recording` : resolvedMediaKind === 'browser' ? 'Full-Chrome recording' : 'Run recording'}</span>
                   <small>{summaryRecording.mediaType === 'video/webm' ? 'WebM' : 'MP4'}</small>
                 </span>
                 <span class="run-evidence-actions">
@@ -295,26 +363,31 @@
                   <a href={summaryRecording.url} download={`${run.id}-recording.${summaryRecording.mediaType === 'video/webm' ? 'webm' : 'mp4'}`} aria-label="Download Run video recording">Download</a>
                 </span>
               </div>
-            {:else}<p>{!terminal ? 'Follow this Run in the browser view.' : summaryRecording?.error ? 'Recording unavailable. See Replay for details and retry.' : 'Loading recording…'}</p>{/if}
+            {:else}<p>{recordingNote ?? (historyOnly ? 'Recording viewing is unavailable in this environment.' : awaitingFinalResult ? 'The final Run result and recording are not confirmed.' : !terminal ? (strictTruth ? 'Available after the Run finishes.' : 'Follow this Run in the browser view.') : recordingAvailability.kind === 'omitted' || recordingAvailability.kind === 'failed' || recordingAvailability.kind === 'missing_attempt' ? recordingAvailability.message : summaryRecording?.error ? 'Recording unavailable. See Replay for details and retry.' : 'Loading verified recording…')}</p>{/if}
           </section>
+          {#if summaryExtra}{@render summaryExtra()}{/if}
         </RunSummary>
       </div>
       </section>
       {/snippet}
       {#snippet second()}
-      <RunSplit label="Resize browser evidence and Screengraph" direction="horizontal" initial={55} minimum={30} maximum={85}>
+      <RunSplit label={resolvedMediaKind === 'browser' ? 'Resize browser evidence and Screengraph' : 'Resize media and screenshots'} direction="horizontal" initial={55} minimum={30} maximum={85}>
       {#snippet first()}
-      <section class="run-visual-pane" aria-label={terminal && !hasRecording ? 'Screenshots' : 'Browser Live View, recording replay, and evidence'}>
+      <section class="run-visual-pane" aria-label={resolvedMediaKind === 'browser' ? 'Browser Live View, recording replay, and evidence' : !hasRecording && terminal ? 'Screenshots' : 'Run Live View, recording replay, and evidence'}>
         {#if terminal && !hasRecording}
-          <RunScreenshots runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} planSteps={test?.steps ?? []} />
+          <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} />
         {:else}
-          <RunMedia runs={client} runId={run.id} {terminal} liveViewReady={events.some(event => event.kind === 'browser.state' && event.type === 'LIVE_VIEW_READY')} selectedOffsetMs={selectedEvent?.replayOffsetMs ?? null} selectedStepId={selectedEvent?.correlation.stepId ?? null} seekVersion={selection.seekVersion} {timeline} totalSteps={steps.filter(step => step.enabled).length} elapsedMs={duration} viewport={recordedViewport} onSelect={select} onPlayback={follow} onPlayhead={receivePlayhead} onRecording={receiveRecording} />
+          <RunMedia mediaKind={resolvedMediaKind} nativeDevice={resolvedNativeDevice} {cancellationRequested} recording={recordingAvailability} evidenceRevision={events.filter(event => event.kind === 'evidence.ready' && event.safePayload.evidence_kind === 'REPLAY').map(event => event.eventId).join(':')} runs={client} runId={run.id} {terminal} {awaitingFinalResult} {liveViewReady} selectedOffsetMs={mediaSelection?.replayOffsetMs ?? null} selectedStepId={mediaSelection?.correlation.stepId ?? null} seekVersion={selection.seekVersion} timeline={mediaTimeline} totalSteps={page.capturedPlan !== false && test?.steps ? test.steps.filter(step => step.enabled).length : steps.filter(step => step.enabled).length} elapsedMs={duration} viewport={recordedViewport} onSelect={select} onPlayback={follow} onPlayhead={receivePlayhead} onRecording={receiveRecording} />
         {/if}
       </section>
       {/snippet}
       {#snippet second()}
-      <section class="run-screengraph-pane" aria-label="Diagnostic panels">
-        <RunEvidence runs={client} runId={run.id} {terminal} {events} viewport={recordedViewport} planSteps={test?.steps ?? []} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} />
+      <section class="run-screengraph-pane" aria-label={resolvedMediaKind === 'browser' ? 'Diagnostic panels' : 'Run screenshots'}>
+        {#if resolvedMediaKind !== 'browser' && strictTruth && !client.loadScreengraph}
+          <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} title="Screenshots" graph selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} />
+        {:else}
+          <RunEvidence runs={client} runId={run.id} {terminal} {awaitingFinalResult} {events} viewport={recordedViewport} {planSteps} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} />
+        {/if}
       </section>
       {/snippet}
       </RunSplit>
@@ -323,9 +396,20 @@
     </main>
   </div>
 {/if}
+{#if overlays}{@render overlays()}{/if}
 </RunOverlay>
 <style>
   .run-workbench { display: block; overflow: hidden; }
+  .run-progress { --progress-fill: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 16px; border-bottom: 1px solid var(--line-soft); }
+  .run-progress.is-live { --progress-fill: var(--run-progress); }
+  .run-progress.is-passed { --progress-fill: var(--run-passed, #079447); }
+  .run-progress.is-issue { --progress-fill: var(--run-failed, #c4372d); }
+  .run-progress__track { flex: 1 1 120px; height: 6px; border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface); overflow: hidden; }
+  .run-progress__fill { display: block; height: 100%; border-radius: 0; background: var(--progress-fill); transition: width .3s ease; }
+  .run-progress__label { flex: none; font: 600 12px / 1.3 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
+  .run-progress.is-indeterminate .run-progress__fill { width: 30% !important; animation: run-progress-sweep 1.4s linear infinite; }
+  @keyframes run-progress-sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  @media (prefers-reduced-motion: reduce) { .run-progress__fill { transition: none; } .run-progress.is-indeterminate .run-progress__fill { animation: none; width: 100% !important; opacity: .35; } }
   .run-transcript-pane, .run-visual-pane, .run-summary-pane, .run-screengraph-pane { min-width: 0; min-height: 0; height: 100%; border: 0; background: var(--surface-raised); }
   .run-transcript-pane { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: visible; }
   .run-summary-pane { display: flex; flex-direction: column; flex: 1 0 auto; height: auto; overflow: visible; }

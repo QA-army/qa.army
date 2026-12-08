@@ -71,7 +71,7 @@
 
 <RunDetail {page} {test} {client} {shareUrl} productName="QA.army" themeStorageKey="qa-army-ui-theme"
   hasRecording={run ? run.admission.engine.adapter.capabilities.includes('replay') || run.replayState === 'ready' : true}
-  panels={[{ id: 'metrics', label: 'Run facts' }]} {metrics}
+  panels={[{ id: 'console', label: 'Console' }, { id: 'network', label: 'Network' }, { id: 'metrics', label: 'Run facts' }]} {metrics}
   onClose={close} onRefresh={() => follower.refresh()} onCancel={location ? cancel : undefined} onRerun={run ? rerun : undefined}>
   {#snippet details()}
     {#if run}

@@ -2208,6 +2208,315 @@
             "minimum": 0,
             "maximum": 9007199254740991,
             "description": "Milliseconds from the start of this attempt's replay recording to the start of this step, measured on the runner's recording clock. Omitted when no replay was recording; older Runs omit it."
+          },
+          "substeps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StepSubstep"
+            },
+            "description": "Structured e2e substep rows recorded while executing this step."
+          }
+        }
+      },
+      "StepSubstep": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "type",
+          "summary",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "action",
+              "assertion"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "CLICK",
+              "TYPE",
+              "WAIT",
+              "SCROLL",
+              "NAVIGATE",
+              "CAPTURE_SCREENSHOT",
+              "ASSERT"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "SKIPPED",
+              "ERROR"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "model",
+              "engine",
+              "observation",
+              "poll",
+              "policy",
+              "schema",
+              "navigation",
+              "tool-proposal",
+              "other",
+              "cache",
+              "report",
+              "check",
+              "logs",
+              "attempt"
+            ]
+          },
+          "tag": {
+            "type": "string",
+            "enum": [
+              "model",
+              "action",
+              "screen",
+              "poll",
+              "policy",
+              "reply",
+              "app",
+              "tool",
+              "e2e",
+              "replay",
+              "report",
+              "check",
+              "log",
+              "attempt"
+            ]
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "allowed",
+              "denied"
+            ]
+          },
+          "tookMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input",
+              "output"
+            ],
+            "properties": {
+              "input": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "output": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reasoning": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expectation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actualSummary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "startedAtMs": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "replayOffsetMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "judgedFrom": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "screenshot",
+              "dom",
+              "degraded"
+            ],
+            "properties": {
+              "screenshot": {
+                "type": "boolean"
+              },
+              "dom": {
+                "type": "boolean"
+              },
+              "degraded": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "MASKING_UNPROVEN",
+                  "UNSUPPORTED_CAPABILITY",
+                  "PIXEL_TAINTED",
+                  null
+                ]
+              },
+              "logs": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "match",
+                      "expect",
+                      "inWindow",
+                      "found",
+                      "held",
+                      "window",
+                      "lines"
+                    ],
+                    "properties": {
+                      "match": {
+                        "type": "string"
+                      },
+                      "expect": {
+                        "type": "string",
+                        "enum": [
+                          "present",
+                          "absent"
+                        ]
+                      },
+                      "inWindow": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "found": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "held": {
+                        "type": "boolean"
+                      },
+                      "window": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "properties": {
+                          "from": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "lines": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "logCheck": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "match",
+              "expect",
+              "inWindow",
+              "found",
+              "held",
+              "window",
+              "lines"
+            ],
+            "properties": {
+              "match": {
+                "type": "string"
+              },
+              "expect": {
+                "type": "string",
+                "enum": [
+                  "present",
+                  "absent"
+                ]
+              },
+              "inWindow": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "found": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "held": {
+                "type": "boolean"
+              },
+              "window": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                }
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       },

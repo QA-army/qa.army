@@ -524,6 +524,68 @@ export interface components {
             evidenceIds: string[];
             /** @description Milliseconds from the start of this attempt's replay recording to the start of this step, measured on the runner's recording clock. Omitted when no replay was recording; older Runs omit it. */
             replayOffsetMs?: number;
+            /** @description Structured e2e substep rows recorded while executing this step. */
+            substeps?: components["schemas"]["StepSubstep"][];
+        };
+        StepSubstep: {
+            id: string;
+            /** @enum {string} */
+            kind: "action" | "assertion";
+            /** @enum {string} */
+            type: "CLICK" | "TYPE" | "WAIT" | "SCROLL" | "NAVIGATE" | "CAPTURE_SCREENSHOT" | "ASSERT";
+            summary: string;
+            /** @enum {string} */
+            status: "PASSED" | "FAILED" | "SKIPPED" | "ERROR";
+            /** @enum {string} */
+            source?: "model" | "engine" | "observation" | "poll" | "policy" | "schema" | "navigation" | "tool-proposal" | "other" | "cache" | "report" | "check" | "logs" | "attempt";
+            /** @enum {string} */
+            tag?: "model" | "action" | "screen" | "poll" | "policy" | "reply" | "app" | "tool" | "e2e" | "replay" | "report" | "check" | "log" | "attempt";
+            /** @enum {string} */
+            decision?: "allowed" | "denied";
+            tookMs?: number;
+            tokens?: {
+                input: number;
+                output: number;
+            };
+            code?: string;
+            reasoning?: string;
+            reason?: string;
+            expectation?: string;
+            actualSummary?: string;
+            startedAtMs?: number | null;
+            replayOffsetMs?: number | null;
+            judgedFrom?: {
+                screenshot: boolean;
+                dom: boolean;
+                /** @enum {string|null} */
+                degraded: "MASKING_UNPROVEN" | "UNSUPPORTED_CAPABILITY" | "PIXEL_TAINTED" | null;
+                logs?: null | {
+                    match: string;
+                    /** @enum {string} */
+                    expect: "present" | "absent";
+                    inWindow: number;
+                    found: number;
+                    held: boolean;
+                    window: {
+                        from: string;
+                        to: string;
+                    };
+                    lines: string[];
+                };
+            };
+            logCheck?: {
+                match: string;
+                /** @enum {string} */
+                expect: "present" | "absent";
+                inWindow: number;
+                found: number;
+                held: boolean;
+                window: {
+                    from: string;
+                    to: string;
+                };
+                lines: string[];
+            };
         };
         Evidence: {
             id: string;
