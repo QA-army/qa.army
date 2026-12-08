@@ -22,7 +22,7 @@
       workspaces = { state: 'ready', value: list };
       // One Workspace is the common self-hosted case: open it directly.
       const only = list[0];
-      if (!workspaceId && list.length === 1 && only) router.go(workspaceHref(only.id), { replace: true });
+      if (!workspaceId && list.length === 1 && only) router.go(workspaceHref(only.id, projectId, testId, tab, groupId, wtab), { replace: true });
     } catch (error) {
       workspaces = { state: 'failed', failure: describeFailure(error, 'the Workspace list') };
     }
@@ -67,7 +67,7 @@
     {:else}
       <ul class="choices">
         {#each workspaces.value as item (item.id)}
-          <li><a class="choice" href={workspaceHref(item.id)} onclick={follow}><strong>{item.name}</strong></a></li>
+          <li><a class="choice" href={workspaceHref(item.id, projectId, testId, tab, groupId, wtab)} onclick={follow}><strong>{item.name}</strong></a></li>
         {/each}
       </ul>
     {/if}
