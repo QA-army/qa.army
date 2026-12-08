@@ -247,6 +247,76 @@ test('mergeProblems merges P2 into P1, maintains aliases, and preserves ordered 
     doc.problems[0].attempts.map((a) => [a.attempt_id, a.round]),
     [['a1', 1], ['a2', 2]],
   );
+
+  // Merged-away fingerprint fp2 remains searchable and attaches new attempts to P1.
+  const ctxByMergedFp = selectSimContext(doc, { fingerprint: 'fp2' });
+  assert.equal(ctxByMergedFp.length, 1);
+  assert.equal(ctxByMergedFp[0].id, 'P1');
+  doc = recordProposedAttempt(doc, {
+    attempt_id: 'a3',
+    fingerprint: 'fp2',
+    problem_name: 'Heading absent on route',
+    job_id: 'j3',
+    claim_id: 'c3',
+    accepted: true,
+    outcome: 'PENDING',
+    what: 'Try 3 on merged fp2',
+    files: ['b.html'],
+    predicted: ['t1#assert:0'],
+    provenance: {
+      repository: 'acme/app',
+      test_id: 't1',
+      test_hash: 'h1',
+      pr_number: 3,
+      pr_head_sha: 'sha3',
+      fix_head_sha: null,
+      model_id: 'm3',
+      domain: 'verified-fix',
+    },
+    recorded_at: '2026-12-06T09:20:00.000Z',
+  });
+  assert.equal(doc.problems.length, 1);
+  assert.equal(doc.problems[0].attempts.length, 3);
+});
+
+test('recordProposedAttempt does not merge distinct fingerprints that share a problem_name', () => {
+  let doc = createSimLedger({ workspace_id: 'wsp_1', project_id: 'prj_1' });
+  doc = recordProposedAttempt(doc, {
+    attempt_id: 'same_title_1',
+    fingerprint: 'fp_assert_0',
+    problem_name: 'Home heading visible',
+    job_id: 'j_st_1',
+    claim_id: 'c_st_1',
+    accepted: true,
+    outcome: 'UNVERIFIED',
+    what: 'Fix assertion 0',
+    files: ['a.html'],
+    predicted: ['t1#assert:0'],
+    provenance: {
+      repository: 'acme/app', test_id: 't1', test_hash: 'h1',
+      pr_number: 1, pr_head_sha: 'sha1', fix_head_sha: 'sha1f', model_id: 'm1', domain: 'verified-fix',
+    },
+    recorded_at: '2026-12-06T09:00:00.000Z',
+  });
+  doc = recordProposedAttempt(doc, {
+    attempt_id: 'same_title_2',
+    fingerprint: 'fp_assert_1',
+    problem_name: 'Home heading visible',
+    job_id: 'j_st_2',
+    claim_id: 'c_st_2',
+    accepted: true,
+    outcome: 'PENDING',
+    what: 'Fix assertion 1',
+    files: ['b.html'],
+    predicted: ['t2#assert:1'],
+    provenance: {
+      repository: 'acme/app', test_id: 't2', test_hash: 'h2',
+      pr_number: 2, pr_head_sha: 'sha2', fix_head_sha: null, model_id: 'm2', domain: 'verified-fix',
+    },
+    recorded_at: '2026-12-06T09:05:00.000Z',
+  });
+  assert.equal(doc.problems.length, 2);
+  assert.deepEqual(selectSimContext(doc, { fingerprint: 'fp_assert_1' }).map((e) => e.fingerprint), ['fp_assert_1']);
 });
 
 test('scrubSimText redacts secrets and selectSimContext enforces maxProblems, maxAttemptsPerProblem, and maxChars', () => {
@@ -550,6 +620,43 @@ test('createLocalFixCloud records SIM ledger entries and surfaces sim_history ac
     assert.equal(diskDoc.problems[0].attempts[0].outcome, 'UNVERIFIED');
     assert.equal(diskDoc.problems[0].attempts[1].outcome, 'VERIFIED');
     assert.deepEqual(diskDoc.problems[0].attempts[1].fixed, [assertionPredictionKey(testId, 1)]);
+
+    // Job 3: unevaluated run mismatch does not record observed_missed against the assertion.
+    await makeFailedRun('run_fail_3');
+    const req3 = await cloud1.requestVerifiedFix({
+      key: 'fix_key_3',
+      actorId: 'usr_owner',
+      check: check1,
+      failed: {
+        testId,
+        revision: nowIso,
+        runId: 'run_fail_3',
+        assertion: assertionTitle,
+        position: 1,
+      },
+    });
+    const cp3 = await cloud1.checkpointVerifiedFix({ jobId: req3.jobId, actorId: 'usr_owner' });
+    await cloud1.proposePatch(
+      { jobId: req3.jobId, claimId: cp3.claim.claimId },
+      {
+        patch: { files: [{ path: 'index.html', content: '<h1>Almost</h1>\n' }] },
+        rationale: 'Third try to test mismatch reconciliation',
+        model_id: 'gemini-3-8-flash',
+      },
+    );
+    await cloud1.checkpointVerifiedFix({ jobId: req3.jobId, actorId: 'usr_owner' });
+    await cloud1.checkpointVerifiedFix({ jobId: req3.jobId, actorId: 'usr_owner' });
+    const obs3 = await cloud1.observeFixVerification({
+      jobId: req3.jobId,
+      actorId: 'usr_owner',
+      runId: 'wrong_run_id',
+      item: { status: 'FAILED', assertions: [{ position: 1, status: 'FAILED', evaluated: true, judgedFrame: true }] },
+    });
+    assert.equal(obs3.state, 'UNVERIFIED');
+    diskDoc = JSON.parse(readFileSync(join(cloudDir, 'sim-ledger.json'), 'utf8'));
+    assert.equal(diskDoc.problems[0].attempts[2].outcome, 'UNVERIFIED');
+    assert.deepEqual(diskDoc.problems[0].attempts[2].missed, []);
+    assert.equal(diskDoc.problems[0].attempts[2].total, 0);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

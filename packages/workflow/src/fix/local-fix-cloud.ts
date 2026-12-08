@@ -204,15 +204,14 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
   const finish = (job: LocalFixJob, state: VerifiedFixState, code: string): VerifiedFixCheckpoint => {
     if (job.meter_state === 'RESERVED') deps.wallet.release(job);
     if (job.patch_hash && (state === 'CANCELLED' || state === 'EXPIRED' || state === 'REJECTED')) {
-      const { predKey } = simKeys(job);
       simLedger.reconcileAttemptOutcome({
         job_id: job.id,
         claim_id: job.claim_id,
         outcome: state,
         observed_fixed: [],
-        observed_missed: [predKey],
+        observed_missed: [],
         passed: 0,
-        total: 1,
+        total: 0,
         fix_head_sha: job.fix_head_sha,
         observed_at: iso(now()),
       });
@@ -328,24 +327,24 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       const job = get(input.jobId);
       if (!job || job.state !== 'VERIFYING') return { state: job?.state ?? 'UNKNOWN' };
       const { predKey } = simKeys(job);
-      const unverified = (code: string) => {
+      const unverified = (code: string, evaluated: boolean) => {
         simLedger.reconcileAttemptOutcome({
           job_id: job.id,
           claim_id: job.claim_id,
           outcome: 'UNVERIFIED',
           observed_fixed: [],
-          observed_missed: [predKey],
+          observed_missed: evaluated ? [predKey] : [],
           passed: 0,
-          total: 1,
+          total: evaluated ? 1 : 0,
           fix_head_sha: job.fix_head_sha,
           observed_at: iso(now()),
         });
         return { state: (finish(job, 'UNVERIFIED', code) as { outcome: string }).outcome };
       };
-      if (input.runId !== job.verification_run_id) return unverified('VERIFICATION_RUN_MISMATCH');
+      if (input.runId !== job.verification_run_id) return unverified('VERIFICATION_RUN_MISMATCH', false);
       const run = await deps.store.getRun(job.team_id, input.runId!);
       const steps = ((run?.input?.steps ?? []) as TestStep[]);
-      if (testHash({ steps }) !== job.test_hash || steps[job.assertion_position]?.title !== job.assertion_title) return unverified('TEST_REVISION_CHANGED');
+      if (testHash({ steps }) !== job.test_hash || steps[job.assertion_position]?.title !== job.assertion_title) return unverified('TEST_REVISION_CHANGED', false);
       const same = input.item.assertions?.find((a) => a.position === job.assertion_position);
       event(job.id, 'verification-read', { runId: input.runId, status: input.item.status, assertion: same ?? null });
       if (input.item.status === 'PASSED' && same?.status === 'PASSED' && same.evaluated && same.judgedFrame) {
@@ -363,7 +362,7 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
         advance(job.id, { state: 'VERIFIED' });
         return { state: 'VERIFIED' };
       }
-      return unverified(`VERIFICATION_${input.item.status ?? 'UNKNOWN'}`);
+      return unverified(`VERIFICATION_${input.item.status ?? 'UNKNOWN'}`, Boolean(same?.evaluated && same?.judgedFrame));
     },
 
     /** #273 claimMaterial(): the frozen Test, the failure, and the PR-changed files at the PR head. */

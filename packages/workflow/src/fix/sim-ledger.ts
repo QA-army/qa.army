@@ -61,6 +61,7 @@ export interface SimAttempt {
 export interface SimProblemEntry {
   readonly id: string;
   readonly fingerprint: string;
+  readonly fingerprints?: readonly string[];
   readonly name: string;
   readonly opened_round: number;
   readonly attempts: readonly SimAttempt[];
@@ -198,6 +199,10 @@ export function scrubSimText(value: string, maxLen = 1000): string {
   return cleaned.slice(0, maxLen).trimEnd();
 }
 
+function problemFingerprints(problem: SimProblemEntry): readonly string[] {
+  return dedupeSorted([problem.fingerprint, ...(problem.fingerprints ?? [])]);
+}
+
 export function resolveProblemId(doc: SimLedgerDocument, id: string): string {
   const visited = new Set<string>();
   let current = id;
@@ -221,8 +226,10 @@ export function recordProposedAttempt(
   }
 
   const normalizedName = normalizeLabel(input.problem_name);
-  let targetIdx = doc.problems.findIndex((p) => p.fingerprint === input.fingerprint);
-  if (targetIdx === -1 && normalizedName) {
+  let targetIdx = input.fingerprint
+    ? doc.problems.findIndex((p) => problemFingerprints(p).includes(input.fingerprint))
+    : -1;
+  if (targetIdx === -1 && !input.fingerprint && normalizedName) {
     targetIdx = doc.problems.findIndex((p) => normalizeLabel(p.name) === normalizedName);
   }
 
@@ -385,6 +392,10 @@ export function mergeProblems(
       p.id === resolvedInto
         ? {
             ...p,
+            fingerprints: dedupeSorted([
+              ...problemFingerprints(p),
+              ...problemFingerprints(fromProblem),
+            ]),
             opened_round: Math.min(p.opened_round, fromProblem.opened_round),
             attempts: mergedAttempts,
           }
@@ -433,7 +444,7 @@ export function selectSimContext(
   const scored = doc.problems
     .map((p) => {
       let score = 0;
-      if (filter.fingerprint && p.fingerprint === filter.fingerprint) score += 1000;
+      if (filter.fingerprint && problemFingerprints(p).includes(filter.fingerprint)) score += 1000;
       if (filter.testId && p.attempts.some((a) => a.provenance.test_id === filter.testId)) {
         score += 100;
       }
