@@ -24,7 +24,7 @@
   let correcting = $state<Memory | null>(null);
   let correction = $state('');
   let pinTest = $state('');
-  const testKey = (test: TestVersion) => test.projectId + '/' + test.id + '/' + test.revision;
+  const testKey = (test: TestVersion) => (project ? test.id + '/' + test.revision : test.projectId + '/' + test.id + '/' + test.revision);
   const projectName = (pid?: string) => pid ? (availableProjects.find((item) => item.id === pid)?.name ?? pid) : 'Workspace';
   const viewHref = (skills: boolean) => project
     ? workspaceHref(project.workspaceId, project.id, null, skills ? 'skill-review' : 'memory')
