@@ -82,7 +82,6 @@
       "required": [
         "id",
         "workspaceId",
-        "projectId",
         "revision",
         "state",
         "text",
@@ -100,6 +99,13 @@
         "projectId": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "project"
+          ]
         },
         "revision": {
           "type": "integer",
@@ -1287,7 +1293,6 @@
       "required": [
         "id",
         "workspaceId",
-        "projectId",
         "name",
         "loginUrl",
         "allowedOrigins",
@@ -1308,6 +1313,13 @@
         "projectId": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "project"
+          ]
         },
         "name": {
           "type": "string",
@@ -1362,7 +1374,6 @@
       "required": [
         "id",
         "workspaceId",
-        "projectId",
         "name",
         "loginUrl",
         "allowedOrigins",
@@ -1384,6 +1395,13 @@
         "projectId": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "project"
+          ]
         },
         "name": {
           "type": "string",

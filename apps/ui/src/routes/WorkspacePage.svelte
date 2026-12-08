@@ -2,11 +2,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, describeFailure, type Workspace, type WorkspaceView } from '../lib/api';
-  import { follow, router, workspaceHref, type ProjectTab } from '../lib/router.svelte';
+  import { follow, router, workspaceHref, type ProjectTab, type WorkspaceTab } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import ProjectPanel from './ProjectPanel.svelte';
+  import MemoryPanel from './MemoryPanel.svelte';
+  import TestAccountsPanel from './TestAccountsPanel.svelte';
 
-  let { workspaceId, projectId, testId, groupId, tab }: { workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab } = $props();
+  let { workspaceId, projectId, testId, groupId, tab, wtab = 'projects' }: { workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab; wtab?: WorkspaceTab } = $props();
 
   type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'failed'; failure: ReturnType<typeof describeFailure> };
   let workspaces = $state<Load<Workspace[]>>({ state: 'loading' });
@@ -20,7 +22,7 @@
       workspaces = { state: 'ready', value: list };
       // One Workspace is the common self-hosted case: open it directly.
       const only = list[0];
-      if (!workspaceId && list.length === 1 && only) router.go(workspaceHref(only.id), { replace: true });
+      if (!workspaceId && list.length === 1 && only) router.go(workspaceHref(only.id, projectId, testId, tab, groupId, wtab), { replace: true });
     } catch (error) {
       workspaces = { state: 'failed', failure: describeFailure(error, 'the Workspace list') };
     }
@@ -32,7 +34,7 @@
       const value = await api.getWorkspace(id);
       view = { state: 'ready', value };
       const only = value.projects[0];
-      if (!projectId && value.projects.length === 1 && only) router.go(workspaceHref(id, only.id), { replace: true });
+      if (!projectId && wtab === 'projects' && value.projects.length === 1 && only) router.go(workspaceHref(id, only.id), { replace: true });
     } catch (error) {
       view = { state: 'failed', failure: describeFailure(error, 'this Workspace') };
     }
@@ -65,7 +67,7 @@
     {:else}
       <ul class="choices">
         {#each workspaces.value as item (item.id)}
-          <li><a class="choice" href={workspaceHref(item.id)} onclick={follow}><strong>{item.name}</strong></a></li>
+          <li><a class="choice" href={workspaceHref(item.id, projectId, testId, tab, groupId, wtab)} onclick={follow}><strong>{item.name}</strong></a></li>
         {/each}
       </ul>
     {/if}
@@ -74,10 +76,19 @@
       <p class="overline">Workspace</p>
       <h1 tabindex="-1" bind:this={heading}>{view.state === 'ready' ? view.value.workspace.name : workspaceId}</h1>
     </header>
+    <nav class="workspace-tabs" aria-label="Workspace pages">
+      <a href={workspaceHref(workspaceId, projectId, null, 'overview', null, 'projects')} onclick={follow} aria-current={wtab === 'projects' ? 'page' : undefined}>Projects</a>
+      <a href={workspaceHref(workspaceId, null, null, 'overview', null, 'memory')} onclick={follow} aria-current={wtab === 'memory' || wtab === 'skill-review' ? 'page' : undefined}>Workspace Memory</a>
+      <a href={workspaceHref(workspaceId, null, null, 'overview', null, 'accounts')} onclick={follow} aria-current={wtab === 'accounts' ? 'page' : undefined}>Workspace Test Accounts</a>
+    </nav>
     {#if view.state === 'loading'}
       <Notice kind="loading" title="Loading Projects…" />
     {:else if view.state === 'failed'}
       <Notice kind={view.failure.kind} title={view.failure.title} detail={view.failure.detail} onRetry={() => workspaceId && loadView(workspaceId)} />
+    {:else if wtab === 'memory' || wtab === 'skill-review'}
+      {#key wtab}<MemoryPanel workspaceId={view.value.workspace.id} projects={view.value.projects} reviewSkills={wtab === 'skill-review'} />{/key}
+    {:else if wtab === 'accounts'}
+      <TestAccountsPanel workspaceId={view.value.workspace.id} projects={view.value.projects} />
     {:else}
       <div class="layout">
         {#if view.value.projects.length}
@@ -122,7 +133,10 @@
 <style>
   .project-select { display:none; }
   .workspace { max-width: 1280px; margin: 0 auto; padding: 32px 24px 64px; }
-  .page-head { display: grid; gap: 4px; margin-bottom: 24px; }
+  .page-head { display: grid; gap: 4px; margin-bottom: 16px; }
+  .workspace-tabs { display: flex; flex-wrap: wrap; gap: 1rem; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
+  .workspace-tabs a { padding: .65rem 0; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 13px; }
+  .workspace-tabs a[aria-current] { color: var(--ink); border-bottom: 2px solid currentColor; }
   .choices { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-width: 560px; }
   .choice { display: grid; gap: 2px; padding: 12px 16px; background: var(--surface-raised); border: 1px solid var(--line-soft); color: var(--ink); text-decoration: none; }
   .choice:hover { border-color: var(--line); }

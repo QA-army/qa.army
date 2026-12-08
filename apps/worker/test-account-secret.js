@@ -13,8 +13,8 @@ export async function resolveLocalCredentials(store, account) {
     throw new Error("Local Test Account secret store is unavailable.");
   }
   const { rows } = await store.query(
-    "SELECT revoked FROM qa_test_accounts WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
-    [account.workspaceId, account.projectId, account.id]);
+    "SELECT revoked FROM qa_test_accounts WHERE workspace_id=$1 AND (project_id IS NULL OR project_id=$2) AND id=$3",
+    [account.workspaceId, account.projectId ?? null, account.id]);
   if (rows.length !== 1 || rows[0].revoked) throw new Error("Test Account is unavailable.");
   let file;
   try {
@@ -22,7 +22,8 @@ export async function resolveLocalCredentials(store, account) {
     const info = await file.stat();
     if (!info.isFile() || (process.platform !== "win32" && (info.mode & 0o077)) || info.size > 16384) throw new Error();
     const value = JSON.parse(await file.readFile("utf8"));
-    if (value.workspaceId !== account.workspaceId || value.projectId !== account.projectId ||
+    const scopeMatches = account.projectId ? value.projectId === account.projectId : (value.projectId === undefined || value.projectId === null);
+    if (value.workspaceId !== account.workspaceId || !scopeMatches ||
         value.loginOrigin !== new URL(account.loginUrl).origin ||
         !account.allowedOrigins.includes(value.loginOrigin) ||
         typeof value.username !== "string" || !value.username || value.username.length > 320 ||

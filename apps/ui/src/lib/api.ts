@@ -106,11 +106,19 @@ export const api = {
     request<Ok<"/v1/workspaces/{workspaceId}", "get">>(`/v1/workspaces/${seg(workspaceId)}`, {}, signal),
   listTestAccounts: (workspaceId: string, projectId: string) =>
     request<TestAccount[]>(`/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-accounts`),
+  listWorkspaceTestAccounts: (workspaceId: string) =>
+    request<TestAccount[]>(`/v1/workspaces/${seg(workspaceId)}/test-accounts`),
   saveTestAccount: (account: TestAccountInput) =>
-    request<TestAccount>(`/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`,
+    request<TestAccount>(
+      account.projectId
+        ? `/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`
+        : `/v1/workspaces/${seg(account.workspaceId)}/test-accounts/${seg(account.id)}`,
       { method: "PUT", body: JSON.stringify(account) }),
   revokeTestAccount: (account: TestAccount) =>
-    request<TestAccount>(`/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`,
+    request<TestAccount>(
+      account.projectId
+        ? `/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`
+        : `/v1/workspaces/${seg(account.workspaceId)}/test-accounts/${seg(account.id)}`,
       { method: "DELETE" }),
   listTestGroups: (workspaceId: string, projectId: string) => request<TestGroup[]>(
     `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`),
@@ -123,7 +131,9 @@ export const api = {
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests`, {}, signal),
   saveMemory: (memory: Memory) => request<Memory>(
-    `/v1/workspaces/${seg(memory.workspaceId)}/projects/${seg(memory.projectId)}/memory/${seg(memory.id)}/versions/${memory.revision}`,
+    memory.projectId
+      ? `/v1/workspaces/${seg(memory.workspaceId)}/projects/${seg(memory.projectId)}/memory/${seg(memory.id)}/versions/${memory.revision}`
+      : `/v1/workspaces/${seg(memory.workspaceId)}/memory/${seg(memory.id)}/versions/${memory.revision}`,
     { method: "PUT", body: JSON.stringify(memory) }),
   saveTestRevision: (test: TestVersion) => request<TestVersion>(
     `/v1/workspaces/${seg(test.workspaceId)}/projects/${seg(test.projectId)}/tests/${seg(test.id)}/versions/${test.revision}`,
@@ -131,6 +141,9 @@ export const api = {
   listMemory: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/memory", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/memory`, {}, signal),
+  listWorkspaceMemory: (workspaceId: string, signal?: AbortSignal) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/memory", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/memory`, {}, signal),
   listEngines: () => request<Ok<"/v1/engines", "get">>("/v1/engines"),
   submitRun: (admission: Admission) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "post">>(
