@@ -193,13 +193,14 @@ test("Workspace Memory and Test Accounts share across Projects while isolating P
     sources: [],
   });
 
-  // 4. Cross-Workspace access is rejected with 404.
+  // 4. Cross-Workspace access and Workspace-revoking a Project-scoped account are rejected with 404.
   await otherReq("GET", ws + "/memory", 404);
   await otherReq("GET", ws + "/test-accounts", 404);
+  await req("DELETE", ws + "/test-accounts/" + projAAccountId, 404);
   await otherReq("DELETE", ws + "/test-accounts/" + wsAccountId, 404);
 });
 
-test("schema.sql upgrades legacy schemas where two Projects share Memory or Test Account IDs", async (t) => {
+test("schema.sql upgrades legacy schemas where two Projects share Memory or Test Account IDs and preserves independent saves/resaves", async (t) => {
   const pglite = new PGlite();
   t.after(async () => {
     await pglite.close();
@@ -218,13 +219,42 @@ test("schema.sql upgrades legacy schemas where two Projects share Memory or Test
       ('wsp_1', 'prj_a', 'shared-mem', 1, '{"id":"shared-mem","workspaceId":"wsp_1","projectId":"prj_a","revision":1,"state":"approved","text":"A","sources":[]}'),
       ('wsp_1', 'prj_b', 'shared-mem', 1, '{"id":"shared-mem","workspaceId":"wsp_1","projectId":"prj_b","revision":1,"state":"approved","text":"B","sources":[]}');
     INSERT INTO qa_test_accounts(workspace_id, project_id, id, document) VALUES
-      ('wsp_1', 'prj_a', 'shared-acct', '{"id":"shared-acct","workspaceId":"wsp_1","projectId":"prj_a","name":"A"}'),
-      ('wsp_1', 'prj_b', 'shared-acct', '{"id":"shared-acct","workspaceId":"wsp_1","projectId":"prj_b","name":"B"}');
+      ('wsp_1', 'prj_a', 'tac_11111111111111111111111111111111', '{"id":"tac_11111111111111111111111111111111","workspaceId":"wsp_1","projectId":"prj_a","name":"A","loginUrl":"https://a.example.test/login","allowedOrigins":["https://a.example.test"],"usernameLabel":"Email","passwordLabel":"Password","submitLabel":"Sign in","identityText":"Signed in"}'),
+      ('wsp_1', 'prj_b', 'tac_11111111111111111111111111111111', '{"id":"tac_11111111111111111111111111111111","workspaceId":"wsp_1","projectId":"prj_b","name":"B","loginUrl":"https://b.example.test/login","allowedOrigins":["https://b.example.test"],"usernameLabel":"Email","passwordLabel":"Password","submitLabel":"Sign in","identityText":"Signed in"}');
   `);
 
   const store = await openStore({ pglite });
   const { rows: memRows } = await store.query("SELECT project_id FROM qa_memory WHERE workspace_id='wsp_1' AND id='shared-mem' ORDER BY project_id");
-  const { rows: acctRows } = await store.query("SELECT project_id FROM qa_test_accounts WHERE workspace_id='wsp_1' AND id='shared-acct' ORDER BY project_id");
+  const { rows: acctRows } = await store.query("SELECT project_id FROM qa_test_accounts WHERE workspace_id='wsp_1' AND id='tac_11111111111111111111111111111111' ORDER BY project_id");
   assert.deepEqual(memRows.map((r) => r.project_id), ["prj_a", "prj_b"]);
   assert.deepEqual(acctRows.map((r) => r.project_id), ["prj_a", "prj_b"]);
+
+  const server = createApiServer({ store, workspaceId: "wsp_1" });
+  t.after(async () => new Promise((r) => server.close(r)));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + server.address().port;
+  const req = async (method, path, expected, data) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const body = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(body));
+    return body;
+  };
+  // Idempotent resave and rev-2 advance work independently in prj_a and prj_b for shared memory ID.
+  await req("PUT", "/v1/workspaces/wsp_1/projects/prj_a/memory/shared-mem/versions/1", 200, {
+    id: "shared-mem", workspaceId: "wsp_1", projectId: "prj_a", revision: 1, state: "approved", text: "A", sources: [],
+  });
+  await req("PUT", "/v1/workspaces/wsp_1/projects/prj_b/memory/shared-mem/versions/2", 200, {
+    id: "shared-mem", workspaceId: "wsp_1", projectId: "prj_b", revision: 2, state: "approved", text: "B v2", sources: [],
+  });
+  // Idempotent resave succeeds for migrated Project Test Account even when prj_b shares the same ID.
+  await req("PUT", "/v1/workspaces/wsp_1/projects/prj_a/test-accounts/tac_11111111111111111111111111111111", 200, {
+    id: "tac_11111111111111111111111111111111", workspaceId: "wsp_1", projectId: "prj_a", name: "A",
+    loginUrl: "https://a.example.test/login", allowedOrigins: ["https://a.example.test"],
+    usernameLabel: "Email", passwordLabel: "Password", submitLabel: "Sign in", identityText: "Signed in",
+  });
 });

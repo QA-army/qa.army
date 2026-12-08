@@ -77,7 +77,7 @@
       <h1 tabindex="-1" bind:this={heading}>{view.state === 'ready' ? view.value.workspace.name : workspaceId}</h1>
     </header>
     <nav class="workspace-tabs" aria-label="Workspace pages">
-      {#each [['projects', 'Projects'], ['memory', 'Memory'], ['accounts', 'Test Accounts']] as [key, label]}
+      {#each [['projects', 'Projects'], ['memory', 'Workspace Memory'], ['accounts', 'Workspace Test Accounts']] as [key, label]}
         <a href={workspaceHref(workspaceId, key === 'projects' ? projectId : null, null, 'overview', null, key as WorkspaceTab)} onclick={follow}
           aria-current={(wtab === 'skill-review' ? 'memory' : wtab) === key ? 'page' : undefined}>{label}</a>
       {/each}

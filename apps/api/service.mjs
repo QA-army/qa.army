@@ -110,20 +110,27 @@ async function validateMemoryWrite(db, p, body, workspaceScoped = false) {
     // Admission takes the matching shared lock so archiving and new admissions have a stable order.
     await db.query("SELECT id FROM qa_projects WHERE workspace_id=$1 AND id=$2 FOR UPDATE", scopeOf(p));
   }
-  const expectedProject = workspaceScoped ? null : p.projectId;
-  const existing = await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND id=$2 AND revision=$3",
-    [p.workspaceId, body.id, body.revision]);
+  const existing = workspaceScoped
+    ? await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND project_id IS NULL AND id=$2 AND revision=$3",
+        [p.workspaceId, body.id, body.revision])
+    : await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND revision=$4",
+        [p.workspaceId, p.projectId, body.id, body.revision]);
   if (existing) {
-    if ((existing.project_id ?? null) !== expectedProject) {
-      throw conflict("This Memory ID belongs to another scope in this Workspace.");
-    }
     if (!isDeepStrictEqual(existing.document, body)) throw conflict("This Memory revision already identifies different content.");
     return;
   }
-  const head = await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1",
-    [p.workspaceId, body.id]);
-  if (head && (head.project_id ?? null) !== expectedProject) {
-    throw conflict("This Memory ID belongs to another scope in this Workspace.");
+  const head = workspaceScoped
+    ? await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND project_id IS NULL AND id=$2 ORDER BY revision DESC LIMIT 1",
+        [p.workspaceId, body.id])
+    : await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND project_id=$2 AND id=$3 ORDER BY revision DESC LIMIT 1",
+        [p.workspaceId, p.projectId, body.id]);
+  if (!head) {
+    const otherScope = workspaceScoped
+      ? await first(db, "SELECT 1 FROM qa_memory WHERE workspace_id=$1 AND id=$2 AND project_id IS NOT NULL LIMIT 1",
+          [p.workspaceId, body.id])
+      : await first(db, "SELECT 1 FROM qa_memory WHERE workspace_id=$1 AND id=$2 AND (project_id IS NULL OR project_id<>$3) LIMIT 1",
+          [p.workspaceId, body.id, p.projectId]);
+    if (otherScope) throw conflict("This Memory ID belongs to another scope in this Workspace.");
   }
   if (body.revision !== (head?.document.revision ?? 0) + 1) throw conflict("Memory changed. Reload its latest revision.");
   if (head?.document.state === "archived") throw conflict("This Memory has been archived.");
@@ -408,6 +415,14 @@ export function operations(store, workspaceId, env) {
           body.allowedOrigins.length !== 1 || body.allowedOrigins[0] !== origin) {
           throw invalid("The login URL and approved origin must match the registered Project. HTTPS is required outside loopback.");
         }
+        const existing = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
+          [p.workspaceId, p.projectId, p.accountId]);
+        if (existing) {
+          if (!isDeepStrictEqual(existing.document, body)) {
+            throw conflict("This ID already identifies different immutable account metadata.");
+          }
+          return { ...existing.document, revoked: existing.revoked };
+        }
         const other = await first(db, "SELECT project_id FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2 AND (project_id IS NULL OR project_id<>$3)",
           [p.workspaceId, p.accountId, p.projectId]);
         if (other) throw conflict("This ID already identifies different immutable account metadata.");
@@ -434,6 +449,14 @@ export function operations(store, workspaceId, env) {
           body.allowedOrigins.length !== 1 || body.allowedOrigins[0] !== login.origin) {
           throw invalid("The login URL and approved origin must match. HTTPS is required outside loopback.");
         }
+        const existing = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND project_id IS NULL AND id=$2",
+          [p.workspaceId, p.accountId]);
+        if (existing) {
+          if (!isDeepStrictEqual(existing.document, body)) {
+            throw conflict("This ID already identifies different immutable account metadata.");
+          }
+          return { ...existing.document, revoked: existing.revoked };
+        }
         const other = await first(db, "SELECT project_id FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2 AND project_id IS NOT NULL",
           [p.workspaceId, p.accountId]);
         if (other) throw conflict("This ID already identifies different immutable account metadata.");
@@ -454,7 +477,7 @@ export function operations(store, workspaceId, env) {
       return { ...row.document, revoked: true };
     },
     async revokeWorkspaceTestAccount(p) {
-      const row = await first(store, "UPDATE qa_test_accounts SET revoked=true WHERE workspace_id=$1 AND id=$2 RETURNING document",
+      const row = await first(store, "UPDATE qa_test_accounts SET revoked=true WHERE workspace_id=$1 AND project_id IS NULL AND id=$2 RETURNING document",
         [p.workspaceId, p.accountId]);
       if (!row) throw notFound();
       return { ...row.document, revoked: true };
