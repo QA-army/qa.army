@@ -13,6 +13,7 @@ import { verifyAccountMedia } from "./verify-account-media.mjs";
 import { verifyTestAccount } from "./verify-test-account.mjs";
 import { verifyInterruptedScratch } from "./verify-interruption.mjs";
 import { verifyPlayback } from "./verify-playback.mjs";
+import { verifyOdrCloudPool } from "./verify-odr-cloud-pool.mjs";
 import { deviceProviders, withDeviceSession } from "./devices.js";
 
 async function listen(server) {
@@ -37,6 +38,7 @@ const fixture = createServer((req, res) => {
 const origin = await listen(fixture);
 const ledger = await mkdtemp(join(tmpdir(), "qa-army-route-"));
 try {
+  await verifyOdrCloudPool();
   await verifyTestAccount(run, test, project);
   await verifyAccountMedia(run, test, project);
   project.origin = origin;
