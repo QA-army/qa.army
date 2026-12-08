@@ -9,6 +9,7 @@ import { createAttemptScratch, reapAttemptScratch } from "./scratch.js";
 import { captureApprovedObservation, mediaApproval } from "./approved-observation.js";
 import { signInWithTestAccount } from "./test-account.js";
 import { localBrowserProvider } from "./local-chromium.js";
+import { createOdrCloudBrowserProvider } from "./odr-cloud-pool.js";
 import { startReplay } from "./replay.js";
 
 function localModelConfig(model) {
@@ -48,7 +49,7 @@ async function restrictNetwork(context, origin, scope) {
   };
 }
 
-export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, recordReplay, test, testAccount, resolveCredentials, onLeaseClosed }, cleanup) {
+export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, tenant, recordReplay, test, testAccount, resolveCredentials, onLeaseClosed, providerPools, spend, onLiveView, onReceipt }, cleanup) {
   const modelConfig = adapter === "midscene" ? localModelConfig(localModel) : undefined;
   if (adapter === "midscene" && process.env.QA_ARMY_MIDSCENE_CHROME_BRIDGE === "1") {
     if (testAccount) throw new RunnerError("Midscene Chrome Bridge cannot be combined with Test Account credentials.");
@@ -84,7 +85,20 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   });
   scratch = await createAttemptScratch(ref);
   signal?.throwIfAborted();
-  const { provider, finish } = localBrowserProvider(scratch.path, ref, signal, onLeaseClosed);
+  const { provider, finish } = Array.isArray(providerPools) && providerPools.length > 0
+    ? await createOdrCloudBrowserProvider({
+        providerPools,
+        scratchPath: scratch.path,
+        tenant: tenant || test.workspaceId,
+        runId,
+        attemptId,
+        spend,
+        signal,
+        onLiveView,
+        onReceipt,
+        onLeaseClosed,
+      })
+    : localBrowserProvider(scratch.path, ref, signal, onLeaseClosed);
   cleanup.push(finish);
   // Configured headers make the pinned web engine block service workers.
   const engine = web({ browser: provider, headers: { "x-qa-army-runner": "read-only" }, screencast: { size: { width: 800, height: 450 }, quality: 60 } });

@@ -10,6 +10,7 @@ export { getAdapter, getAdapterTaskQueue } from "./registry.js";
 import { localBrowserEvidence, sweepAttemptOdr } from "./local-chromium.js";
 import { failureReason } from "./failure-reason.js";
 export { localBrowserEvidence, sweepAttemptOdr };
+export { createOdrCloudBrowserProvider } from "./odr-cloud-pool.js";
 export { recoverInterruptedBrowser, reapAttemptScratch } from "./scratch.js";
 export { packE2eCacheDir, unpackE2eCacheBundle, assertCacheSecretFree } from "./e2e-cache.js";
 export { extractOpenApiOperations, computeScoutCoverage, runScoutSweep } from "./scout-runner.js";
@@ -49,7 +50,7 @@ function evidenceFile(run, step, sequence, kind, bytes) {
   }), bytes };
 }
 
-async function execute({ run, test, project, signal, onStep, localModel, recordReplay = true, testAccount, resolveCredentials }) {
+async function execute({ run, test, project, signal, onStep, localModel, recordReplay = true, testAccount, resolveCredentials, providerPools, spend, onLiveView, onReceipt }) {
   validateContract("Run", run);
   validateContract("TestVersion", test);
   validateContract("Project", project);
@@ -74,6 +75,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
             const selection = validateSelection(run, test, project);
             checkTestAccount(test, testAccount, project, run.admission.engine.adapter.name, selection.scope);
             browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials, onLeaseClosed: receipt => { lifecycle = receipt; },
+              providerPools, spend, onLiveView, onReceipt, tenant: run.workspaceId,
               recordReplay: recordReplay && run.admission.engine.adapter.capabilities.includes("replay"),
               adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId }, cleanup);
           }
