@@ -53,6 +53,11 @@ function runScope(p) { return [...scopeOf(p), p.runId]; }
 const belongs = "workspace_id=$1 AND project_id=$2";
 const scopedRun = belongs + " AND run_id=$3";
 
+async function workspace(db, p, lock = false) {
+  const row = await first(db, "SELECT document FROM qa_workspaces WHERE id=$1" + (lock ? " FOR UPDATE" : ""), [p.workspaceId]);
+  if (!row) throw notFound();
+  return row.document;
+}
 async function project(db, p) {
   const row = await first(db, "SELECT document FROM qa_projects WHERE workspace_id=$1 AND id=$2", scopeOf(p));
   if (!row) throw notFound();
@@ -71,15 +76,17 @@ function matchScope(body, params, names) {
   }
 }
 
-async function account(db, p, id) {
-  const row = await first(db, "SELECT document,revoked FROM qa_test_accounts WHERE " + belongs + " AND id=$3",
-    [...scopeOf(p), id]);
+async function account(db, p, id, includeWorkspace = false) {
+  const sql = includeWorkspace
+    ? "SELECT document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND (project_id IS NULL OR project_id=$2) AND id=$3"
+    : "SELECT document,revoked FROM qa_test_accounts WHERE " + belongs + " AND id=$3";
+  const row = await first(db, sql, [...scopeOf(p), id]);
   if (!row) throw notFound();
   return { ...row.document, revoked: row.revoked };
 }
 
 async function requireActiveAccount(db, p, id) {
-  if ((await account(db, p, id)).revoked) throw conflict("This Test Account has been revoked.");
+  if ((await account(db, p, id, true)).revoked) throw conflict("This Test Account has been revoked.");
 }
 
 const projectScope = { workspaceId: "workspaceId", projectId: "projectId" };
@@ -92,22 +99,32 @@ const versions = {
 const eligibleMemory = `m.document->>'state'='approved'
   AND NOT EXISTS (
     SELECT 1 FROM qa_memory newer WHERE newer.workspace_id=m.workspace_id
-      AND newer.project_id=m.project_id AND newer.id=m.id AND newer.revision>m.revision
+      AND newer.id=m.id AND newer.revision>m.revision
       AND newer.document->>'state' IN ('approved','archived','superseded')
   )`;
 
-async function validateMemoryWrite(db, p, body) {
-  const scope = scopeOf(p);
-  // Admission takes the matching shared lock so archiving and new admissions have a stable order.
-  await db.query("SELECT id FROM qa_projects WHERE workspace_id=$1 AND id=$2 FOR UPDATE", scope);
-  const keys = [...scope, body.id];
-  const existing = await first(db, "SELECT document FROM qa_memory WHERE " + belongs + " AND id=$3 AND revision=$4",
-    [...keys, body.revision]);
+async function validateMemoryWrite(db, p, body, workspaceScoped = false) {
+  if (workspaceScoped) {
+    await workspace(db, p, true);
+  } else {
+    // Admission takes the matching shared lock so archiving and new admissions have a stable order.
+    await db.query("SELECT id FROM qa_projects WHERE workspace_id=$1 AND id=$2 FOR UPDATE", scopeOf(p));
+  }
+  const expectedProject = workspaceScoped ? null : p.projectId;
+  const existing = await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND id=$2 AND revision=$3",
+    [p.workspaceId, body.id, body.revision]);
   if (existing) {
+    if ((existing.project_id ?? null) !== expectedProject) {
+      throw conflict("This Memory ID belongs to another scope in this Workspace.");
+    }
     if (!isDeepStrictEqual(existing.document, body)) throw conflict("This Memory revision already identifies different content.");
     return;
   }
-  const head = await first(db, "SELECT document FROM qa_memory WHERE " + belongs + " AND id=$3 ORDER BY revision DESC LIMIT 1", keys);
+  const head = await first(db, "SELECT project_id,document FROM qa_memory WHERE workspace_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1",
+    [p.workspaceId, body.id]);
+  if (head && (head.project_id ?? null) !== expectedProject) {
+    throw conflict("This Memory ID belongs to another scope in this Workspace.");
+  }
   if (body.revision !== (head?.document.revision ?? 0) + 1) throw conflict("Memory changed. Reload its latest revision.");
   if (head?.document.state === "archived") throw conflict("This Memory has been archived.");
   if (head && head.document.kind !== body.kind) throw conflict("A Memory revision cannot change its kind.");
@@ -130,11 +147,17 @@ async function validateMemoryWrite(db, p, body) {
   }
   if (body.provenance) {
     const source = body.provenance;
-    const test = await first(db, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4",
-      [...scope, source.testId, source.testRevision]);
-    if (!test) throw invalid("The source Test revision must exist in this Project.");
+    const test = workspaceScoped
+      ? await first(db, "SELECT document FROM qa_tests WHERE workspace_id=$1 AND id=$2 AND revision=$3",
+          [p.workspaceId, source.testId, source.testRevision])
+      : await first(db, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4",
+          [...scopeOf(p), source.testId, source.testRevision]);
+    if (!test) throw invalid(workspaceScoped ? "The source Test revision must exist in this Workspace." : "The source Test revision must exist in this Project.");
     if (source.runId) {
-      const row = await getRun(db, { ...p, runId: source.runId });
+      const row = workspaceScoped
+        ? await first(db, "SELECT snapshot FROM qa_runs WHERE workspace_id=$1 AND run_id=$2", [p.workspaceId, source.runId])
+        : await getRun(db, { ...p, runId: source.runId });
+      if (!row) throw notFound();
       const admission = row.snapshot.admission;
       if (source.attemptId && source.attemptId !== row.snapshot.attemptId) throw invalid("The source Run and attempt must match.");
       if (admission.testId !== source.testId || admission.testRevision !== source.testRevision) {
@@ -142,6 +165,21 @@ async function validateMemoryWrite(db, p, body) {
       }
     }
   }
+}
+
+async function saveWorkspaceMemory(db, p, body) {
+  matchScope(body, p, { workspaceId: "workspaceId", id: "memoryId", revision: "revision" });
+  if (body.projectId !== undefined || body.scope === "project") {
+    throw invalid("Workspace Memory cannot specify a Project scope.");
+  }
+  for (const source of body.sources) parsedUrl(source.url);
+  await validateMemoryWrite(db, p, body, true);
+  await db.query("INSERT INTO qa_memory(workspace_id,project_id,id,revision,document) VALUES($1,NULL,$2,$3,$4) ON CONFLICT DO NOTHING",
+    [p.workspaceId, body.id, body.revision, JSON.stringify(body)]);
+  const { document } = await first(db, "SELECT document FROM qa_memory WHERE workspace_id=$1 AND project_id IS NULL AND id=$2 AND revision=$3",
+    [p.workspaceId, body.id, body.revision]);
+  if (!isDeepStrictEqual(body, document)) throw conflict("This revision already identifies different immutable content.");
+  return document;
 }
 
 async function saveVersion(db, p, body, type) {
@@ -157,8 +195,9 @@ async function saveVersion(db, p, body, type) {
       sameOrigin(origin, step.source.url);
     }
   } else {
+    if (body.scope === "workspace") throw invalid("Project Memory cannot use workspace scope.");
     for (const source of body.sources) sameOrigin(origin, source.url);
-    await validateMemoryWrite(db, p, body);
+    await validateMemoryWrite(db, p, body, false);
   }
   const keys = [...scopeOf(p), body.id, body.revision];
   await db.query("INSERT INTO " + table + "(workspace_id,project_id,id,revision,document) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [...keys, JSON.stringify(body)]);
@@ -228,15 +267,16 @@ async function admit(db, p, body, engines) {
     throw conflict("Admission must match the saved Test context digest and pinned Memory revisions.");
   }
   if (test.memoryRevisions.length) {
+    await db.query("SELECT id FROM qa_workspaces WHERE id=$1 FOR SHARE", [p.workspaceId]);
     await db.query("SELECT id FROM qa_projects WHERE workspace_id=$1 AND id=$2 FOR SHARE", scope);
     const row = await first(db, `
       SELECT count(*)::integer AS approved
       FROM qa_memory m
       JOIN jsonb_to_recordset($3::jsonb) AS pin(id text, revision bigint)
         ON m.id=pin.id AND m.revision=pin.revision
-      WHERE m.workspace_id=$1 AND m.project_id=$2 AND ${eligibleMemory}
+      WHERE m.workspace_id=$1 AND (m.project_id IS NULL OR m.project_id=$2) AND ${eligibleMemory}
     `, [...scope, JSON.stringify(test.memoryRevisions)]);
-    if (row.approved !== test.memoryRevisions.length) throw conflict("Every Memory pin must resolve to the current approved revision in this Project.");
+    if (row.approved !== test.memoryRevisions.length) throw conflict("Every Memory pin must resolve to the current approved revision in this Project or Workspace.");
   }
   const now = new Date().toISOString();
   const runId = randomUUID(), attemptId = randomUUID();
@@ -276,8 +316,14 @@ export function operations(store, workspaceId, env) {
   async function listEligible(p, skills) {
     await project(store, p);
     const kind = skills ? "m.document->>'kind'='hermes_skill'" : "m.document->>'kind' IS NULL";
-    return documents(store, `SELECT m.document FROM qa_memory m WHERE m.workspace_id=$1 AND m.project_id=$2
+    return documents(store, `SELECT m.document FROM qa_memory m WHERE m.workspace_id=$1 AND (m.project_id IS NULL OR m.project_id=$2)
       AND ($3::text IS NULL OR m.id=$3) AND ${kind} AND ${eligibleMemory} ORDER BY m.id`, [...scopeOf(p), p.id ?? null]);
+  }
+  async function listWorkspaceEligible(p, skills) {
+    await workspace(store, p);
+    const kind = skills ? "m.document->>'kind'='hermes_skill'" : "m.document->>'kind' IS NULL";
+    return documents(store, `SELECT m.document FROM qa_memory m WHERE m.workspace_id=$1 AND m.project_id IS NULL
+      AND ($2::text IS NULL OR m.id=$2) AND ${kind} AND ${eligibleMemory} ORDER BY m.id`, [p.workspaceId, p.id ?? null]);
   }
 
   async function listVersions(table, p) {
@@ -336,12 +382,19 @@ export function operations(store, workspaceId, env) {
     }),
     async listTestAccounts(p) {
       await project(store, p);
-      const { rows } = await store.query("SELECT document,revoked FROM qa_test_accounts WHERE " + belongs +
+      const { rows } = await store.query("SELECT document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND (project_id IS NULL OR project_id=$2)" +
         " ORDER BY document->>'name',id", scopeOf(p));
+      return rows.map(row => ({ ...row.document, revoked: row.revoked }));
+    },
+    async listWorkspaceTestAccounts(p) {
+      await workspace(store, p);
+      const { rows } = await store.query("SELECT document,revoked FROM qa_test_accounts WHERE workspace_id=$1 ORDER BY document->>'name',id",
+        [p.workspaceId]);
       return rows.map(row => ({ ...row.document, revoked: row.revoked }));
     },
     async putTestAccount(p, body) {
       matchScope(body, p, { ...projectScope, id: "accountId" });
+      if (body.scope === "workspace") throw invalid("Project Test Accounts cannot use workspace scope.");
       return store.transaction(async db => {
         const { origin } = await project(db, p);
         const login = parsedUrl(body.loginUrl);
@@ -352,14 +405,46 @@ export function operations(store, workspaceId, env) {
         }
         await db.query("INSERT INTO qa_test_accounts(workspace_id,project_id,id,document) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
           [...scopeOf(p), p.accountId, JSON.stringify(body)]);
-        const { revoked, ...stored } = await account(db, p, p.accountId);
-        if (!isDeepStrictEqual(stored, body)) throw conflict("This ID already identifies different immutable account metadata.");
-        return { ...stored, revoked };
+        const row = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2",
+          [p.workspaceId, p.accountId]);
+        if (!row || row.project_id !== p.projectId || !isDeepStrictEqual(row.document, body)) {
+          throw conflict("This ID already identifies different immutable account metadata.");
+        }
+        return { ...row.document, revoked: row.revoked };
+      });
+    },
+    async putWorkspaceTestAccount(p, body) {
+      matchScope(body, p, { workspaceId: "workspaceId", id: "accountId" });
+      if (body.projectId !== undefined || body.scope === "project") {
+        throw invalid("Workspace Test Accounts cannot specify a Project scope.");
+      }
+      return store.transaction(async db => {
+        await workspace(db, p);
+        const login = parsedUrl(body.loginUrl);
+        const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(login.hostname);
+        if (login.search || login.hash || (login.protocol !== "https:" && !loopback) ||
+          body.allowedOrigins.length !== 1 || body.allowedOrigins[0] !== login.origin) {
+          throw invalid("The login URL and approved origin must match. HTTPS is required outside loopback.");
+        }
+        await db.query("INSERT INTO qa_test_accounts(workspace_id,project_id,id,document) VALUES ($1,NULL,$2,$3) ON CONFLICT DO NOTHING",
+          [p.workspaceId, p.accountId, JSON.stringify(body)]);
+        const row = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2",
+          [p.workspaceId, p.accountId]);
+        if (!row || row.project_id !== null || !isDeepStrictEqual(row.document, body)) {
+          throw conflict("This ID already identifies different immutable account metadata.");
+        }
+        return { ...row.document, revoked: row.revoked };
       });
     },
     async revokeTestAccount(p) {
       const row = await first(store, "UPDATE qa_test_accounts SET revoked=true WHERE " + belongs + " AND id=$3 RETURNING document",
         [...scopeOf(p), p.accountId]);
+      if (!row) throw notFound();
+      return { ...row.document, revoked: true };
+    },
+    async revokeWorkspaceTestAccount(p) {
+      const row = await first(store, "UPDATE qa_test_accounts SET revoked=true WHERE workspace_id=$1 AND id=$2 RETURNING document",
+        [p.workspaceId, p.accountId]);
       if (!row) throw notFound();
       return { ...row.document, revoked: true };
     },
@@ -408,6 +493,8 @@ export function operations(store, workspaceId, env) {
     }),
     listEligibleSkills: (p) => listEligible(p, true),
     listEligibleFacts: (p) => listEligible(p, false),
+    listWorkspaceEligibleSkills: (p) => listWorkspaceEligible(p, true),
+    listWorkspaceEligibleFacts: (p) => listWorkspaceEligible(p, false),
     async getTestVersion(p) {
       const row = await first(store, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4",
         [...scopeOf(p), p.testId, p.revision]);
@@ -415,8 +502,16 @@ export function operations(store, workspaceId, env) {
       return row.document;
     },
     saveMemoryVersion: (p, body) => store.transaction((tx) => saveVersion(tx, p, body, "Memory")),
+    saveWorkspaceMemoryVersion: (p, body) => store.transaction((tx) => saveWorkspaceMemory(tx, p, body)),
     listTests: (p) => listVersions("qa_tests", p),
-    listMemory: (p) => listVersions("qa_memory", p),
+    async listMemory(p) {
+      await project(store, p);
+      return documents(store, "SELECT document FROM qa_memory WHERE workspace_id=$1 AND (project_id IS NULL OR project_id=$2) ORDER BY id,revision DESC", scopeOf(p));
+    },
+    async listWorkspaceMemory(p) {
+      await workspace(store, p);
+      return documents(store, "SELECT document FROM qa_memory WHERE workspace_id=$1 ORDER BY id,revision DESC", [p.workspaceId]);
+    },
     async listRuns(p) {
       await project(store, p);
       return (await store.query("SELECT snapshot FROM qa_runs WHERE " + belongs + " AND ($3::text IS NULL OR idempotency_key=$3) ORDER BY snapshot->>'createdAt' DESC,run_id", [...scopeOf(p), p.idempotencyKey ?? null])).rows.map((r) => r.snapshot);

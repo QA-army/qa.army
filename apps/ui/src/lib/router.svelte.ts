@@ -6,8 +6,9 @@
 //   /run/:runId
 
 export type ProjectTab = "overview" | "accounts" | "memory" | "skill-review";
+export type WorkspaceTab = "projects" | "memory" | "skill-review" | "accounts";
 export type Route =
-  | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab }
+  | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab; wtab: WorkspaceTab }
   | { name: "run"; runId: string }
   | { name: "notfound"; path: string };
 
@@ -18,10 +19,14 @@ export function parseRoute(url: URL): Route {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/" || path === "/workspace") {
     const tab = url.searchParams.get("tab");
+    const wtab = url.searchParams.get("wtab");
+    const view = url.searchParams.get("view");
     return {
       name: "workspace",
-      tab: tab === "memory" && url.searchParams.get("view") === "skills" ? "skill-review"
+      tab: tab === "memory" && view === "skills" ? "skill-review"
         : tab === "accounts" || tab === "memory" ? tab : "overview",
+      wtab: wtab === "memory" && view === "skills" ? "skill-review"
+        : wtab === "accounts" || wtab === "memory" ? wtab : "projects",
       workspaceId: id(url.searchParams.get("workspace")),
       projectId: id(url.searchParams.get("project")),
       testId: id(url.searchParams.get("test")),
@@ -37,14 +42,26 @@ export function parseRoute(url: URL): Route {
   return { name: "notfound", path };
 }
 
-export function workspaceHref(workspaceId?: string | null, projectId?: string | null, testId?: string | null, tab: ProjectTab = "overview", groupId?: string | null) {
+export function workspaceHref(
+  workspaceId?: string | null,
+  projectId?: string | null,
+  testId?: string | null,
+  tab: ProjectTab = "overview",
+  groupId?: string | null,
+  wtab: WorkspaceTab = "projects",
+) {
   const params = new URLSearchParams();
   if (workspaceId) params.set("workspace", workspaceId);
-  if (projectId) params.set("project", projectId);
-  if (testId) params.set("test", testId);
-  if (groupId) params.set("group", groupId);
-  if (tab !== "overview") params.set("tab", tab === "skill-review" ? "memory" : tab);
-  if (tab === "skill-review") params.set("view", "skills");
+  if (wtab !== "projects") {
+    params.set("wtab", wtab === "skill-review" ? "memory" : wtab);
+    if (wtab === "skill-review") params.set("view", "skills");
+  } else {
+    if (projectId) params.set("project", projectId);
+    if (testId) params.set("test", testId);
+    if (groupId) params.set("group", groupId);
+    if (tab !== "overview") params.set("tab", tab === "skill-review" ? "memory" : tab);
+    if (tab === "skill-review") params.set("view", "skills");
+  }
   const query = params.toString();
   return `/workspace${query ? `?${query}` : ""}`;
 }

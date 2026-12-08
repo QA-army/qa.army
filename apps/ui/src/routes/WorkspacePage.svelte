@@ -2,11 +2,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, describeFailure, type Workspace, type WorkspaceView } from '../lib/api';
-  import { follow, router, workspaceHref, type ProjectTab } from '../lib/router.svelte';
+  import { follow, router, workspaceHref, type ProjectTab, type WorkspaceTab } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import ProjectPanel from './ProjectPanel.svelte';
+  import MemoryPanel from './MemoryPanel.svelte';
+  import TestAccountsPanel from './TestAccountsPanel.svelte';
 
-  let { workspaceId, projectId, testId, groupId, tab }: { workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab } = $props();
+  let { workspaceId, projectId, testId, groupId, tab, wtab = 'projects' }: { workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab; wtab?: WorkspaceTab } = $props();
 
   type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'failed'; failure: ReturnType<typeof describeFailure> };
   let workspaces = $state<Load<Workspace[]>>({ state: 'loading' });
@@ -32,7 +34,7 @@
       const value = await api.getWorkspace(id);
       view = { state: 'ready', value };
       const only = value.projects[0];
-      if (!projectId && value.projects.length === 1 && only) router.go(workspaceHref(id, only.id), { replace: true });
+      if (!projectId && wtab === 'projects' && value.projects.length === 1 && only) router.go(workspaceHref(id, only.id), { replace: true });
     } catch (error) {
       view = { state: 'failed', failure: describeFailure(error, 'this Workspace') };
     }
@@ -74,10 +76,20 @@
       <p class="overline">Workspace</p>
       <h1 tabindex="-1" bind:this={heading}>{view.state === 'ready' ? view.value.workspace.name : workspaceId}</h1>
     </header>
+    <nav class="workspace-tabs" aria-label="Workspace pages">
+      {#each [['projects', 'Projects'], ['memory', 'Memory'], ['accounts', 'Test Accounts']] as [key, label]}
+        <a href={workspaceHref(workspaceId, key === 'projects' ? projectId : null, null, 'overview', null, key as WorkspaceTab)} onclick={follow}
+          aria-current={(wtab === 'skill-review' ? 'memory' : wtab) === key ? 'page' : undefined}>{label}</a>
+      {/each}
+    </nav>
     {#if view.state === 'loading'}
       <Notice kind="loading" title="Loading Projects…" />
     {:else if view.state === 'failed'}
       <Notice kind={view.failure.kind} title={view.failure.title} detail={view.failure.detail} onRetry={() => workspaceId && loadView(workspaceId)} />
+    {:else if wtab === 'memory' || wtab === 'skill-review'}
+      {#key wtab}<MemoryPanel workspaceId={view.value.workspace.id} projects={view.value.projects} reviewSkills={wtab === 'skill-review'} />{/key}
+    {:else if wtab === 'accounts'}
+      <TestAccountsPanel workspaceId={view.value.workspace.id} projects={view.value.projects} />
     {:else}
       <div class="layout">
         {#if view.value.projects.length}
@@ -122,7 +134,10 @@
 <style>
   .project-select { display:none; }
   .workspace { max-width: 1280px; margin: 0 auto; padding: 32px 24px 64px; }
-  .page-head { display: grid; gap: 4px; margin-bottom: 24px; }
+  .page-head { display: grid; gap: 4px; margin-bottom: 16px; }
+  .workspace-tabs { display: flex; flex-wrap: wrap; gap: 1rem; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
+  .workspace-tabs a { padding: .65rem 0; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 13px; }
+  .workspace-tabs a[aria-current] { color: var(--ink); border-bottom: 2px solid currentColor; }
   .choices { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-width: 560px; }
   .choice { display: grid; gap: 2px; padding: 12px 16px; background: var(--surface-raised); border: 1px solid var(--line-soft); color: var(--ink); text-decoration: none; }
   .choice:hover { border-color: var(--line); }
