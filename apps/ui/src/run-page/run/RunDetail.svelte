@@ -14,7 +14,7 @@
   import { projectNativeDevice, projectRunActivity, projectRunMediaKind, type NativeRunDevice } from './run-presentation';
   import { projectRunTimeline, projectTranscript, type TranscriptStep } from './run-transcript';
   import { judgedFromText } from './judged-from';
-  import { logLinesText, substepRow } from './substep-row';
+  import { liveActivityLabel, logLinesText, substepRow } from './substep-row';
   import { finalDuration, formatDate, formatDuration, isTerminalStatus, resultSummary } from './run-detail-model';
   import RunMedia from './RunMedia.svelte';
   import RunEvidence from './RunEvidence.svelte';
@@ -354,13 +354,13 @@
                     <ul>{#each candidate.activities as activity (activity.id)}{@const row = substepRow(activity.substep, activity.outcome)}<li><button class={activity.eventId === selectedId ? 'is-selected' : ''} onclick={() => select(activity.eventId)}>
                       <span class="activity-branch" aria-hidden="true"></span><span>{#if row.decision}<span class="substep-mark substep-mark--decision">{row.decision}</span>{:else if row.outcome}<span class="substep-mark"><SubstepOutcomeIcon outcome={row.outcome} /><span class="visually-hidden">{row.outcome.toLowerCase()}</span></span>{:else if row.tag}<span class="substep-mark" aria-hidden="true"></span>{/if}{#if row.tag}<span class="substep-tag">{row.tag}</span>{/if}{activity.label}{#if row.meta}<span class="substep-meta">{row.meta}</span>{/if}
                         {#if activity.reason}<span class="verification-detail"><span>Why: {activity.reason}</span></span>{/if}
-                        {#if activity.substep.reasoning}<span class="verification-detail"><span>Thinking: {activity.substep.reasoning}</span></span>{/if}
+                        {#if activity.substep.screenDiff}<span class="verification-detail"><span>Screen: {activity.substep.screenDiff}</span></span>{/if}
                         {#if activity.verification}<span class="verification-detail">
                           {#if activity.verification.journey}<span>{[...activity.verification.journey.captured.map(binding => `Observed ${binding.name}: ${String(binding.value)}`), ...activity.verification.journey.checked.map(binding => `Checked ${binding.name}: ${String(binding.value)}`)].join(' · ')}</span>{/if}
                           <span>Expected{activity.verification.inferred ? ' (inferred before execution)' : ''}: {activity.verification.expectation}</span>{#if activity.verification.observed}<span>Observed: {activity.verification.observed}</span>{/if}{#if activity.verification.judgedFrom}<span class="judged-from">{judgedFromText(activity.verification.judgedFrom)}</span>{/if}</span>{/if}
                       </span><small>{activity.replayOffsetMs === null ? '—' : formatDuration(activity.replayOffsetMs)}</small>
-                    </button>{#if activity.logCheck && logLinesText(activity.logCheck)}<details class="substep-lines"><summary>{logLinesText(activity.logCheck)}</summary><pre>{activity.logCheck.lines.join('\n')}</pre></details>{/if}</li>{/each}
-                    {#if candidate.outcome === 'STARTED'}<li class="transcript-waiting"><span aria-hidden="true"></span><em>Waiting…</em></li>{/if}</ul>
+                    </button>{#if activity.substep.reasoning}<details class="substep-thinking" open={activity.outcome === 'FAILED' || activity.outcome === 'ERROR' || activity.outcome === null}><summary>Thinking</summary><p>{activity.substep.reasoning}</p></details>{/if}{#if activity.logCheck && logLinesText(activity.logCheck)}<details class="substep-lines"><summary>{logLinesText(activity.logCheck)}</summary><pre>{activity.logCheck.lines.join('\n')}</pre></details>{/if}</li>{/each}
+                    {#if candidate.outcome === 'STARTED'}{@const activePhase = [...candidate.activities].reverse().map(item => liveActivityLabel(item.substep.liveActivity)).find(Boolean) ?? 'Waiting…'}<li class="transcript-waiting"><span aria-hidden="true"></span><em>{activePhase}</em></li>{/if}</ul>
                   </section>
                 {/each}
               </div>{/if}
