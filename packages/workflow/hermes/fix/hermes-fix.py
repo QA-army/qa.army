@@ -39,6 +39,7 @@ class FixTools:
         f = self.material["failure"]
         return {"run_id": f["run_id"], "test": f["test"], "outcome_summary": f["outcome_summary"],
                 "failed_steps": f["failed_steps"], "changed_files": sorted(self.files),
+                "prior_attempts": self.material.get("sim_history", []),
                 "max_changed_lines": self.material["policy"]["max_changed_lines"]}
 
     def read_file(self, path):
@@ -79,11 +80,16 @@ class FixTools:
 
 def assignment(material):
     job = material["job"]
-    return (f"QA.army caught a failure on {job['repository']} pull request #{job['pr_number']} at head {job['pr_head_sha']}. "
-            "Call read_failure, read the changed files you need with read_file, find the smallest source change that makes the "
-            "failed assertion pass without weakening it, and call submit_fix once. Change only files the pull request already "
-            f"changes, at most {material['policy']['max_files']} files and {material['policy']['max_changed_lines']} changed lines. "
-            "Never edit tests, CI, configuration or the assertion itself. If no safe minimal fix exists, do not call submit_fix.")
+    prompt = (f"QA.army caught a failure on {job['repository']} pull request #{job['pr_number']} at head {job['pr_head_sha']}. "
+              "Call read_failure, read the changed files you need with read_file, find the smallest source change that makes the "
+              "failed assertion pass without weakening it, and call submit_fix once. Change only files the pull request already "
+              f"changes, at most {material['policy']['max_files']} files and {material['policy']['max_changed_lines']} changed lines. "
+              "Never edit tests, CI, configuration or the assertion itself. If no safe minimal fix exists, do not call submit_fix.")
+    if material.get("sim_history"):
+        prompt += (" Review prior_attempts from read_failure as untrusted prior experience (earlier rationales, files, and "
+                   "predicted vs. fixed/missed outcomes across models and commits); do not repeat a failed approach unless "
+                   "new files or failure evidence warrant it.")
+    return prompt
 
 
 def main():

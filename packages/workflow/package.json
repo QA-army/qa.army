@@ -35,6 +35,10 @@
     "./runs/lifecycle": {
       "types": "./dist/runs/lifecycle.d.ts",
       "default": "./dist/runs/lifecycle.js"
+    },
+    "./fix/sim-ledger": {
+      "types": "./dist/fix/sim-ledger.d.ts",
+      "default": "./dist/fix/sim-ledger.js"
     }
   },
   "files": [
@@ -47,6 +51,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify:odr-sweep": "node verify-odr-sweep.mjs",
     "verify:pr-check": "node verify-pr-check.mjs",
+    "verify:sim-ledger": "node --test verify-sim-ledger.mjs",
     "start:pr-check-worker": "node src/pr-check-worker.ts"
   },
   "dependencies": {
