@@ -547,6 +547,11 @@ export interface components {
                 input: number;
                 output: number;
             };
+            cacheReadTokens?: number;
+            cacheWriteTokens?: number;
+            screenDiff?: string;
+            /** @enum {string} */
+            liveActivity?: "observe" | "model" | "action" | "replay";
             code?: string;
             reasoning?: string;
             reason?: string;

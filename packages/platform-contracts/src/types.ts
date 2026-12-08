@@ -236,6 +236,14 @@ export interface SubstepRecord {
   tookMs?: number;
   /** A model call's tokens, in and out. */
   tokens?: { input: number; output: number };
+  /** Prompt-cache read tokens reported for this model call. */
+  cacheReadTokens?: number;
+  /** Prompt-cache write tokens reported for this model call. */
+  cacheWriteTokens?: number;
+  /** Redacted summary of how the screen changed after this step. */
+  screenDiff?: string;
+  /** Live in-flight phase streamed from e2e StepProgress before the step settles. */
+  liveActivity?: 'observe' | 'model' | 'action' | 'replay';
   /** A model call's thinking, as e2e recorded it, scrubbed before it is kept. */
   reasoning?: string;
   /** A policy's decision. */

@@ -2333,6 +2333,27 @@
               }
             }
           },
+          "cacheReadTokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cacheWriteTokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "screenDiff": {
+            "type": "string",
+            "minLength": 1
+          },
+          "liveActivity": {
+            "type": "string",
+            "enum": [
+              "observe",
+              "model",
+              "action",
+              "replay"
+            ]
+          },
           "code": {
             "type": "string",
             "minLength": 1
