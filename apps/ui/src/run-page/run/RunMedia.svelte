@@ -1,26 +1,37 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import { runHistoryOnlyMessage, type RunClient } from './model';
   import ReplayControls from './ReplayControls.svelte';
-  import type { RunClient } from './model';
+  import NativeRunFrame from './NativeRunFrame.svelte';
+  import type { NativeRunDevice } from './run-presentation';
   import type { RunTimelineStep } from './run-transcript';
   import { replayRate, type ReplaySpeed } from './replay-speed';
   import { formatDuration } from './run-detail-model';
-  let { runs, runId, terminal, liveViewReady, selectedOffsetMs, selectedStepId, seekVersion, timeline, totalSteps, elapsedMs, viewport = null, onSelect, onPlayback, onPlayhead, onRecording }: {
-    runs: RunClient; runId: string; terminal: boolean; liveViewReady: boolean; selectedOffsetMs: number | null; selectedStepId: string | null; seekVersion: number;
-    onRecording?: (value: { runId: string; url: string | null; mediaType: string; error: string | null }) => void;
-    onPlayhead?: (value: { playing: boolean; positionMs: number; durationMs: number }) => void;
+  import { clampSeekSeconds, keyframeSeekNeedsCatchUp } from './replay-seek';
+  import { missingAttemptRecordingMessage, type RecordingAvailability } from './recording-availability';
+
+  let { runs, runId, mediaKind = 'unknown', nativeDevice = null, cancellationRequested = false, recording = undefined, evidenceRevision = '', terminal, liveViewReady, awaitingFinalResult = false, selectedOffsetMs, selectedStepId, seekVersion, timeline, totalSteps, elapsedMs, viewport = null, onSelect, onPlayback, onPlayhead, onRecording }: {
+    mediaKind?: 'native' | 'browser' | 'unknown';
+    nativeDevice?: NativeRunDevice | null;
+    cancellationRequested?: boolean;
+    recording?: RecordingAvailability;
+    evidenceRevision?: string;
+    runs: RunClient; runId: string; terminal: boolean; awaitingFinalResult?: boolean; liveViewReady: boolean; selectedOffsetMs: number | null; selectedStepId: string | null; seekVersion: number;
+    onRecording?: (value: { runId: string; url: string | null; mediaType: string; error: string | null; omitted?: boolean }) => void;
     viewport?: { width: number; height: number } | null;
-    timeline: readonly RunTimelineStep[]; totalSteps: number; elapsedMs: number; onSelect: (id: string) => void; onPlayback: (id: string) => void;
+    timeline: readonly RunTimelineStep[]; totalSteps: number; elapsedMs: number | null; onSelect: (id: string) => void; onPlayback: (id: string) => void;
+    onPlayhead?: (value: { playing: boolean; positionMs: number; durationMs: number }) => void;
   } = $props();
   let mediaUrl = $state<string | null>(null);
   let liveUrl = $state<string | null>(null);
   let mediaFailure = $state<string | null>(null);
   let liveViewport = $state<{ width: number; height: number } | null>(null);
-  let dimensions = $derived(terminal ? viewport : liveViewport ?? viewport);
+  let dimensions = $derived(nativeDevice?.viewport ?? (terminal ? viewport : liveViewport ?? viewport));
+  let platformLabel = $derived(nativeDevice ? nativeDevice.platform === 'ios' ? 'iOS' : nativeDevice.platform === 'desktop' ? 'Desktop' : 'Android' : mediaKind === 'browser' ? 'Chrome' : 'Run');
   let speed = $state<ReplaySpeed>('1');
   let actualRate = $state(1);
   let video = $state<HTMLVideoElement>();
-  let recordingDuration = $state(0);
+  let recordingDuration = $state<number | null>(null);
   let positionMs = $state(0);
   let playing = $state(false);
   let playPending = $state(false);
@@ -29,12 +40,15 @@
   let display = $state<HTMLDivElement>();
   let displaySize = $state({ width: 0, height: 0 });
   let videoSize = $state<{ width: number; height: number } | null>(null);
-  let pictureSize = $derived(videoSize ?? dimensions);
-  let sourceSize = $derived(pictureSize ?? displaySize);
+  let sourceSize = $derived((terminal ? videoSize : null) ?? dimensions ?? displaySize);
   let mediaScale = $derived(sourceSize.width > 0 && sourceSize.height > 0
-    ? Math.max(0, Math.min(displaySize.width / sourceSize.width, displaySize.height / sourceSize.height)) : 1);
+    ? Math.max(0, Math.min(1, displaySize.width / sourceSize.width, displaySize.height / sourceSize.height)) : 1);
   let retry = $state(0);
-  // Resize only the media pixels; transport controls are outside this display.
+  let seekTargetSec: number | null = null;
+  let stopCatchUp: (() => void) | undefined;
+  // The replay's playhead, on the transcript clock, for the transcript to follow. Live has no playhead.
+  $effect(() => { const value = { playing: terminal && playing, positionMs, durationMs: recordingDuration ?? 0 }; untrack(() => onPlayhead?.(value)); });
+  onDestroy(() => onPlayhead?.({ playing: false, positionMs: 0, durationMs: 0 }));
   $effect(() => {
     const element = display;
     if (!element) return;
@@ -48,27 +62,43 @@
     observer.observe(element);
     return () => observer.disconnect();
   });
-  let timelineExtent = $derived(Math.max(0, elapsedMs, ...timeline.map(step => step.completedReplayOffsetMs ?? step.replayOffsetMs)));
-  // The bar, the readout, and the step marks share one clock. A recording shorter than the
-  // transcript still plays, mapped across the transcript so a scrub lands on the right step.
-  let playbackDuration = $derived(recordingDuration > 0 ? Math.max(recordingDuration, timelineExtent) : timelineExtent);
+  let maximum = $derived(recordingDuration !== null && recordingDuration > 0 ? recordingDuration : Math.max(1, ...timeline.map(step => step.completedReplayOffsetMs ?? step.replayOffsetMs)));
   let completed = $derived(timeline.filter(step => step.outcome !== 'STARTED').length);
   let count = $derived(Math.max(totalSteps, timeline.length));
   let selected = $derived(timeline.find(step => step.stepId === selectedStepId) ?? timeline.at(-1));
+  let effectiveRecording = $derived<RecordingAvailability>(recording ?? (terminal ? { kind: 'playable', attempt: undefined } : { kind: 'live' }));
 
+  // Receipt objects change on every poll. Only media authority changes may
+  // replace a loaded viewer/Blob; a refresh must preserve playback and pixels.
+  let mediaIdentity = $derived(JSON.stringify({ runId, terminal, liveViewReady, recording: effectiveRecording, evidenceRevision, retry, mediaKind }));
+  let mediaClient = $derived(runs);
+  let recordingOmitted = $derived(effectiveRecording.kind === 'omitted');
   // The effect owns one capability-refresh timer or one verified recording Blob.
   $effect(() => {
-    const client = runs, id = runId, final = terminal, ready = liveViewReady; retry;
+    const parsed = JSON.parse(mediaIdentity) as { runId: string; terminal: boolean; liveViewReady: boolean; recording: RecordingAvailability; mediaKind: 'native' | 'browser' | 'unknown' };
+    const { runId: id, terminal: final, liveViewReady: ready, recording: availability, mediaKind: kind } = parsed;
+    const client = mediaClient;
+    const report = untrack(() => onRecording);
     let active = true; let timer: ReturnType<typeof setTimeout> | undefined; let objectUrl: string | null = null;
-    onRecording?.({ runId: id, url: null, mediaType: 'video/mp4', error: null });
-    videoSize = null; mediaUrl = null; liveUrl = null; liveViewport = null; mediaFailure = null; recordingDuration = 0; positionMs = 0; playing = false; playbackError = null; playPending = false;
-    if (final) void client.loadReplayVideo(id).then(recording => {
+    report?.({ runId: id, url: null, mediaType: 'video/mp4', error: null });
+    videoSize = null; mediaUrl = null; liveUrl = null; liveViewport = null; mediaFailure = null; recordingDuration = null; positionMs = 0; playing = false; playbackError = null; playPending = false;
+    if (client.accessMode === 'history-only' && !final) {
+      mediaFailure = runHistoryOnlyMessage;
+      report?.({ runId: id, url: null, mediaType: 'video/mp4', error: runHistoryOnlyMessage });
+    } else if (final && (availability.kind === 'omitted' || availability.kind === 'failed' || availability.kind === 'missing_attempt')) {
+      mediaFailure = availability.message;
+      report?.({ runId: id, url: null, mediaType: 'video/mp4', error: availability.message, omitted: availability.kind === 'omitted' });
+    } else if (final && (availability.kind !== 'playable' || (client.accessMode === 'history-only' && availability.attempt === undefined))) {
+      const message = missingAttemptRecordingMessage;
+      mediaFailure = message;
+      report?.({ runId: id, url: null, mediaType: 'video/mp4', error: message });
+    } else if (final && availability.kind === 'playable') void client.loadReplayVideo(id, availability.attempt).then(loaded => {
       if (!active) return;
-      objectUrl = URL.createObjectURL(new Blob([recording.bytes as Uint8Array<ArrayBuffer>], { type: recording.mediaType }));
+      objectUrl = URL.createObjectURL(new Blob([loaded.bytes as Uint8Array<ArrayBuffer>], { type: loaded.mediaType }));
       mediaUrl = objectUrl;
-      onRecording?.({ runId: id, url: objectUrl, mediaType: recording.mediaType, error: null });
-    }).catch(error => { if (active) { mediaFailure = error instanceof Error ? error.message : 'Finalized replay is unavailable.'; onRecording?.({ runId: id, url: null, mediaType: 'video/mp4', error: mediaFailure }); } });
-    else if (ready) {
+      report?.({ runId: id, url: objectUrl, mediaType: loaded.mediaType, error: null });
+    }).catch(error => { if (active) { mediaFailure = error instanceof Error ? error.message : 'Finalized replay is unavailable.'; report?.({ runId: id, url: null, mediaType: 'video/mp4', error: mediaFailure }); } });
+    else if (ready && (kind === 'browser' || kind === 'unknown')) {
       const issue = async () => {
         try {
           const capability = await client.getLiveView(id);
@@ -81,75 +111,86 @@
       };
       void issue();
     }
-    return () => { active = false; if (timer) clearTimeout(timer); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+    return () => {
+      active = false;
+      seekTargetSec = null;
+      stopCatchUp?.();
+      if (timer) clearTimeout(timer);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   });
-  // Explicit seeks must not run on playback-follow selection updates. Reading the
-  // offset inside this effect still retriggers it, so ignore runs that are not a new seek.
-  let seenSeek = -1;
-  let seenVideo = false;
-  $effect(() => {
-    const version = seekVersion;
-    const element = video;
-    untrack(() => {
-      const versionChanged = version !== seenSeek;
-      const videoArrived = Boolean(element) && !seenVideo;
-      seenSeek = version;
-      seenVideo = Boolean(element);
-      if (element && (versionChanged || videoArrived)) seek(element);
-      else if (!element && versionChanged && version > 0 && selectedOffsetMs !== null && Number.isFinite(selectedOffsetMs)) positionMs = Math.max(0, Math.min(playbackDuration > 0 ? playbackDuration : selectedOffsetMs, selectedOffsetMs));
-    });
-  });
+  // Explicit seeks must not run on playback-follow selection updates.
+  $effect(() => { seekVersion; const element = video; if (element) untrack(() => seek(element)); });
   $effect(() => { const element = video; speed; timeline; if (element) untrack(() => updateRate(element)); });
-  // The replay's playhead, on the transcript clock, for the transcript to follow. Live has no playhead.
-  $effect(() => { const value = { playing: terminal && playing, positionMs, durationMs: playbackDuration }; untrack(() => onPlayhead?.(value)); });
-  onDestroy(() => onPlayhead?.({ playing: false, positionMs: 0, durationMs: 0 }));
-  function timelineClock(mediaMs: number) {
-    if (recordingDuration > 0 && playbackDuration > recordingDuration) return mediaMs / recordingDuration * playbackDuration;
-    return mediaMs;
-  }
-  function mediaClock(timelineMs: number) {
-    if (recordingDuration > 0 && playbackDuration > recordingDuration) return timelineMs / playbackDuration * recordingDuration;
-    return timelineMs;
-  }
   function updateRate(element: HTMLVideoElement) {
-    const rate = replayRate(speed, timelineClock(element.currentTime * 1000), timeline);
+    if (stopCatchUp) return;
+    const rate = replayRate(speed, element.currentTime * 1000, timeline);
     element.playbackRate = rate; actualRate = rate;
   }
   function adjacent(direction: -1 | 1) {
-    const offset = video && Number.isFinite(video.currentTime) ? timelineClock(video.currentTime * 1000) : positionMs;
+    const offset = video ? video.currentTime * 1000 : (selectedOffsetMs ?? 0);
     const ordered = [...timeline].sort((a, b) => a.replayOffsetMs - b.replayOffsetMs);
     const next = direction === 1 ? ordered.find(step => step.replayOffsetMs > offset + 1)
       : ordered.filter(step => step.replayOffsetMs < offset - 1).at(-1);
     if (next) onSelect(next.eventId);
   }
   function seek(element: HTMLVideoElement) {
-    if (selectedOffsetMs === null || !Number.isFinite(element.duration) || element.duration <= 0) return;
-    const timelineMs = Math.max(0, Math.min(playbackDuration > 0 ? playbackDuration : selectedOffsetMs, selectedOffsetMs));
-    element.currentTime = Math.max(0, Math.min(element.duration, mediaClock(timelineMs) / 1000));
-    // A short sample recording is mapped onto the transcript. Reading the video clock back
-    // would quantize the playhead off the step the person selected.
-    positionMs = recordingDuration > 0 && playbackDuration > recordingDuration ? timelineMs : timelineClock(element.currentTime * 1000);
+    if (selectedOffsetMs !== null && Number.isFinite(element.duration)) {
+      applySeek(element, selectedOffsetMs / 1000);
+    }
   }
   function scrub(offsetMs: number) {
-    if (!Number.isFinite(offsetMs) || playbackDuration <= 0) return;
-    const next = Math.max(0, Math.min(playbackDuration, offsetMs));
-    positionMs = next;
-    if (video && Number.isFinite(video.duration) && video.duration > 0) {
-      video.currentTime = Math.max(0, Math.min(video.duration, mediaClock(next) / 1000));
-      updateRate(video);
-    }
-    follow(next);
+    if (!video || !Number.isFinite(video.duration) || !Number.isFinite(offsetMs)) return;
+    applySeek(video, offsetMs / 1000);
+    follow(positionMs);
   }
-  function onMediaTime(element: HTMLVideoElement, report: boolean) {
-    const scaled = recordingDuration > 0 && playbackDuration > recordingDuration;
-    if (!(scaled && element.paused)) positionMs = timelineClock(element.currentTime * 1000);
+  function applySeek(element: HTMLVideoElement, seconds: number) {
+    stopCatchUp?.();
+    const target = clampSeekSeconds(seconds, element.duration);
+    seekTargetSec = target;
+    element.currentTime = target;
+    positionMs = element.currentTime * 1000;
     updateRate(element);
-    if (report && !(scaled && element.paused)) follow(positionMs);
+  }
+  function onSeeked(element: HTMLVideoElement) {
+    positionMs = element.currentTime * 1000;
+    updateRate(element);
+    const target = seekTargetSec;
+    seekTargetSec = null;
+    if (target !== null && keyframeSeekNeedsCatchUp(element.currentTime, target, element.paused)) {
+      catchUp(element, target);
+    }
+  }
+  function catchUp(element: HTMLVideoElement, target: number) {
+    const previousRate = element.playbackRate;
+    let frame: number | undefined;
+    const stop = () => {
+      if (stopCatchUp !== stop) return;
+      stopCatchUp = undefined;
+      clearTimeout(deadline);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      element.pause();
+      element.playbackRate = previousRate;
+      if (video === element && element.isConnected) {
+        positionMs = element.currentTime * 1000;
+        updateRate(element);
+      }
+    };
+    const deadline = setTimeout(stop, 10_000);
+    stopCatchUp = stop;
+    element.playbackRate = 8;
+    function tick() {
+      if (stopCatchUp !== stop) return;
+      if (!element.isConnected || element.paused || element.ended || element.currentTime >= target - 0.05) stop();
+      else frame = requestAnimationFrame(tick);
+    }
+    void element.play().then(tick, stop);
   }
   async function togglePlayback() {
     const element = video;
     if (!element || playPending) return;
     playbackError = null;
+    if (stopCatchUp) { stopCatchUp(); return; }
     if (!element.paused && !element.ended) { element.pause(); return; }
     playPending = true;
     try { await element.play(); }
@@ -168,63 +209,58 @@
     const step = [...timeline].reverse().find(candidate => candidate.replayOffsetMs <= offset + 250) ?? timeline[0];
     if (step && step.stepId !== selectedStepId) onPlayback(step.eventId);
   }
-  const label = (step: RunTimelineStep) => `Step ${step.position} ${step.outcome === 'STARTED' ? 'started' : step.outcome === 'ERROR' ? 'needs attention' : step.outcome.toLowerCase()} at ${formatDuration(step.replayOffsetMs)}: ${step.title}`;
-  function mark(offsetMs: number) {
-    if (playbackDuration <= 0) return 0;
-    return Math.min(100, Math.max(0, offsetMs / playbackDuration * 100));
-  }
+  const label = (step: RunTimelineStep) => `Step ${step.position} ${step.outcome === 'STARTED' ? (awaitingFinalResult || terminal ? 'result pending' : 'started') : step.outcome === 'ERROR' ? 'needs attention' : step.outcome.toLowerCase()} at ${formatDuration(step.replayOffsetMs)}: ${step.title}`;
 </script>
-<section class="recording-replay" aria-labelledby="recording-replay-title">
+<section class="recording-replay" class:is-native={Boolean(nativeDevice)} aria-labelledby="recording-replay-title">
         <div class="replay-stage" bind:this={replayStage}>
         <div class="media-frame-heading">
-          <!-- "Full-Chrome" stays off this heading. The mode sits on the left; resolution and Chrome sit on the right. -->
           <h2 id="recording-replay-title">{terminal ? 'Replay' : 'Live View'}</h2>
-          <span class="media-frame-heading__viewport" aria-label="Browser viewport">{pictureSize ? `${pictureSize.width} × ${pictureSize.height} · Chrome` : 'Viewport pending'}</span>
-          <!-- Heading notes stay off the page: "View only", "Preparing evidence". The title and viewport are enough. -->
+          <span class="media-frame-heading__viewport" aria-label={mediaKind === 'browser' ? 'Browser viewport' : 'Device viewport'}>{dimensions ? `${dimensions.width} × ${dimensions.height} · ${platformLabel}` : 'Viewport pending'}{#if terminal && recordingDuration !== null && elapsedMs !== null && elapsedMs - recordingDuration > 5000} · Recording {formatDuration(recordingDuration)} of {formatDuration(elapsedMs)} run time{/if}</span>
         </div>
-        <div class="recording-display" style:--banner-aspect={pictureSize && pictureSize.width > 0 && pictureSize.height > 0 ? `${pictureSize.width} / ${pictureSize.height}` : '16 / 10'} bind:this={display} role="region" aria-label={terminal ? 'Recording display' : 'Live View display'}>
+        <div class="recording-display" bind:this={display} role="region" aria-label={terminal ? 'Recording display' : 'Live View display'}>
         <div class="browser-media__viewport {terminal ? 'is-replay' : 'is-live'}" style:width="{sourceSize.width * mediaScale}px" style:height="{sourceSize.height * mediaScale}px">
-          {#if liveUrl || mediaUrl}
+          {#if nativeDevice && !terminal}
+            {#if runs.accessMode === 'history-only'}<p class="native-media-status" role="status">{runHistoryOnlyMessage}</p>
+            {:else if ['STOPPED', 'CRASHED', 'DISCONNECTED'].includes(nativeDevice.state)}<p class="native-media-status" role="status">Device Live View is unavailable.</p>
+            {:else if runs.nativeFrames}<NativeRunFrame frames={runs.nativeFrames} {runId} attempt={nativeDevice.attempt} platform={nativeDevice.platform} viewport={nativeDevice.viewport} {liveViewReady} {terminal} {cancellationRequested} />
+            {:else}<p class="native-media-status" role="status">Native Live View is unavailable in this environment.</p>{/if}
+          {:else if liveUrl || mediaUrl}
           {#if liveUrl}<iframe style:width="{sourceSize.width}px" style:height="{sourceSize.height}px" style:transform="scale({mediaScale})" class="browser-media__live" title="Read-only full-Chrome Live View" src={liveUrl} referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"></iframe>{/if}
           {#if mediaUrl}
             <!-- svelte-ignore a11y_media_has_caption -->
-            <video bind:this={video} class="browser-media__video" style:width="{sourceSize.width}px" style:height="{sourceSize.height}px" style:transform="scale({mediaScale})" src={mediaUrl} playsinline disablepictureinpicture preload="metadata" aria-label="Authoritative full-Chrome recording" onloadedmetadata={event => { videoSize = event.currentTarget.videoWidth > 0 && event.currentTarget.videoHeight > 0 ? { width: event.currentTarget.videoWidth, height: event.currentTarget.videoHeight } : null; recordingDuration = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration * 1000 : 0; seek(event.currentTarget); updateRate(event.currentTarget); }} ondurationchange={event => { recordingDuration = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration * 1000 : 0; }} onplay={() => { playing = true; playbackError = null; }} onpause={() => { playing = false; }} onended={() => { playing = false; }} onerror={() => { playing = false; playbackError = 'The recording could not be played. Retry media to reload it.'; }} onseeking={event => onMediaTime(event.currentTarget, false)} ontimeupdate={event => onMediaTime(event.currentTarget, true)}></video>
+            <video bind:this={video} class="browser-media__video" src={mediaUrl} playsinline disablepictureinpicture preload="metadata" aria-label={mediaKind === 'browser' ? 'Authoritative full-Chrome recording' : `Authoritative ${platformLabel} recording`} onloadedmetadata={event => { videoSize = event.currentTarget.videoWidth > 0 && event.currentTarget.videoHeight > 0 ? { width: event.currentTarget.videoWidth, height: event.currentTarget.videoHeight } : null; recordingDuration = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration * 1000 : null; seek(event.currentTarget); updateRate(event.currentTarget); }} ondurationchange={event => { recordingDuration = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration * 1000 : null; }} onplay={() => { playing = true; playbackError = null; }} onpause={() => { playing = false; }} onended={() => { playing = false; }} onerror={() => { playing = false; playbackError = 'The recording could not be played. Retry media to reload it.'; }} onseeking={event => { positionMs = event.currentTarget.currentTime * 1000; updateRate(event.currentTarget); }} onseeked={event => { onSeeked(event.currentTarget); }} ontimeupdate={event => { positionMs = event.currentTarget.currentTime * 1000; updateRate(event.currentTarget); if (!stopCatchUp) follow(positionMs); }}></video>
           {/if}
-        {:else}<div class="recording-replay__empty">{#if mediaFailure}<h3>{terminal ? 'Recording evidence unavailable' : 'Live View unavailable'}</h3><p role="alert">{mediaFailure}</p>{:else}<p role="status">{terminal ? 'Loading verified replay…' : liveViewReady ? 'Preparing Live View…' : 'Live View is not available yet. It appears only when this Run reports a supported viewer.'}</p>{/if}</div>{/if}
+        {:else}<div class="recording-replay__empty">{#if mediaFailure}<h3>{recordingOmitted ? 'Recording omitted' : terminal ? 'Recording evidence unavailable' : 'Live View unavailable'}</h3><p role={recordingOmitted ? 'status' : 'alert'}>{mediaFailure}</p>{:else}<p role="status">{awaitingFinalResult ? 'Live View ended. Replay is unavailable until a final result and recording are recorded.' : terminal ? 'Loading verified replay…' : liveViewReady ? 'Preparing Live View…' : 'Live View is not available yet. It appears only when this Run reports a supported viewer.'}</p>{/if}</div>{/if}
         </div>
         </div>
         {#snippet achievementTimeline()}
         {#if timeline.length > 0}<section class="run-achievement-timeline" aria-label="Test achievement timeline">
-          <span class="visually-hidden" aria-live="polite">Step {selected?.position} of {count} · {selected?.outcome === 'STARTED' ? 'In progress' : selected?.outcome.toLowerCase()}</span>
+          <span class="visually-hidden" aria-live="polite">Step {selected?.position} of {count} · {selected?.outcome === 'STARTED' ? (awaitingFinalResult || terminal ? 'Result pending' : 'In progress') : selected?.outcome.toLowerCase()}</span>
           <div class="run-achievement-timeline__rail" aria-label="{completed} of {count} test steps complete">
             {#each timeline as step (`${step.stepId}:${step.attempt}`)}
-              {#if terminal}<button class="run-achievement-stamp run-achievement-stamp--{step.outcome.toLowerCase()} {step.stepId === selected?.stepId ? 'is-selected' : ''}" style:left="{mark(step.replayOffsetMs)}%" aria-label={label(step)} aria-current={step.stepId === selected?.stepId ? 'step' : undefined} title={label(step)} onclick={() => onSelect(step.eventId)}></button>
-              {:else}<span class="run-achievement-stamp run-achievement-stamp--{step.outcome.toLowerCase()}" style:left="{mark(step.replayOffsetMs)}%" role="img" aria-label={label(step)}></span>{/if}
+              {#if terminal}<button class="run-achievement-stamp run-achievement-stamp--{step.outcome.toLowerCase()} {step.stepId === selected?.stepId ? 'is-selected' : ''}" style:left="{Math.min(98.5, Math.max(1.5, step.replayOffsetMs / maximum * 100))}%" aria-label={label(step)} aria-current={step.stepId === selected?.stepId ? 'step' : undefined} title={label(step)} onclick={() => onSelect(step.eventId)}></button>
+              {:else}<span class="run-achievement-stamp run-achievement-stamp--{step.outcome.toLowerCase()}" style:left="{Math.min(98.5, Math.max(1.5, step.replayOffsetMs / maximum * 100))}%" role="img" aria-label={label(step)}></span>{/if}
             {/each}
           </div>
         </section>{/if}
         {/snippet}
-        <!-- Play, speed, and fullscreen need a recording. Seeking and step marks share the transcript clock
-             even when that recording is missing. Live keeps the same bar and does not seek. -->
-        {#if terminal}
-          <ReplayControls enabled={Boolean(mediaUrl)} canSeek={playbackDuration > 0} {playing} pending={playPending} {positionMs} durationMs={playbackDuration} {speed} {actualRate} hasSteps={timeline.length > 0} canFullscreen={Boolean(replayStage?.requestFullscreen)} retryAvailable={Boolean(mediaFailure || playbackError)} error={playbackError} onToggle={() => { void togglePlayback(); }} onSeek={scrub} onSpeed={value => { speed = value; }} onStep={adjacent} onFullscreen={() => { void toggleFullscreen(); }} onRetry={() => { retry += 1; }}>
+        {#if recordingOmitted}
+          {@render achievementTimeline()}
+        {:else if terminal}
+          <ReplayControls enabled={Boolean(mediaUrl)} canSeek={Boolean(mediaUrl)} {playing} pending={playPending} positionMs={mediaUrl ? positionMs : null} durationMs={recordingDuration} {speed} {actualRate} hasSteps={timeline.length > 0} canFullscreen={Boolean(replayStage?.requestFullscreen)} retryAvailable={Boolean(mediaFailure || playbackError)} error={playbackError} onToggle={() => { void togglePlayback(); }} onSeek={scrub} onSpeed={value => { speed = value; }} onStep={adjacent} onFullscreen={() => { void toggleFullscreen(); }} onRetry={() => { retry += 1; }}>
             {@render achievementTimeline()}
           </ReplayControls>
         {:else}
-          <ReplayControls label="Live View controls" enabled={false} canSeek={false} playing={false} pending={false} positionMs={Math.min(elapsedMs, playbackDuration)} durationMs={playbackDuration} speed="1" actualRate={1} hasSteps={timeline.length > 0} canFullscreen={false} retryAvailable={false} error={null} onToggle={() => {}} onSeek={() => {}} onSpeed={() => {}} onStep={() => {}} onFullscreen={() => {}} onRetry={() => {}}>
+          <ReplayControls label="Live View controls" enabled={false} canSeek={false} playing={false} pending={false} positionMs={elapsedMs} durationMs={null} speed="1" actualRate={1} hasSteps={timeline.length > 0} canFullscreen={false} retryAvailable={runs.accessMode !== 'history-only' && Boolean(mediaFailure)} error={null} onToggle={() => {}} onSeek={() => {}} onSpeed={() => {}} onStep={() => {}} onFullscreen={() => {}} onRetry={() => { retry += 1; }}>
             {@render achievementTimeline()}
           </ReplayControls>
         {/if}
         </div>
-  <!-- Media verification, capability expiry and Workspace authorization belong to
-       the adapter. Customer copy describes the viewing experience.
-       Notes kept out of the page: "Select a step to replay that moment."
-       "Follow the browser as the test runs." -->
 </section>
 <style>
-  .recording-replay { padding: 0; display: flex; flex-direction: column; height: auto; min-height: 0; box-sizing: border-box; }
+  .native-media-status { color: #24201b; background: #fffefa; padding: 16px; }
+  .recording-replay { padding: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; box-sizing: border-box; }
   .replay-stage {
-    /* The picture is the hero: full width of the column, height from its own pixels. */
     --surface: #16171b;
     --surface-raised: #16171b;
     --paper-soft: #22242a;
@@ -234,39 +270,38 @@
     --muted: #a9a9b0;
     --success: #079447;
     --danger: #c4372d;
-    display: flex; flex-direction: column; height: auto; min-height: 0;
+    flex: 1; height: 100%; min-height: 0; display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
     background: #0b0b0e; color: var(--text);
   }
   .media-frame-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; padding: 6px 12px; border-bottom: 1px solid #24252a; background: #16171b; color: #a9a9b0; font: 12px/1.5 var(--font-mono); }
   .media-frame-heading h2 { margin: 0; color: #e5e3de; font: 600 12px/1.5 var(--font-mono); text-align: left; }
   .media-frame-heading__viewport { margin-left: auto; text-align: right; }
-  .recording-display { width: 100%; height: auto; aspect-ratio: var(--banner-aspect, 16 / 10); min-height: 0; padding: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .recording-display { min-height: 0; padding: 16px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; overflow: hidden; }
   .recording-display .browser-media__viewport { flex: none; background: #fffefa; outline: 1px solid #44464f; outline-offset: -1px; }
-  .recording-display .browser-media__video { position: absolute; top: 0; left: 0; max-width: none; aspect-ratio: auto; border: 0; object-fit: fill; transform-origin: top left; }
+  .recording-display .browser-media__video { height: 100%; width: 100%; aspect-ratio: auto; border: 0; object-fit: contain; }
   .recording-display .browser-media__live { position: absolute; inset: 0; max-width: none; aspect-ratio: auto; transform-origin: top left; }
   .recording-display .recording-replay__empty { width: 100%; height: 100%; min-height: 0; box-sizing: border-box; overflow: auto; }
   @media (max-width: 900px) {
-    .recording-replay, .replay-stage, .recording-display { height: auto; }
+    .recording-replay { height: auto; }
+    .replay-stage { height: auto; }
+    .recording-display { height: clamp(160px, 22dvh, 240px); padding: 12px; }
+    .recording-replay.is-native .recording-display { height: clamp(320px, 58dvh, 640px); }
   }
-
-  /* The area around the recording stays a dark grey in both themes. The empty box stays darker. */
   .recording-display { min-width: 0; background: #2c2e36; }
   .recording-display .recording-replay__empty { color: #a9a9b0; background: #16171b; border: 1px solid #44464f; }
   .recording-replay__empty h3 { margin: 0; color: #e5e3de; font-size: 14px; line-height: 1.5; }
   .recording-replay__empty p { margin: 8px 0 0; max-width: 48ch; font-size: 12px; line-height: 1.6; }
-  .replay-stage:fullscreen { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--surface-raised); padding: 12px; overflow: auto; }
-  .replay-stage:fullscreen .recording-display { aspect-ratio: auto; height: auto; min-height: 0; }
+  .replay-stage:fullscreen { height: 100%; display: grid; background: var(--surface-raised); padding: 12px; overflow: auto; }
+  .replay-stage:fullscreen .recording-display { height: auto; min-height: 0; }
   .run-achievement-timeline { position: absolute; inset: 0 5px; height: 100%; margin: 0; pointer-events: none; }
   .run-achievement-timeline__rail { height: 100%; background: transparent; }
-  .run-achievement-timeline .run-achievement-stamp { pointer-events: auto; width: 12px; min-width: 12px; height: 32px; min-height: 32px; border: 0; background: transparent; color: var(--muted); box-shadow: none; transform: translate(-50%, -50%); animation: none; }
-  .run-achievement-timeline .run-achievement-stamp:hover,
-  .run-achievement-timeline .run-achievement-stamp:focus-visible,
-  .run-achievement-timeline .run-achievement-stamp.is-selected { transform: translate(-50%, -50%); box-shadow: none; background: transparent; }
-  .run-achievement-stamp::after { content: ''; position: absolute; width: 2px; height: 8px; left: 50%; top: 50%; transform: translate(-50%, -50%); background: currentColor; opacity: .9; }
+  .run-achievement-timeline .run-achievement-stamp { pointer-events: auto; width: 16px; min-width: 16px; height: 32px; min-height: 32px; border: 0; background: transparent; color: var(--muted); box-shadow: none; transform: translate(-50%, -50%); animation: none; }
+  .run-achievement-stamp::after { content: ''; position: absolute; width: 4px; height: 8px; left: 50%; top: 50%; transform: translate(-50%, -50%); background: currentColor; opacity: .85; }
   .run-achievement-timeline .run-achievement-stamp--passed { color: var(--success); }
   .run-achievement-timeline .run-achievement-stamp--failed, .run-achievement-timeline .run-achievement-stamp--error { color: var(--danger); }
-  .run-achievement-stamp.is-selected::after, .run-achievement-stamp:hover::after { opacity: 1; height: 14px; }
+  .run-achievement-stamp.is-selected::after, .run-achievement-stamp:hover::after { opacity: 1; height: 12px; }
   .run-achievement-timeline .run-achievement-stamp:focus-visible { outline: 1px solid var(--accent-strong); outline-offset: 0; }
   @media (max-width: 760px) { .run-achievement-timeline .run-achievement-stamp { height: 44px; min-height: 44px; } }
-  .recording-replay__empty { min-height: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  .recording-replay__empty { min-height: 220px; flex-direction: column; justify-content: center; text-align: center; padding: 24px; }
 </style>

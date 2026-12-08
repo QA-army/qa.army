@@ -2,9 +2,11 @@
   import ConsolePanel from './ConsolePanel.svelte';
   import NetworkPanel from './NetworkPanel.svelte';
   import RunScreengraph from './RunScreengraph.svelte';
-  import { tick } from 'svelte';
+  import RunScreenshots from './RunScreenshots.svelte';
+  import { tick, untrack } from 'svelte';
   import { projectNetworkRequests } from './network-evidence';
-  import type { RunClient, RunEvent, BrowserDebuggerRecord, BrowserMetrics, EvidencePanel, RunMetric, RunAppMapView, RunScreengraph as ScreengraphData } from './model';
+  import { mergeCapturedRecords, mergeMetrics } from './run-activity';
+  import { isAuthFailure, type RunClient, type RunEvent, type BrowserDebuggerRecord, type BrowserMetrics, type EvidencePanel, type RunMetric, type RunAppMapView, type RunScreengraph as ScreengraphData } from './model';
   import type { TranscriptPlanStep } from './run-transcript';
   const defaultPanels: readonly EvidencePanel[] = [
     { id: 'console', label: 'Console' },
@@ -12,9 +14,9 @@
     { id: 'screengraph', label: 'Screengraph' },
     { id: 'metrics', label: 'Metrics' },
   ];
-  let { runs, runId, terminal, events, selectedStepId, viewport = null, planSteps = [], onSelect, panels = defaultPanels, suppliedMetrics = null }: {
-    runs: RunClient; runId: string; terminal: boolean; events: readonly RunEvent[];
-    selectedStepId: string | null; viewport?: { width: number; height: number } | null; planSteps?: readonly TranscriptPlanStep[]; onSelect: (eventId: string) => void;
+  let { runs, runId, terminal, awaitingFinalResult = false, events, selectedStepId, viewport = null, planSteps, onSelect, panels = defaultPanels, suppliedMetrics = null }: {
+    runs: RunClient; runId: string; terminal: boolean; awaitingFinalResult?: boolean; events: readonly RunEvent[];
+    selectedStepId: string | null; viewport?: { width: number; height: number } | null; planSteps?: readonly TranscriptPlanStep[] | undefined; onSelect: (eventId: string) => void;
     panels?: readonly EvidencePanel[]; suppliedMetrics?: readonly RunMetric[] | null;
   } = $props();
   type Panel = EvidencePanel['id'];
@@ -29,94 +31,115 @@
   let records = $derived(visiblePanel === 'console' || visiblePanel === 'network' ? debuggerRecords[visiblePanel] : null);
   let panelFailure = $derived(visiblePanel === 'metrics' ? metricsFailure : visiblePanel === 'console' || visiblePanel === 'network' ? debuggerFailures[visiblePanel] : null);
   let metrics = $state.raw<BrowserMetrics | null>(null);
-  // The screengraph and the app map: undefined while loading, null when the run has none (spec §9).
   let screengraph = $state.raw<ScreengraphData | null | undefined>(undefined);
   let screengraphFailure = $state<string | null>(null);
   let appMap = $state.raw<RunAppMapView | null | undefined>(undefined);
   let appMapFailure = $state<string | null>(null);
   let screengraphView = $state<{ open: () => Promise<void> } | undefined>();
   let updatesPaused = $state(false);
-  let loadedRun = '';
+  let loadedRun: string | null = null;
+  let loadedClient: RunClient | null = null;
+  let loadedRetry = 0;
+  let authorityFailure = $state<string | null>(null);
   let acceptedRevision = -1;
   let hasActivity = $derived(terminal || events.length > 0);
-  // Keep the last accepted snapshot visible during refresh/reconnect. The service
-  // adapter owns transport, authorization and redaction; UI never assumes completion.
   $effect(() => {
     const client = runs, id = runId, final = terminal, started = hasActivity, hostMetrics = suppliedMetrics;
-    const enabled = new Set(panels.map(item => item.id)); evidenceRetry;
+    const enabled = new Set(panels.map(item => item.id));
+    const retry = evidenceRetry;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    if (loadedRun !== id) {
-      loadedRun = id;
-      acceptedRevision = -1;
+    if (loadedRun !== id || loadedClient !== client) {
+      loadedRun = id; loadedClient = client; acceptedRevision = -1; authorityFailure = null;
       debuggerRecords = { console: null, network: null }; metrics = null;
+      debuggerFailures = { console: null, network: null }; metricsFailure = null;
       screengraph = undefined; appMap = undefined;
+      screengraphFailure = null; appMapFailure = null; updatesPaused = false;
     }
-    debuggerFailures = { console: null, network: null }; updatesPaused = false;
+    if (loadedRetry !== retry) authorityFailure = null;
+    loadedRetry = retry;
+    debuggerFailures = { console: null, network: null }; metricsFailure = null;
+    updatesPaused = false;
     screengraphFailure = null; appMapFailure = null;
-    if (final) for (const type of ['console', 'network'] as const) {
-      if (!enabled.has(type)) continue;
-      void client.loadDebugger(id, type).then(value => {
-        if (active) debuggerRecords = { ...debuggerRecords, [type]: value };
-      }).catch(error => {
-        if (active) debuggerFailures = { ...debuggerFailures, [type]: error instanceof Error ? error.message : 'Activity is unavailable.' };
-      });
-    }
-    // The graph is built once the run ends; the app map is asked for only when the graph has screens. Any failure of
-    // the map draws the run's own graph with a why, never an error (§9).
-    if (final && enabled.has('screengraph')) {
-      const loadGraph = client.loadScreengraph?.bind(client), loadMap = client.loadAppMap?.bind(client);
-      if (!loadGraph) { screengraph = null; appMap = null; }
-      else void loadGraph(id).then(value => {
+    const failAll = (message: string) => {
+      if (!active) return;
+      debuggerFailures = { console: message, network: message };
+      metricsFailure = message;
+    };
+    if (authorityFailure !== null) { failAll(authorityFailure); return; }
+    const denyAuthority = (error: unknown): boolean => {
+      if (!isAuthFailure(error)) return false;
+      const msg = error instanceof Error ? error.message : 'Captured diagnostics are unavailable.';
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+      authorityFailure = msg; acceptedRevision = -1;
+      debuggerRecords = { console: null, network: null }; metrics = null; updatesPaused = false;
+      debuggerFailures = { console: msg, network: msg }; metricsFailure = msg;
+      return true;
+    };
+    const readActivitySnapshot = async () => {
+      if (!client.readActivity) return;
+      try {
+        const snapshot = await client.readActivity(id);
         if (!active) return;
-        screengraph = value;
-        if (!value || value.screens.length === 0 || !loadMap) { appMap = null; return; }
-        void loadMap(id).then(view => { if (active) appMap = view; })
-          .catch(error => { if (active) { appMap = null; appMapFailure = error instanceof Error ? error.message : 'The app map is unavailable.'; } });
-      }).catch(error => {
-        if (active) screengraphFailure = error instanceof Error ? error.message : 'The screengraph is unavailable.';
-      });
-    }
-    if (!started) debuggerRecords = { console: [], network: [] };
-    const wantsLive = enabled.has('console') || enabled.has('network') || (enabled.has('metrics') && !hostMetrics);
-    if (!final && started && wantsLive) {
-      const read = client.readActivity?.bind(client);
-      if (!read) {
-        debuggerFailures = { console: 'Live activity is unavailable. Try again.', network: 'Live activity is unavailable. Try again.' };
-        metricsFailure = 'Live metrics are unavailable. Try again.';
-      } else {
-        async function update() {
-          try {
-            const snapshot = await read!(id);
-            if (!active) return;
-            if (snapshot.runId !== id || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) throw new Error('Invalid activity snapshot');
-            if (snapshot.revision >= acceptedRevision) {
-              acceptedRevision = snapshot.revision;
-              debuggerRecords = { console: snapshot.console, network: snapshot.network };
-              metrics = snapshot.metrics;
-            }
-            debuggerFailures = { console: null, network: null }; metricsFailure = null; updatesPaused = false;
-          } catch {
-            if (active) updatesPaused = true;
-          } finally {
-            if (active) timer = setTimeout(() => { void update(); }, 1500);
-          }
+        if (snapshot.runId !== id || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) throw new Error('Activity response does not belong to this Run.');
+        if (snapshot.revision > acceptedRevision) {
+          acceptedRevision = snapshot.revision;
+          debuggerRecords = untrack(() => ({ console: mergeCapturedRecords(debuggerRecords.console, snapshot.console), network: mergeCapturedRecords(debuggerRecords.network, snapshot.network) }));
+          metrics = untrack(() => mergeMetrics(metrics, snapshot.metrics));
         }
-        void update();
+        debuggerFailures = { console: null, network: null }; metricsFailure = null; updatesPaused = false;
+      } catch (error) { if (active && !denyAuthority(error)) updatesPaused = true; }
+    };
+    const poll = async () => {
+      await readActivitySnapshot();
+      if (active) timer = setTimeout(() => { void poll(); }, 1500);
+    };
+    const finalize = async () => {
+      await readActivitySnapshot();
+      if (!active) return;
+      const tasks: Promise<void>[] = [];
+      for (const type of ['console', 'network'] as const) {
+        if (!enabled.has(type)) continue;
+        tasks.push(client.loadDebugger(id, type).then(value => {
+          if (active) {
+            debuggerRecords = untrack(() => ({ ...debuggerRecords, [type]: mergeCapturedRecords(debuggerRecords[type], value) }));
+            debuggerFailures = { ...debuggerFailures, [type]: null };
+          }
+        }).catch(error => {
+          if (active && !denyAuthority(error)) debuggerFailures = { ...debuggerFailures, [type]: error instanceof Error ? error.message : 'Activity is unavailable.' };
+        }));
       }
-    }
+      if (enabled.has('metrics') && !hostMetrics) {
+        tasks.push(client.loadMetrics(id).then(value => {
+          if (active) { metrics = untrack(() => mergeMetrics(metrics, value)); metricsFailure = null; }
+        }).catch(error => {
+          if (active && !denyAuthority(error)) metricsFailure = error instanceof Error ? error.message : 'Metrics are unavailable.';
+        }));
+      }
+      if (enabled.has('screengraph')) {
+        const loadGraph = client.loadScreengraph?.bind(client), loadMap = client.loadAppMap?.bind(client);
+        if (!loadGraph) { screengraph = null; appMap = null; }
+        else {
+          tasks.push(loadGraph(id).then(value => {
+            if (!active) return Promise.resolve();
+            screengraph = value;
+            if (!value || value.screens.length === 0 || !loadMap) { appMap = null; return Promise.resolve(); }
+            return loadMap(id).then(view => { if (active) appMap = view; })
+              .catch(error => { if (active) { appMap = null; appMapFailure = error instanceof Error ? error.message : 'The app map is unavailable.'; } });
+          }).catch(error => {
+            if (active) screengraphFailure = error instanceof Error ? error.message : 'The screengraph is unavailable.';
+          }));
+        }
+      }
+      await Promise.all(tasks);
+    };
+    if (client.accessMode === 'history-only') failAll('Captured diagnostics are unavailable in this environment.');
+    else if (final) void finalize();
+    else if (client.readActivity && (started || enabled.has('console') || enabled.has('network') || (enabled.has('metrics') && !hostMetrics))) void poll();
     return () => { active = false; clearTimeout(timer); };
   });
-  $effect(() => {
-    const client = runs, id = runId, selectedPanel = visiblePanel, final = terminal, hostMetrics = suppliedMetrics, showMetrics = panels.some(item => item.id === 'metrics'); evidenceRetry;
-    let active = true;
-    metricsFailure = null;
-    if (final && !hostMetrics && showMetrics && selectedPanel === 'metrics') void client.loadMetrics(id).then(value => { if (active) metrics = value; })
-      .catch(error => { if (active) metricsFailure = error instanceof Error ? error.message : 'Metrics are unavailable.'; });
-    return () => { active = false; };
-  });
 
-  // A click (or Enter, Space) on the Screengraph tab also opens its full view; arrowing past it only selects it.
   async function openPanel(id: Panel) {
     panel = id;
     if (id !== 'screengraph') return;
@@ -131,33 +154,41 @@
   }
 </script>
 <section class="run-evidence" aria-label="Run diagnostic evidence">
-  <div class="browser-media__tabs" role="tablist" aria-label="Run evidence">
+  <div class="browser-media__tabs" role="tablist" aria-label="Browser evidence">
     {#each panels as item (item.id)}
-      <button id="browser-evidence-tab-{item.id}" role="tab" aria-label={item.label} aria-describedby={item.id === 'console' || item.id === 'network' || item.id === 'screengraph' ? `browser-evidence-count-${item.id}` : undefined} aria-controls="browser-evidence-panel-{item.id}" aria-selected={visiblePanel === item.id} tabindex={visiblePanel === item.id ? 0 : -1} onclick={() => openPanel(item.id)} onkeydown={event => keyboard(event, item.id)}>
+      <button id="browser-evidence-tab-{item.id}" role="tab" aria-label={item.label} aria-describedby={item.id === 'console' || item.id === 'network' || (item.id === 'screengraph' && runs.loadScreengraph) ? `browser-evidence-count-${item.id}` : undefined} aria-controls="browser-evidence-panel-{item.id}" aria-selected={visiblePanel === item.id} tabindex={visiblePanel === item.id ? 0 : -1} onclick={() => openPanel(item.id)} onkeydown={event => keyboard(event, item.id)}>
         {item.label}
         {#if item.id === 'console' || item.id === 'network'}<span class="browser-tab-count" aria-hidden="true">{debuggerRecords[item.id] ? item.id === 'network' ? networkRows.length : (debuggerRecords[item.id]?.length ?? 0) : debuggerFailures[item.id] ? '!' : '—'}</span>
-        {:else if item.id === 'screengraph'}<span class="browser-tab-count" aria-hidden="true">{screengraph ? screengraph.screens.length : screengraphFailure ? '!' : '—'}</span>{/if}
+        {:else if item.id === 'screengraph' && runs.loadScreengraph}<span class="browser-tab-count" aria-hidden="true">{screengraph ? screengraph.screens.length : screengraphFailure ? '!' : '—'}</span>{/if}
       </button>
     {/each}
   </div>
   {#each panels as item (item.id)}
     {#if item.id === 'console' || item.id === 'network'}
       <span class="visually-hidden" id="browser-evidence-count-{item.id}">{debuggerRecords[item.id] ? `${item.id === 'network' ? networkRows.length : (debuggerRecords[item.id]?.length ?? 0)} captured ${item.id === 'network' ? 'requests' : 'events'}` : debuggerFailures[item.id] ? 'Evidence unavailable' : 'Count not yet available'}</span>
-    {:else if item.id === 'screengraph'}
+    {:else if item.id === 'screengraph' && runs.loadScreengraph}
       <span class="visually-hidden" id="browser-evidence-count-screengraph">{screengraph ? `${screengraph.screens.length} ${screengraph.screens.length === 1 ? 'screen' : 'screens'} mapped` : screengraphFailure ? 'Screengraph unavailable' : screengraph === null ? 'No screengraph' : 'Count not yet available'}</span>
     {/if}
   {/each}
   {#each panels as item (item.id)}
     <div id="browser-evidence-panel-{item.id}" role="tabpanel" aria-labelledby="browser-evidence-tab-{item.id}" hidden={visiblePanel !== item.id} tabindex={visiblePanel === item.id ? 0 : -1}>
       {#if visiblePanel === item.id}
+        {#if !terminal && updatesPaused && item.id !== 'screengraph'}<p role="status">Updates interrupted. Reconnecting…</p>{/if}
         {#if item.id === 'screengraph'}
-          {#key runId}<RunScreengraph bind:this={screengraphView} {runs} {runId} {events} {terminal} {viewport} {planSteps} {selectedStepId} {onSelect} graph={screengraph} graphFailure={screengraphFailure} {appMap} {appMapFailure} onRetry={() => { evidenceRetry += 1; }} />{/key}
+          {#if runs.loadScreengraph}
+            {#key runId}<RunScreengraph bind:this={screengraphView} {runs} {runId} {events} {terminal} {viewport} planSteps={planSteps ?? []} {selectedStepId} {onSelect} graph={screengraph} graphFailure={screengraphFailure} {appMap} {appMapFailure} onRetry={() => { evidenceRetry += 1; }} />{/key}
+          {:else}
+            <RunScreenshots {planSteps} {runs} {runId} {events} {terminal} {viewport} title="Screengraph" graph {selectedStepId} {onSelect} />
+          {/if}
         {:else if panelFailure}<p role="alert">{panelFailure}</p><button class="evidence-retry" onclick={() => { evidenceRetry += 1; }}>Retry evidence</button>
         {:else if item.id === 'metrics'}
           {#if suppliedMetrics}<dl class="browser-metrics">{#each suppliedMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
           {:else if metrics}<dl class="browser-metrics"><div><dt>Total credits</dt><dd>{metrics.creditsUsed ?? 'Not reported'}</dd></div><div><dt>Browser time</dt><dd>{metrics.browserTimeCreditsUsed ?? 'Not reported'}</dd></div><div><dt>Proxy data</dt><dd>{metrics.proxyDataCreditsUsed ?? 'Not reported'}</dd></div></dl>
-          {:else}<p role="status">{!hasActivity ? 'No metrics yet.' : updatesPaused ? 'Metrics are temporarily unavailable.' : 'Loading metrics…'}</p>{/if}
-        {:else if records === null}<p role="status">{updatesPaused ? 'Activity is temporarily unavailable.' : 'Loading activity…'}</p>
+          {:else if !terminal && !runs.readActivity}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
+          {:else}<p role="status">Loading trusted metrics evidence…</p>{/if}
+        {:else if records === null}
+          {#if !terminal && !runs.readActivity}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
+          {:else}<p role="status">Loading trusted {item.label.toLowerCase()} evidence…</p>{/if}
         {:else if item.id === 'network'}<NetworkPanel rows={networkRows} />
         {:else}<ConsolePanel {records} />{/if}
       {/if}

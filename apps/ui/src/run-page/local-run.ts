@@ -9,7 +9,7 @@ import { api, ApiError, type Evidence, type Run as LocalRun, type RunEvent as Lo
 import { accessStatus, safeMediaUrl } from "../lib/model";
 import { sha256Hex } from "../lib/receipt";
 import type {
-  BrowserMetrics, EvidenceArtifact, EvidenceType, LiveViewCapability, ReplayVideo, Run, RunClient, RunConnection,
+  BrowserDebuggerRecord, BrowserMetrics, EvidenceArtifact, EvidenceType, LiveViewCapability, ReplayVideo, Run, RunClient, RunConnection,
   RunEvent, RunFeedback, RunMetric, RunOutcome, RunPageState, RunScreenshot, RunStatus, RunTest,
 } from "./run/model";
 
@@ -55,8 +55,45 @@ export function projectLocalRun(run: LocalRun, events: readonly LocalEvent[], no
     const startAt = stepEvents[0]?.at ?? started;
     if (step.status !== "skipped") {
       push({ eventId: `${step.id}:started`, elapsedMs: elapsed(startAt), replayOffsetMs: offset, kind: "step.state", type: "STARTED", phase: "STARTED", state: null, outcome: null, correlation: correlation(step.id), safePayload: snapshot });
-      const assertion = { expectation: step.expected, actual_summary: step.observed ?? null, summary: step.observed ?? step.expected };
-      push({ eventId: `${step.id}:verify`, elapsedMs: elapsed(stepEvents.at(-1)?.at ?? startAt), replayOffsetMs: offset, kind: "assertion", type: "TEXT_VISIBLE", phase: outcome ? "COMPLETED" : "STARTED", state: null, outcome: outcome && outcome !== "SKIPPED" ? outcome : null, correlation: correlation(step.id, `${step.id}:verify`), safePayload: assertion });
+      if (step.substeps?.length) {
+        const endAt = elapsed(stepEvents.at(-1)?.at ?? startAt);
+        for (const sub of step.substeps) {
+          const subElapsed = sub.startedAtMs !== undefined && sub.startedAtMs !== null ? Math.max(0, sub.startedAtMs - origin) : endAt;
+          push({
+            eventId: `${step.id}:${sub.id}`,
+            elapsedMs: subElapsed,
+            replayOffsetMs: sub.replayOffsetMs ?? offset,
+            kind: sub.kind,
+            type: sub.type,
+            phase: "COMPLETED",
+            state: null,
+            outcome: sub.status as RunOutcome,
+            correlation: {
+              stepId: step.id,
+              actionId: sub.kind === "action" ? sub.id : null,
+              assertionId: sub.kind === "assertion" ? sub.id : null,
+            },
+            safePayload: {
+              summary: sub.summary,
+              ...(sub.source ? { source: sub.source } : {}),
+              ...(sub.tag ? { tag: sub.tag } : {}),
+              ...(sub.decision ? { decision: sub.decision } : {}),
+              ...(sub.tookMs !== undefined ? { took_ms: sub.tookMs } : {}),
+              ...(sub.tokens ? { tokens: sub.tokens } : {}),
+              ...(sub.code ? { code: sub.code } : {}),
+              ...(sub.reasoning ? { reasoning: sub.reasoning } : {}),
+              ...(sub.reason ? { reason: sub.reason } : {}),
+              ...(sub.expectation ? { expectation: sub.expectation } : {}),
+              ...(sub.actualSummary ? { actual_summary: sub.actualSummary } : {}),
+              ...(sub.judgedFrom ? { judged_from: sub.judgedFrom } : {}),
+              ...(sub.logCheck ? { log_check: sub.logCheck } : {}),
+            },
+          });
+        }
+      } else {
+        const assertion = { expectation: step.expected, actual_summary: step.observed ?? null, summary: step.observed ?? step.expected };
+        push({ eventId: `${step.id}:verify`, elapsedMs: elapsed(stepEvents.at(-1)?.at ?? startAt), replayOffsetMs: offset, kind: "assertion", type: "TEXT_VISIBLE", phase: outcome ? "COMPLETED" : "STARTED", state: null, outcome: outcome && outcome !== "SKIPPED" ? outcome : null, correlation: correlation(step.id, `${step.id}:verify`), safePayload: assertion });
+      }
     }
     for (const id of step.evidenceIds) {
       const item = run.evidence.find(candidate => candidate.id === id);
@@ -167,8 +204,21 @@ export function createLocalRunClient(current: () => LocalRun | null): RunClient 
       if (!url || live.kind !== "open") throw new Error(live.kind === "expired" ? "Live View access expired. Reload the Run." : "This Run offers no Live View.");
       return { url, expiresAt: (live.expiresAt ?? new Date(Date.now() + 3_600_000)).toISOString(), viewport: { width: 1280, height: 800 } };
     },
-    // The local runner records no browser debugger stream; the panels are hidden.
-    async loadDebugger() { return []; },
+    async loadDebugger(runId, type): Promise<readonly BrowserDebuggerRecord[]> {
+      const run = runFor(runId);
+      const item = run.evidence.find(candidate => candidate.id === type && candidate.kind === "trace" && candidate.mediaType === "application/x-ndjson");
+      if (!item || item.bytes === 0) return [];
+      const bytes = await verifiedBytes(run, item, 16 * 1024 * 1024);
+      const text = new TextDecoder().decode(bytes);
+      const records: BrowserDebuggerRecord[] = [];
+      for (const line of text.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const parsed = JSON.parse(trimmed) as BrowserDebuggerRecord;
+        records.push(parsed);
+      }
+      return records;
+    },
     async loadMetrics() { return noMetrics; },
     // Self-hosted: feedback stays in this browser.
     async getFeedback(runId) { return readFeedback()[runId] ?? null; },

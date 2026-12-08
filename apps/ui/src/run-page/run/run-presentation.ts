@@ -1,4 +1,4 @@
-import type { Run, RunEvent } from "./model";
+import type { NativeFrameViewport, Run, RunEvent } from "./model";
 
 /**
  * Presentation-only copy for historic provider-branded Run records.
@@ -109,3 +109,55 @@ const actionCopy: Readonly<Record<string, { readonly started: string; readonly p
 
 function containsLegacyProviderName(value: string): boolean { return /nova(?:\b|_)/i.test(value); }
 function text(value: unknown): string | null { return typeof value === "string" && value.trim() ? value : null; }
+
+export interface NativeRunDevice {
+  readonly attempt: number;
+  readonly platform: "android" | "ios" | "desktop";
+  readonly profileId: string;
+  readonly viewport: NativeFrameViewport;
+  readonly state: string;
+}
+
+/** Device identity belongs to the captured attempt, never the current editable Test. */
+export function projectNativeDevice(events: readonly RunEvent[], selectedAttempt?: number | null): NativeRunDevice | null {
+  if (selectedAttempt === null) return null;
+  const attempt = selectedAttempt ?? Math.max(0, ...events.map(event => event.attempt ?? 0));
+  const event = [...events].sort((a, b) => a.sequence - b.sequence)
+    .filter(event => event.attempt === attempt && event.kind === "device.state").at(-1);
+  if (!event || attempt < 1) return null;
+  const p = event.safePayload;
+  if ((p.platform !== "android" && p.platform !== "ios" && p.platform !== "desktop") || typeof p.profile_id !== "string"
+    || typeof p.viewport_width !== "number" || typeof p.viewport_height !== "number" || typeof p.device_pixel_ratio !== "number") return null;
+  return { attempt, platform: p.platform, profileId: p.profile_id, state: event.type,
+    viewport: { width: p.viewport_width, height: p.viewport_height, device_pixel_ratio: p.device_pixel_ratio } };
+}
+
+/** A new attempt starts unknown until its own immutable execution events identify it. */
+export function projectRunMediaKind(events: readonly RunEvent[], selectedAttempt?: number | null): "native" | "browser" | "unknown" {
+  if (selectedAttempt === null) return "unknown";
+  const attempt = selectedAttempt ?? Math.max(0, ...events.map(event => event.attempt ?? 0));
+  if (projectNativeDevice(events, attempt)) return "native";
+  return attempt > 0 && events.some(event => event.attempt === attempt && event.kind === "browser.state") ? "browser" : "unknown";
+}
+
+/** Derive display activity without rewriting the canonical Run receipt or ledger. */
+export function projectRunActivity(run: Run, events: readonly RunEvent[]) {
+  const terminal = ["PASSED", "FAILED", "ERROR", "CANCELLED"].includes(run.status);
+  const ordered = [...events].sort((a, b) => a.sequence - b.sequence);
+  const attempt = Math.max(0, ...ordered.map(event => event.attempt ?? 0));
+  const browser = ordered.filter(event => event.attempt === attempt && event.kind === "browser.state"
+    && ["ALLOCATED", "LIVE_VIEW_READY", "STOPPED"].includes(event.type)).at(-1);
+  const native = projectNativeDevice(ordered, attempt);
+  const browserStopped = browser?.type === "STOPPED";
+  const deviceUnavailable = native !== null && ["STOPPED", "CRASHED", "DISCONNECTED"].includes(native.state);
+  const cancellationRequested = run.cancellationRequestedAt !== null
+    || ordered.filter(event => event.kind === "run.state").at(-1)?.state === "CANCELLATION_REQUESTED";
+  return {
+    terminal,
+    browserStopped,
+    cancellationRequested,
+    deviceUnavailable,
+    awaitingFinalResult: !terminal && (native ? native.state === "STOPPED" : browserStopped),
+    liveViewReady: !terminal && (native ? native.state === "LIVE_VIEW_READY" && !cancellationRequested : browser?.type === "LIVE_VIEW_READY"),
+  };
+}

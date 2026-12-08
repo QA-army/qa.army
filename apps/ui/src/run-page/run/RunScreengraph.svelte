@@ -166,8 +166,9 @@
       byRun.set(shot.runId, [...(byRun.get(shot.runId) ?? []), shot.shot]);
     }
     for (const [owner, ids] of byRun) {
-      void runs.loadScreenshots(owner, ids).then(screenshots => {
+      void runs.loadScreenshots(owner, ids).then(loaded => {
         if (!alive) return;
+        const screenshots = Array.isArray(loaded) ? loaded : (loaded as { readonly screenshots: readonly import('./model').RunScreenshot[] }).screenshots;
         const next = { ...urls };
         for (const screenshot of screenshots) {
           // Evidence hashes are verified by the client before rendering.

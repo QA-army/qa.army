@@ -56,7 +56,7 @@ for (const row of submitted.runs) {
   const lifecycle = receipt.evidence.find(item => item.id === 'local-browser-lease');
   assert.ok(lifecycle);
   assert.equal(lifecycle.attemptId, receipt.attemptId);
-  assert.deepEqual(receipt.evidence.filter(item => item !== lifecycle).map(item => item.kind).sort(), ['screenshot','transcript','video']);
+  assert.deepEqual(receipt.evidence.filter(item => item !== lifecycle).map(item => item.kind).sort(), ['screenshot','trace','trace','transcript','video']);
   const saved = join(dir, 'agent-' + row.runId);
   await mkdir(join(saved, 'evidence'), { recursive: true });
   await writeFile(join(saved, 'receipt.json'), bytes);
