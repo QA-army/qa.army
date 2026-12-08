@@ -58,7 +58,7 @@ install -d -m 0755 /etc/qa-army
 install -m 0644 infra/soldier/odr-sessions.conf /etc/tmpfiles.d/qa-army-odr-sessions.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/qa-army-odr-sessions.conf
 install -m 0644 infra/soldier/*.service /etc/systemd/system/
-systemd-analyze verify /etc/systemd/system/qa-army-{odr-sweep,soldier}.service
+systemd-analyze verify /etc/systemd/system/qa-army-{odr-sweep,soldier,control}.service
 systemctl enable qa-army-soldier.service
 npm cache clean --force
 rm -rf /root/.cache/pip

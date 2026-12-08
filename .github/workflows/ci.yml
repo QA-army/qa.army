@@ -76,8 +76,13 @@ jobs:
         options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     steps:
       - name: Fresh public clone of the exact candidate
+        env:
+          GH_READ_TOKEN: ${{ secrets.QA_ARMY_OSS_READ_TOKEN || github.token }}
         run: |
           set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
           git clone --quiet --filter=blob:none --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
           git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
           git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
@@ -150,8 +155,13 @@ jobs:
       QA_ARMY_ARCH: ${{ matrix.arch }}
     steps:
       - name: Fresh public clone of the exact candidate and the acceptance harness
+        env:
+          GH_READ_TOKEN: ${{ secrets.QA_ARMY_OSS_READ_TOKEN || github.token }}
         run: |
           set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
           git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
           git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
           git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
@@ -202,8 +212,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Fresh public clone of the exact candidate
+        env:
+          GH_READ_TOKEN: ${{ secrets.QA_ARMY_OSS_READ_TOKEN || github.token }}
         run: |
           set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
           git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
           git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
           git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
@@ -287,13 +302,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Fresh public clone of the exact candidate
+      - name: Fresh public clone of the exact candidate and the acceptance harness
+        env:
+          GH_READ_TOKEN: ${{ secrets.QA_ARMY_OSS_READ_TOKEN || github.token }}
         run: |
           set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
           git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
           git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
           git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git init --quiet acceptance
+          git -C acceptance fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C acceptance checkout --quiet --detach FETCH_HEAD
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
@@ -312,9 +335,6 @@ jobs:
           curl --fail --silent --show-error --location https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$tools_dir/temporal.tar.gz"
           echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $tools_dir/temporal.tar.gz" | sha256sum -c -
           tar -xzf "$tools_dir/temporal.tar.gz" -C "$tools_dir" temporal
-          git init --quiet "$GITHUB_WORKSPACE/acceptance"
-          git -C "$GITHUB_WORKSPACE/acceptance" fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-          git -C "$GITHUB_WORKSPACE/acceptance" checkout --quiet --detach FETCH_HEAD
           # Network access is limited to loopback for Temporal, the browser and every client.
           sudo unshare --net bash -ec '
             ip link set lo up
