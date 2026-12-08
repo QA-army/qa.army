@@ -116,6 +116,20 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       evidence.push(...files);
       await onStep?.({ step, evidence: files });
     }
+    if (browser && !testAccount && browser.debuggerLogs) {
+      const logs = browser.debuggerLogs();
+      for (const [id, records] of [["console", logs.console], ["network", logs.network]]) {
+        const body = Buffer.from(records.map(record => JSON.stringify(record)).join("\n") + (records.length ? "\n" : ""), "utf8");
+        evidence.push({
+          descriptor: validateContract("Evidence", {
+            id, workspaceId: run.workspaceId, projectId: run.projectId, runId: run.runId,
+            attemptId: run.attemptId, kind: "trace", file: `${id}.ndjson`, mediaType: "application/x-ndjson",
+            bytes: body.length, sha256: createHash("sha256").update(body).digest("hex"),
+          }),
+          bytes: body,
+        });
+      }
+    }
     if (browser && ["passed", "failed"].includes(state)) {
       const bytes = await browser.finishReplay(true);
       if (bytes) evidence.push({ descriptor: validateContract("Evidence", {

@@ -8,6 +8,7 @@ import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeRun, getAdapter } from "./index.js";
+import { projectE2eSubsteps } from "./e2e-substeps.js";
 import { getConfiguredAdapters, readLocalModel } from "./registry.js";
 import { verifyAccountMedia } from "./verify-account-media.mjs";
 import { verifyTestAccount } from "./verify-test-account.mjs";
@@ -33,7 +34,7 @@ const fixture = createServer((req, res) => {
   seen.push(req.url);
   if (req.url === "/redirect") { res.writeHead(302, { location: otherOrigin }); res.end(); return; }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  res.end("<!doctype html><html lang='en'><title>Catalog</title><body style='background:rgb(30,120,200)'><h1>Available titles</h1></body></html>");
+  res.end("<!doctype html><html lang='en'><title>Catalog</title><body style='background:rgb(30,120,200)'><h1>Available titles</h1><script>console.info('catalog ready');</script></body></html>");
 });
 const origin = await listen(fixture);
 const ledger = await mkdtemp(join(tmpdir(), "qa-army-route-"));
@@ -50,6 +51,21 @@ try {
   assert.equal(result.state, "passed", JSON.stringify(result.steps));
   assert.equal(result.cleanupState, "complete");
   assert.equal(events.length, 1);
+  assert.equal(result.steps[0].substeps, undefined, "Step.substeps emission is deferred until main schema lands");
+  const projectedSubsteps = projectE2eSubsteps(first.id, [], {
+    navigatedUrl: origin,
+    expectation: first.expectedText,
+    observed: "Expected text was visible.",
+    passed: true,
+  });
+  assert.ok(projectedSubsteps.length >= 2, "Expected structured e2e substeps");
+  assert.ok(projectedSubsteps.some(s => s.tag === "check" && s.expectation === first.expectedText));
+  const consoleArtifact = result.evidence.find(file => file.descriptor.id === "console" && file.descriptor.kind === "trace");
+  const networkArtifact = result.evidence.find(file => file.descriptor.id === "network" && file.descriptor.kind === "trace");
+  assert.ok(consoleArtifact, "Expected console.ndjson evidence artifact");
+  assert.ok(networkArtifact, "Expected network.ndjson evidence artifact");
+  assert.match(consoleArtifact.bytes.toString("utf8"), /catalog ready/);
+  assert.match(networkArtifact.bytes.toString("utf8"), /network\.request/);
   const frame = result.evidence.find(file => file.descriptor.kind === "screenshot");
   assert.equal(frame.bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   assert.equal(createHash("sha256").update(frame.bytes).digest("hex"), frame.descriptor.sha256);

@@ -3,8 +3,8 @@
   import type { Run } from './model';
   import { formatDuration } from './run-detail-model';
 
-  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, children, footer }: {
-    status: Run['status']; passedSteps: number; failedSteps: number; errorSteps: number; elapsedMs: number; children?: Snippet; footer?: Snippet;
+  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, awaitingFinalResult = false, children, footer }: {
+    status: Run['status']; passedSteps: number | null; failedSteps: number | null; errorSteps: number | null; elapsedMs: number | null; awaitingFinalResult?: boolean; children?: Snippet; footer?: Snippet;
   } = $props();
   const headings: Record<Run['status'], string> = {
     READY: 'Test ready', QUEUED: 'Test queued', PROVISIONING: 'Preparing test',
@@ -35,13 +35,13 @@
     </span>
     <div class="run-summary__identity">
       <span class="run-summary__eyebrow">Run summary</span>
-      <h2 aria-live="polite" aria-atomic="true">{headings[status]}</h2>
+      <h2 aria-live="polite" aria-atomic="true">{awaitingFinalResult ? 'Final result pending' : headings[status]}</h2>
     </div>
   </div>
   <dl class="run-summary__stats">
-    <div class="run-summary__stat run-summary__stat--passed"><dt>Passed</dt><dd>{passedSteps}</dd></div>
-    <div class="run-summary__stat {failedSteps > 0 ? 'has-issues' : ''}"><dt>Failed</dt><dd>{failedSteps}</dd></div>
-    <div class="run-summary__stat {errorSteps > 0 ? 'has-issues' : ''}"><dt>Errors</dt><dd>{errorSteps}</dd></div>
+    <div class="run-summary__stat run-summary__stat--passed"><dt>Passed</dt><dd>{passedSteps ?? 'Not reported'}</dd></div>
+    <div class="run-summary__stat {(failedSteps ?? 0) > 0 ? 'has-issues' : ''}"><dt>Failed</dt><dd>{failedSteps ?? 'Not reported'}</dd></div>
+    <div class="run-summary__stat {(errorSteps ?? 0) > 0 ? 'has-issues' : ''}"><dt>Errors</dt><dd>{errorSteps ?? 'Not reported'}</dd></div>
     <div class="run-summary__stat"><dt>Duration</dt><dd>{formatDuration(elapsedMs)}</dd></div>
   </dl>
   {#if children}<div class="run-summary__evidence">{@render children()}</div>{/if}

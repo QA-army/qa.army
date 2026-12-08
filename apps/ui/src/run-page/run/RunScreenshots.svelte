@@ -1,92 +1,151 @@
 <script lang="ts">
-  import type { RunClient, RunEvent, RunScreenshot } from './model';
+  import { onDestroy, untrack } from 'svelte';
+  import { isAuthFailure, maximumScreenshotGalleryBytes, type RunClient, type RunEvent, type RunScreenshot, type RunScreenshotGallery, type ScreenshotLoadFailure } from './model';
   import { projectTranscript, type TranscriptPlanStep } from './run-transcript';
   import { formatDate, formatDuration } from './run-detail-model';
-  let { runs, runId, events, terminal = true, title = 'Screenshots', graph = false, selectedStepId = null, viewport = null, planSteps = [], onSelect }: { runs: RunClient; runId: string; events: readonly RunEvent[]; terminal?: boolean; title?: string; graph?: boolean; selectedStepId?: string | null; viewport?: { width: number; height: number } | null; planSteps?: readonly TranscriptPlanStep[]; onSelect?: (eventId: string) => void } = $props();
+  import {
+    linkedScreenshotCapture,
+    screenshotGalleryIncompleteMessage,
+    screenshotPlaceholderStatus,
+  } from './screenshot-gallery';
+
+  let { runs, runId, events, terminal = true, title = 'Screenshots', graph = false, selectedStepId = null, viewport = null, planSteps, onSelect }: {
+    runs: RunClient; runId: string; events: readonly RunEvent[]; terminal?: boolean; title?: string; graph?: boolean;
+    selectedStepId?: string | null; viewport?: { width: number; height: number } | null;
+    planSteps?: readonly TranscriptPlanStep[] | undefined; onSelect?: (eventId: string) => void;
+  } = $props();
   let capturedSteps = $derived(projectTranscript(events, planSteps));
   let retry = $state(0);
   let loading = $state(false);
   let failure = $state<string | null>(null);
+  let loadFailures = $state.raw<readonly ScreenshotLoadFailure[]>([]);
   let images = $state.raw<readonly { screenshot: RunScreenshot; url: string }[]>([]);
-  let measured = $state<Record<string, { width: number; height: number }>>({});
   let evidenceKey = $derived([...new Set(events.filter(event => event.kind === 'evidence.ready' && event.type === 'CAPTURED' && event.safePayload.evidence_kind === 'SCREENSHOT' && typeof event.safePayload.evidence_id === 'string').map(event => String(event.safePayload.evidence_id)))].join(':'));
   let evidenceIds = $derived(evidenceKey ? evidenceKey.split(':') : []);
-  let frameWidth = $derived(viewport?.width && viewport.width > 0 ? viewport.width : 0);
-  let frameHeight = $derived(viewport?.height && viewport.height > 0 ? viewport.height : 0);
-  function noteSize(image: HTMLImageElement, key: string) {
-    const width = image.naturalWidth, height = image.naturalHeight;
-    if (width > 0 && height > 0 && (measured[key]?.width !== width || measured[key]?.height !== height)) measured[key] = { width, height };
-  }
-  function readPixels(node: HTMLImageElement, key: string) {
-    const read = () => noteSize(node, key);
-    if (node.complete) read();
-    node.addEventListener('load', read);
-    return { update(next: string) { key = next; read(); }, destroy() { node.removeEventListener('load', read); } };
-  }
-  function pixels(key: string) {
-    const size = measured[key];
-    return size ? `${size.width} × ${size.height}` : '';
-  }
-  function shotAspect(key: string) {
-    const size = measured[key];
-    return size ? `${size.width} / ${size.height}` : undefined;
-  }
+  // The fallback is layout only; never label it as a reported viewport.
+  let frameAspect = $derived(viewport && viewport.width > 0 && viewport.height > 0 ? `${viewport.width} / ${viewport.height}` : 'auto');
   let screenshotSteps = $derived(capturedSteps.filter(step => step.stepType.toUpperCase() === 'SCREENSHOT'));
-  let shotCount = $derived(screenshotSteps.length || evidenceIds.length);
   let cards = $derived.by(() => {
     const imageFor = (evidenceId: string | undefined) => images.find(item => item.screenshot.evidence.evidenceId === evidenceId);
-    if (screenshotSteps.length) return screenshotSteps.map(step => {
-      const capture = events.find(event => event.kind === 'evidence.ready' && event.safePayload.evidence_kind === 'SCREENSHOT' && event.correlation.stepId === step.stepId && typeof event.safePayload.evidence_id === 'string');
+    const failureFor = (evidenceId: string | undefined) => evidenceId ? loadFailures.find(item => item.evidenceId === evidenceId) : undefined;
+    const plannedCards = screenshotSteps.map(step => {
+      const capture = linkedScreenshotCapture(step, events);
       const evidenceId = capture ? String(capture.safePayload.evidence_id) : undefined;
-      return { key: step.stepId, stepId: step.stepId, position: step.position, title: step.title, image: imageFor(evidenceId), capture, status: terminal ? 'Not captured' : 'Pending' };
+      return {
+        key: step.stepId, stepId: step.stepId, position: step.position, title: step.title, image: imageFor(evidenceId), capture, evidenceId,
+        status: failureFor(evidenceId)?.message ?? screenshotPlaceholderStatus({
+          terminal, enabled: step.enabled, capturedPlan: step.capturedPlan, evidenceId, reportedScreenshotCount: evidenceIds.length,
+        }),
+      };
     });
-    return images.map((image, index) => {
-      const capture = events.find(event => event.kind === 'evidence.ready' && event.safePayload.evidence_id === image.screenshot.evidence.evidenceId);
+    // Unlinked evidence retains the order declared by the Run ledger.
+    const plannedEvidence = new Set(plannedCards.flatMap(card => card.evidenceId ? [card.evidenceId] : []));
+    const capturedCards = evidenceIds.flatMap((evidenceId, index) => {
+      if (plannedEvidence.has(evidenceId)) return [];
+      const image = imageFor(evidenceId);
+      const failed = failureFor(evidenceId);
+      if (!image && !failed) return [];
+      const capture = events.find(event => event.kind === 'evidence.ready' && event.safePayload.evidence_id === evidenceId);
       const step = capture?.correlation.stepId ? capturedSteps.find(item => item.stepId === capture.correlation.stepId) : undefined;
-      return { key: image.screenshot.evidence.evidenceId, stepId: step?.stepId ?? null, position: step?.position ?? null, title: step?.title ?? `Screenshot ${index + 1}`, image, capture, status: '' };
+      return [{ key: evidenceId, stepId: step?.stepId ?? null, position: step?.position ?? null, title: step?.title ?? `Screenshot ${index + 1}`, image, capture, evidenceId, status: failed?.message ?? '' }];
     });
+    return [...plannedCards, ...capturedCards];
   });
+  // Planned placeholders describe missing captures; they are not screenshots.
+  let shotCount = $derived(evidenceIds.length || (planSteps ? 0 : '—'));
+  let displayedCaptures = $derived(cards.filter(card => card.image));
+  let mediaAvailable = $derived(runs.accessMode !== 'history-only' || terminal);
+  let incomplete = $derived(!loading && !failure && mediaAvailable && (loadFailures.length > 0 || (images.length > 0 && images.length < evidenceIds.length)));
+  let incompleteMessage = $derived(loadFailures.length
+    ? `${loadFailures.length} of ${evidenceIds.length} screenshots could not be loaded.`
+    : screenshotGalleryIncompleteMessage(images.length, evidenceIds.length));
+  let loadedRun: string | null = null;
+  let loadedClient: RunClient | null = null;
+  let loadedMode: RunClient['accessMode'];
+  const cached = new Map<string, { screenshot: RunScreenshot; url: string }>();
+  const release = () => { for (const item of cached.values()) URL.revokeObjectURL(item.url); cached.clear(); };
+  onDestroy(release);
+  // Parent receipt/title refreshes must not retry failed or pending evidence.
+  // Only explicit evidence, authority or retry changes start another request.
+  let screenshotClient = $derived(runs);
+  let screenshotRequest = $derived(JSON.stringify({ runId, evidenceKey, retry, terminal, accessMode: runs.accessMode }));
   $effect(() => {
-    const client = runs, id = runId, ids = evidenceIds; retry;
-    let active = true; const urls: string[] = [];
-    images = []; measured = {}; failure = null; loading = false;
-    if (ids.length) {
-      loading = true;
-      void client.loadScreenshots(id, ids).then(screenshots => {
-        if (!active) return;
-        images = [...screenshots].sort((a, b) => ids.indexOf(a.evidence.evidenceId) - ids.indexOf(b.evidence.evidenceId)).map(screenshot => {
-          const url = URL.createObjectURL(new Blob([screenshot.bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' })); urls.push(url); return { screenshot, url };
-        });
-      }).catch(error => { if (active) failure = error instanceof Error ? error.message : 'Run screenshots are unavailable.'; })
-        .finally(() => { if (active) loading = false; });
+    const client = screenshotClient;
+    const { runId: id, evidenceKey: key, terminal: final } = JSON.parse(screenshotRequest) as { runId: string; evidenceKey: string; terminal: boolean };
+    const readable = client.accessMode !== 'history-only' || final;
+    const ids = key ? key.split(':') : [];
+    let active = true;
+    if (loadedRun !== id || loadedClient !== client || loadedMode !== client.accessMode || !readable) { release(); loadedRun = id; loadedClient = client; loadedMode = client.accessMode; images = []; loadFailures = []; }
+    for (const [evidenceId, item] of cached) if (!ids.includes(evidenceId)) {
+      URL.revokeObjectURL(item.url);
+      cached.delete(evidenceId);
     }
-    return () => { active = false; for (const url of urls) URL.revokeObjectURL(url); };
+    loadFailures = [];
+    failure = null; loading = false;
+    if (ids.some(evidenceId => !cached.has(evidenceId)) && readable) {
+      loading = true;
+      void client.loadScreenshots(id, ids.filter(evidenceId => !cached.has(evidenceId))).then(result => {
+        if (!active) return;
+        const gallery: RunScreenshotGallery = Array.isArray(result) ? { screenshots: result as readonly RunScreenshot[], failures: [] } : result as RunScreenshotGallery;
+        const failures = [...gallery.failures];
+        let galleryBytes = [...cached.values()].reduce((total, item) => total + item.screenshot.bytes.byteLength, 0);
+        for (const screenshot of gallery.screenshots) {
+          const evidenceId = screenshot.evidence.evidenceId;
+          if (cached.has(evidenceId)) continue;
+          if (galleryBytes + screenshot.bytes.byteLength > maximumScreenshotGalleryBytes) {
+            failures.push({ evidenceId, message: 'The screenshot exceeds the gallery size limit.' });
+            continue;
+          }
+          galleryBytes += screenshot.bytes.byteLength;
+          const url = URL.createObjectURL(new Blob([screenshot.bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
+          cached.set(screenshot.evidence.evidenceId, { screenshot, url });
+        }
+        loadFailures = failures;
+        images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+      }).catch(error => {
+        if (!active) return;
+        if (isAuthFailure(error)) {
+          release();
+          images = [];
+        } else {
+          images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+        }
+        failure = error instanceof Error ? error.message : 'Run screenshots are unavailable.';
+      })
+        .finally(() => { if (active) loading = false; });
+    } else untrack(() => { images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []); });
+    return () => { active = false; };
   });
 </script>
 {#snippet content()}
-  <div class="run-evidence-content" class:is-graph={graph}>
+  <div class="run-evidence-content" class:is-graph={graph} style:--screenshot-aspect={frameAspect}>
 
-    {#if loading}<p role="status">Loading screenshots…</p>{/if}
+    {#if !mediaAvailable}<p role="status">Screenshots are available after this Run finishes.</p>{/if}
+    {#if loading}<p role="status">Loading verified Run screenshots…</p>{/if}
     {#if failure}<p role="alert">{failure}</p><button onclick={() => { retry += 1; }}>Try screenshots again</button>
-    {:else if cards.length === 0 && !loading}
-      <p>{evidenceIds.length ? 'Captured screenshots could not be loaded.' : terminal ? 'No screenshots were captured for this Run.' : 'No screenshots yet.'}</p>
+    {/if}
+    {#if incomplete}<p role="alert">{incompleteMessage}</p><button onclick={() => { retry += 1; }}>Try screenshots again</button>
+    {/if}
+    {#if cards.length === 0 && !loading && !failure && mediaAvailable}
+      <p>{evidenceIds.length ? 'Captured screenshots could not be loaded.' : terminal ? 'No screenshots are reported for this Run.' : 'No screenshots are reported yet.'}</p>
       {#if evidenceIds.length}<button onclick={() => { retry += 1; }}>Try screenshots again</button>{/if}
     {/if}
-    {#if cards.length}<ol class="run-evidence-gallery">{#each cards as card, index (card.key)}
+    {#if cards.length && mediaAvailable}<ol class="run-evidence-gallery">{#each cards as card (card.key)}
       <li class:is-selected={graph && selectedStepId !== null && card.stepId === selectedStepId}><figure>
       {#if card.image}
+      {@const captureNumber = displayedCaptures.indexOf(card) + 1}
       <!-- Evidence hashes are verified by the client before rendering. -->
-      <figcaption><strong>{card.title}</strong><span>{pixels(card.key) ? `${pixels(card.key)} · ${formatDate(card.image.screenshot.evidence.capturedAt)}` : formatDate(card.image.screenshot.evidence.capturedAt)}</span></figcaption>
-      {#if graph}<div class="screen-node-heading"><strong>{card.position !== null ? `Step ${card.position}` : `Screen ${index + 1}`}</strong><span>{pixels(card.key) ? pixels(card.key) : card.capture?.replayOffsetMs != null ? formatDuration(card.capture.replayOffsetMs) : 'Time not reported'}</span></div>{/if}
-      <a href={card.image.url} target="_blank" rel="noreferrer" aria-label="Open Run screenshot {index + 1} full size"><img use:readPixels={card.key} src={card.image.url} alt="Run screenshot {index + 1} of {cards.length}" style:aspect-ratio={shotAspect(card.key)} /></a>
+      <figcaption><strong>{card.title}</strong><span>{formatDate(card.image.screenshot.evidence.capturedAt)}</span></figcaption>
+      {#if graph}<div class="screen-node-heading"><strong>{card.position !== null ? `Step ${card.position}` : `Screen ${captureNumber}`}</strong><span>{card.capture?.replayOffsetMs != null ? formatDuration(card.capture.replayOffsetMs) : 'Time not reported'}</span></div>{/if}
+      <a href={card.image.url} target="_blank" rel="noreferrer" aria-label="Open Run screenshot {captureNumber} full size"><img src={card.image.url} alt="Run screenshot {captureNumber} of {displayedCaptures.length}" /></a>
       {#if graph && card.stepId}<p class="screen-node-title">{card.title}</p>{/if}
       <div class="screenshot-actions">
-        {#if graph && card.capture && onSelect && (!terminal || card.capture.replayOffsetMs !== null)}<button onclick={() => onSelect?.(card.capture?.eventId ?? '')} aria-label="Show screenshot {index + 1} in {terminal ? 'replay' : 'transcript'}">{terminal ? 'Replay' : 'View step'} ↗</button>{/if}
-        <a href={card.image.url} target="_blank" rel="noreferrer" aria-label="View Run screenshot {index + 1}">View</a>
-        <a href={card.image.url} download={`${runId}-screenshot-${index + 1}.png`} aria-label="Download Run screenshot {index + 1}">Download</a>
+        {#if graph && card.capture && onSelect && (!terminal || card.capture.replayOffsetMs !== null)}<button onclick={() => onSelect?.(card.capture?.eventId ?? '')} aria-label="Show screenshot {captureNumber} in {terminal ? 'replay' : 'transcript'}">{terminal ? 'Replay' : 'View step'} ↗</button>{/if}
+        <a href={card.image.url} target="_blank" rel="noreferrer" aria-label="View Run screenshot {captureNumber}">View</a>
+        <a href={card.image.url} download={`${runId}-screenshot-${captureNumber}.png`} aria-label="Download Run screenshot {captureNumber}">Download</a>
       </div>
       {:else}
-        <div class="screenshot-placeholder" class:is-waiting={card.status === 'Pending' || loading} style:aspect-ratio={frameWidth > 0 && frameHeight > 0 ? `${frameWidth} / ${frameHeight}` : undefined}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6" /></svg></div>
+        <div class="screenshot-placeholder" class:viewport-unreported={!viewport} class:is-waiting={card.status === 'Pending' || loading}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6" /></svg></div>
         <figcaption><strong>{card.title}</strong><span>{card.status}</span></figcaption>
       {/if}
     </figure></li>{/each}</ol>{/if}
@@ -119,7 +178,7 @@
   .is-graph .screen-node-title { order: 3; }
   .is-graph .screenshot-actions { order: 4; }
   .is-graph figcaption { order: 5; }
-  .is-graph img { display: block; width: 100%; max-height: none; height: auto; object-fit: contain; background: var(--stage-canvas); }
+  .is-graph img { display: block; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: #0b0b0e; }
   .screen-node-heading { display: flex; justify-content: space-between; gap: 8px; padding-bottom: 8px; font: 11px var(--font-mono); }
   .screen-node-title { font-size: 12px; line-height: 1.5; }
   .run-evidence-disclosure h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 12px 0; font: 700 11px var(--font-mono); text-transform: uppercase; }
@@ -128,11 +187,12 @@
   .run-evidence-content:not(.is-graph) li { display: flex; min-width: 0; }
   .run-evidence-content:not(.is-graph) figure { display: flex; flex-direction: column; width: 100%; margin: 0; border: 1px solid var(--line-soft); background: var(--surface); }
   .run-evidence-content:not(.is-graph) a { order: 1; display: block; background: var(--paper-soft); }
-  .run-evidence-content:not(.is-graph) img { display: block; width: 100%; max-height: none; height: auto; object-fit: contain; background: var(--paper-soft); }
-  .screenshot-placeholder { display: grid; place-items: center; width: 100%; min-height: 96px; max-height: none; height: auto; background: var(--paper-soft); color: var(--muted); overflow: hidden; }
+  .run-evidence-content:not(.is-graph) img { display: block; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: var(--paper-soft); }
+  .screenshot-placeholder { display: grid; place-items: center; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); background: var(--paper-soft); color: var(--muted); overflow: hidden; }
+  .screenshot-placeholder.viewport-unreported { min-height: 120px; }
   .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, var(--paper-soft) 30%, var(--surface) 50%, var(--paper-soft) 70%); background-size: 200% 100%; animation: screenshot-shimmer 1.6s ease-in-out infinite; }
-  .is-graph .screenshot-placeholder { background: var(--stage-canvas); }
-  .is-graph .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, var(--stage-canvas) 30%, var(--paper-soft) 50%, var(--stage-canvas) 70%); background-size: 200% 100%; }
+  .is-graph .screenshot-placeholder { background: #0b0b0e; }
+  .is-graph .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, #0b0b0e 30%, #22232a 50%, #0b0b0e 70%); background-size: 200% 100%; }
   .screenshot-placeholder svg { position: relative; z-index: 1; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: square; stroke-linejoin: miter; }
   @keyframes screenshot-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
   @media (prefers-reduced-motion: reduce) { .screenshot-placeholder.is-waiting { animation: none; } }

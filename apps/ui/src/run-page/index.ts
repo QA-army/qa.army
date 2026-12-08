@@ -8,4 +8,5 @@ export { default as TextField } from "./components/TextField.svelte";
 export { default as Transcript } from "./components/Transcript.svelte";
 export { stepKind, stepKinds, type StepKind, type StepMark } from "./components/step-kind.ts";
 export { default as RunPage } from "./run/RunDetail.svelte";
-export type { Run, RunClient, RunEvent, RunMetric, RunPageState, RunTest, EvidencePanel } from "./run/model.ts";
+export { default as RunTitleMenu } from "./run/RunTitleMenu.svelte";
+export type { Run, RunClient, RunEvent, RunMetric, RunPageState, RunTest, EvidencePanel, BrowserDebuggerRecord, BrowserMetrics, RunActivitySnapshot } from "./run/model.ts";

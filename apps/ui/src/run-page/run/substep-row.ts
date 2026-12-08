@@ -42,6 +42,10 @@ export function substepFactsOf(payload: Readonly<Record<string, unknown>>): Subs
     code: text(code),
     tookMs: amount(tookMs) ? tookMs : null,
     tokens: tokensOf(tokens),
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    screenDiff: null,
+    liveActivity: null,
     reasoning: text(reasoning),
     decision: decision === "allowed" || decision === "denied" ? decision : null,
   };

@@ -1,4 +1,4 @@
-import type { RunEvent, RunOutcome } from "./model";
+import type { RunEvent, RunOutcome, StepPresentation } from "./model";
 import type { JudgedFrom, LogCheck } from "@qa-army-platform/contracts";
 import { displayRunEventLabel } from "./run-presentation";
 import { logCheckOf, substepFactsOf, type SubstepFacts } from "./substep-row";
@@ -22,6 +22,7 @@ export interface TranscriptActivity {
 }
 
 export interface TranscriptAttempt {
+  readonly presentation?: StepPresentation;
   readonly attempt: number;
   readonly stepEventId: string;
   readonly startedEventId: string;
@@ -33,6 +34,7 @@ export interface TranscriptAttempt {
 }
 
 export interface TranscriptStep {
+  readonly capturedPlan: boolean;
   readonly stepId: string;
   readonly position: number;
   readonly title: string;
@@ -71,10 +73,13 @@ export interface RunTimelineStep {
 export function projectTranscript(
   events: readonly RunEvent[],
   planSteps: readonly TranscriptPlanStep[] = [],
+  presentations: readonly StepPresentation[] = [],
 ): readonly TranscriptStep[] {
   const ordered = [...events].sort((left, right) => left.sequence - right.sequence);
   const stepSnapshots = new Map<string, { position: number; title: string; stepType: string; enabled: boolean }>();
   const attempts = new Map<string, MutableAttempt>();
+  const plannedIds = new Set(planSteps.map(step => step.id));
+  const byEvent = new Map(presentations.map(item => [item.eventId, item]));
 
   for (const step of planSteps) {
     stepSnapshots.set(step.id, {
@@ -90,7 +95,7 @@ export function projectTranscript(
     if (event.kind === "step.state" && stepId && event.attempt !== null) {
       const step = readStepSnapshot(event.safePayload);
       if (!step) continue;
-      stepSnapshots.set(stepId, step);
+      if (!plannedIds.has(stepId)) stepSnapshots.set(stepId, step);
       const key = attemptKey(stepId, event.attempt);
       const current = attempts.get(key) ?? {
         attempt: event.attempt, stepEventId: event.eventId, startedEventId: event.eventId,
@@ -107,6 +112,9 @@ export function projectTranscript(
         current.completedReplayOffsetMs = event.replayOffsetMs;
       }
       current.outcome = event.type === "STARTED" ? "STARTED" : event.outcome;
+      const presentation = byEvent.get(event.eventId);
+      current.presentation = event.type === "SKIPPED" && event.outcome === "SKIPPED"
+        && presentation?.stepId === stepId && presentation.attempt === event.attempt ? presentation : undefined;
       attempts.set(key, current);
       continue;
     }
@@ -146,11 +154,13 @@ export function projectTranscript(
   return [...stepSnapshots.entries()]
     .map(([stepId, snapshot]) => ({
       stepId,
+      capturedPlan: plannedIds.has(stepId),
       ...snapshot,
       attempts: [...attempts.entries()]
         .filter(([key]) => key.startsWith(`${stepId}:`))
         .map(([, attempt]) => ({
           attempt: attempt.attempt,
+          ...(attempt.presentation ? { presentation: attempt.presentation } : {}),
           stepEventId: attempt.stepEventId,
           startedEventId: attempt.startedEventId,
           outcome: attempt.outcome,
@@ -161,18 +171,11 @@ export function projectTranscript(
         }))
         .sort((left, right) => left.attempt - right.attempt),
     }))
-    .sort((left, right) => left.position - right.position || left.stepId.localeCompare(right.stepId));
+    .sort((left, right) => Number(right.capturedPlan) - Number(left.capturedPlan) || left.position - right.position || left.stepId.localeCompare(right.stepId));
 }
 
-/**
- * Customer-facing video timeline derived from the canonical transcript.
- *
- * A step's start offset is its stable jump point. Its completed outcome turns
- * that point into an achievement stamp; retries collapse to the latest attempt
- * so the replay never invents a second source of Run truth.
- */
-export function projectRunTimeline(events: readonly RunEvent[]): readonly RunTimelineStep[] {
-  return projectTranscript(events).flatMap((step) => {
+export function projectRunTimeline(events: readonly RunEvent[], planSteps: readonly TranscriptPlanStep[] = []): readonly RunTimelineStep[] {
+  return projectTranscript(events, planSteps).flatMap((step) => {
     const attempt = step.attempts.at(-1);
     if (!attempt || attempt.replayOffsetMs === null || attempt.outcome === null || attempt.outcome === "SKIPPED") return [];
     const activity = attempt.activities.at(-1);
@@ -191,6 +194,7 @@ export function projectRunTimeline(events: readonly RunEvent[]): readonly RunTim
 }
 
 interface MutableAttempt {
+  presentation?: StepPresentation;
   attempt: number;
   stepEventId: string;
   startedEventId: string;

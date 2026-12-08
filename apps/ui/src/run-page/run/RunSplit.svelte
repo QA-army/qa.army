@@ -42,7 +42,7 @@
   .run-split { display: grid; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
   .run-split--vertical { grid-template-columns: minmax(0, calc(var(--split-size) - .5px)) 1px minmax(0, 1fr); }
   /* The recording is a hero banner, so its row is as tall as the picture. Diagnostics take the rest. */
-  .run-split--horizontal { grid-template-rows: auto 1px minmax(0, 1fr); }
+  .run-split--horizontal { grid-template-rows: minmax(0, calc(var(--split-size) - .5px)) 1px minmax(0, 1fr); }
   .run-split__pane { min-width: 0; min-height: 0; overflow: auto; }
   .run-split__divider { position: relative; z-index: 1; background: var(--line-soft); touch-action: none; outline-offset: 1px; }
   .run-split--vertical > .run-split__divider { cursor: col-resize; }
