@@ -246,8 +246,8 @@ try {
     directory: fixtureRoot, contextDirectory, api, target, workspaceId, projectId, accountId: account.id, html: reviewedHtml, request,
   });
   const accountCoverage = [];
-  for (const row of delivery.runs) {
-    const evidence = await verifyRun(row, delivery.candidate, "diff-"+row.kind, "passed", ["screenshot", "transcript", "video"]);
+  for (const [index, row] of delivery.runs.entries()) {
+    const evidence = await verifyRun(row, delivery.candidate, "diff-"+row.kind, "passed", index === 0 ? ["screenshot", "transcript", "video"] : ["screenshot", "trace", "trace", "transcript", "video"]);
     accountCoverage.push(evidence);
   }
   assert.equal(accountCoverage[0].accountId, account.id);

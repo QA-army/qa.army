@@ -118,7 +118,7 @@
       const outcome = step.attempts.at(-1)?.outcome;
       if (outcome === 'PASSED' || outcome === 'FAILED' || outcome === 'ERROR' || outcome === 'CANCELLED' || outcome === 'SKIPPED') settled += 1;
       if (outcome === 'FAILED' || outcome === 'ERROR') issue = true;
-      if (outcome === 'STARTED') current = index + 1;
+      if (outcome === 'STARTED') current = step.position;
     });
     const total = counted.length;
     const known = page.capturedPlan !== false || terminal;
@@ -141,7 +141,7 @@
   let resolvedMediaKind = $derived<'browser' | 'native' | 'unknown'>(
     mediaKind === 'browser' || mediaKind === 'native' ? mediaKind
       : strictTruth ? projectRunMediaKind(events, mediaAttempt)
-        : (client.loadScreengraph ? 'browser' : projectRunMediaKind(events, mediaAttempt)),
+        : (projectRunMediaKind(events, mediaAttempt) === 'native' ? 'native' : 'browser'),
   );
   let liveViewReady = $derived(run ? (strictTruth ? projectRunActivity(run, events).liveViewReady : events.some(event => (event.kind === 'browser.state' || event.kind === 'device.state') && event.type === 'LIVE_VIEW_READY')) : false);
   let timeline = $derived(projectRunTimeline(events, test?.steps));
@@ -355,7 +355,7 @@
             {:else if summaryRecording?.url}
               <div class="run-recording-attachment">
                 <span class="run-recording-attachment__file">
-                  <span>{resolvedNativeDevice ? `${resolvedNativeDevice.platform === 'ios' ? 'iOS' : 'Android'} recording` : resolvedMediaKind === 'browser' ? 'Full-Chrome recording' : 'Run recording'}</span>
+                  <span>{resolvedNativeDevice ? `${resolvedNativeDevice.platform === 'ios' ? 'iOS' : resolvedNativeDevice.platform === 'desktop' ? 'Desktop' : 'Android'} recording` : resolvedMediaKind === 'browser' ? 'Full-Chrome recording' : 'Run recording'}</span>
                   <small>{summaryRecording.mediaType === 'video/webm' ? 'WebM' : 'MP4'}</small>
                 </span>
                 <span class="run-evidence-actions">
