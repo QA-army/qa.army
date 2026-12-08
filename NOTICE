@@ -1,0 +1,24 @@
+QA.army (Self-Hosted) — Third-Party Attribution Notices
+Copyright (c) 2026 QA.army.
+
+First-party code in the root workspace (`QA-army/qa.army`), `bench/`, and
+`packages/hermes/` is licensed under the GNU Affero General Public License v3.0
+only (`AGPL-3.0-only`; see LICENSE). Subpackages carrying an explicit `MIT`
+license in their `package.json` (`apps/*`, `packages/cli`, `packages/contracts`,
+`packages/platform-contracts`, `packages/receipt`, `packages/runner`,
+`packages/workflow`) retain the MIT License.
+
+This product includes software developed at TesterArmy, Inc.
+(https://tester.army), distributed under the Apache License, Version 2.0:
+
+  e2e (@e2e-dev/core, @e2e-dev/web)
+  Copyright 2026 TesterArmy, Inc.
+
+Additional open-source components used or packaged by this workspace retain
+their respective licenses (see docs/third-party-notices.md):
+
+- @modelcontextprotocol/server — Apache-2.0
+- Playwright / playwright-core — Apache-2.0 (Copyright Microsoft Corporation)
+- Temporal (@temporalio/*, temporalio/* images) — MIT (Copyright Temporal Technologies Inc.)
+- Midscene (@midscene/web) — MIT
+- OpenDeviceRouter — MIT (Copyright 2026 QA.army)
