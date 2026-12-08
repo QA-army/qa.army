@@ -25,28 +25,22 @@ CREATE TABLE IF NOT EXISTS qa_memory (
   id text NOT NULL,
   revision bigint NOT NULL CHECK (revision > 0),
   document jsonb NOT NULL,
-  PRIMARY KEY (workspace_id, id, revision),
   FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
 );
 DO $$
 DECLARE pk_name text;
 BEGIN
   IF EXISTS (
-    SELECT 1 FROM pg_attribute a
-    JOIN pg_class c ON c.oid = a.attrelid
-    JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary
-    WHERE c.relname = 'qa_memory' AND a.attname = 'project_id' AND a.attnum = ANY(i.indkey)
+    SELECT 1 FROM pg_constraint WHERE conrelid = 'qa_memory'::regclass AND contype = 'p'
   ) THEN
     SELECT conname INTO pk_name FROM pg_constraint WHERE conrelid = 'qa_memory'::regclass AND contype = 'p';
     IF pk_name IS NOT NULL THEN
       EXECUTE format('ALTER TABLE qa_memory DROP CONSTRAINT %I', pk_name);
     END IF;
-    ALTER TABLE qa_memory ALTER COLUMN project_id DROP NOT NULL;
-    ALTER TABLE qa_memory ADD PRIMARY KEY (workspace_id, id, revision);
-  ELSE
-    ALTER TABLE qa_memory ALTER COLUMN project_id DROP NOT NULL;
   END IF;
+  ALTER TABLE qa_memory ALTER COLUMN project_id DROP NOT NULL;
 END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS qa_memory_scope_uidx ON qa_memory (workspace_id, COALESCE(project_id, ''), id, revision);
 CREATE TABLE IF NOT EXISTS qa_runs (
   run_id text PRIMARY KEY,
   attempt_id text NOT NULL UNIQUE,
@@ -86,28 +80,22 @@ CREATE TABLE IF NOT EXISTS qa_test_accounts (
   id text NOT NULL,
   document jsonb NOT NULL,
   revoked boolean NOT NULL DEFAULT false,
-  PRIMARY KEY (workspace_id, id),
   FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
 );
 DO $$
 DECLARE pk_name text;
 BEGIN
   IF EXISTS (
-    SELECT 1 FROM pg_attribute a
-    JOIN pg_class c ON c.oid = a.attrelid
-    JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary
-    WHERE c.relname = 'qa_test_accounts' AND a.attname = 'project_id' AND a.attnum = ANY(i.indkey)
+    SELECT 1 FROM pg_constraint WHERE conrelid = 'qa_test_accounts'::regclass AND contype = 'p'
   ) THEN
     SELECT conname INTO pk_name FROM pg_constraint WHERE conrelid = 'qa_test_accounts'::regclass AND contype = 'p';
     IF pk_name IS NOT NULL THEN
       EXECUTE format('ALTER TABLE qa_test_accounts DROP CONSTRAINT %I', pk_name);
     END IF;
-    ALTER TABLE qa_test_accounts ALTER COLUMN project_id DROP NOT NULL;
-    ALTER TABLE qa_test_accounts ADD PRIMARY KEY (workspace_id, id);
-  ELSE
-    ALTER TABLE qa_test_accounts ALTER COLUMN project_id DROP NOT NULL;
   END IF;
+  ALTER TABLE qa_test_accounts ALTER COLUMN project_id DROP NOT NULL;
 END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS qa_test_accounts_scope_uidx ON qa_test_accounts (workspace_id, COALESCE(project_id, ''), id);
 -- Group membership follows a saved Test across its immutable revisions.
 CREATE TABLE IF NOT EXISTS qa_test_groups (
   workspace_id text NOT NULL,

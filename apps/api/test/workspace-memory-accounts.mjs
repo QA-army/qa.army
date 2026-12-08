@@ -177,8 +177,54 @@ test("Workspace Memory and Test Accounts share across Projects while isolating P
     assert.equal(run.state, "queued");
   }
 
-  // 3. Cross-Workspace access is rejected with 404.
+  // 3. Cross-scope Memory ID collision returns 409 Conflict (never 500).
+  await req("PUT", ws + "/projects/" + projectA.id + "/memory/" + wsMem.id + "/versions/1", 409, {
+    ...wsMem,
+    projectId: projectA.id,
+    scope: "project",
+  });
+  await req("PUT", ws + "/memory/" + projAMem.id + "/versions/1", 409, {
+    id: projAMem.id,
+    workspaceId,
+    scope: "workspace",
+    revision: 1,
+    state: "approved",
+    text: projAMem.text,
+    sources: [],
+  });
+
+  // 4. Cross-Workspace access is rejected with 404.
   await otherReq("GET", ws + "/memory", 404);
   await otherReq("GET", ws + "/test-accounts", 404);
   await otherReq("DELETE", ws + "/test-accounts/" + wsAccountId, 404);
+});
+
+test("schema.sql upgrades legacy schemas where two Projects share Memory or Test Account IDs", async (t) => {
+  const pglite = new PGlite();
+  t.after(async () => {
+    await pglite.close();
+  });
+  await pglite.exec(`
+    CREATE TABLE qa_workspaces (id text PRIMARY KEY, document jsonb NOT NULL);
+    CREATE TABLE qa_projects (workspace_id text REFERENCES qa_workspaces(id), id text NOT NULL, document jsonb NOT NULL, PRIMARY KEY (workspace_id, id));
+    CREATE TABLE qa_tests (workspace_id text NOT NULL, project_id text NOT NULL, id text NOT NULL, revision bigint NOT NULL CHECK (revision > 0), document jsonb NOT NULL, PRIMARY KEY (workspace_id, project_id, id, revision), FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id));
+    CREATE TABLE qa_memory (workspace_id text NOT NULL REFERENCES qa_workspaces(id), project_id text NOT NULL, id text NOT NULL, revision bigint NOT NULL CHECK (revision > 0), document jsonb NOT NULL, PRIMARY KEY (workspace_id, project_id, id, revision), FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id));
+    CREATE TABLE qa_test_accounts (workspace_id text NOT NULL REFERENCES qa_workspaces(id), project_id text NOT NULL, id text NOT NULL, document jsonb NOT NULL, revoked boolean NOT NULL DEFAULT false, PRIMARY KEY (workspace_id, project_id, id), FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id));
+    INSERT INTO qa_workspaces(id, document) VALUES ('wsp_1', '{"id":"wsp_1","name":"Legacy"}');
+    INSERT INTO qa_projects(workspace_id, id, document) VALUES
+      ('wsp_1', 'prj_a', '{"id":"prj_a","workspaceId":"wsp_1","name":"A","origin":"https://a.example.test"}'),
+      ('wsp_1', 'prj_b', '{"id":"prj_b","workspaceId":"wsp_1","name":"B","origin":"https://b.example.test"}');
+    INSERT INTO qa_memory(workspace_id, project_id, id, revision, document) VALUES
+      ('wsp_1', 'prj_a', 'shared-mem', 1, '{"id":"shared-mem","workspaceId":"wsp_1","projectId":"prj_a","revision":1,"state":"approved","text":"A","sources":[]}'),
+      ('wsp_1', 'prj_b', 'shared-mem', 1, '{"id":"shared-mem","workspaceId":"wsp_1","projectId":"prj_b","revision":1,"state":"approved","text":"B","sources":[]}');
+    INSERT INTO qa_test_accounts(workspace_id, project_id, id, document) VALUES
+      ('wsp_1', 'prj_a', 'shared-acct', '{"id":"shared-acct","workspaceId":"wsp_1","projectId":"prj_a","name":"A"}'),
+      ('wsp_1', 'prj_b', 'shared-acct', '{"id":"shared-acct","workspaceId":"wsp_1","projectId":"prj_b","name":"B"}');
+  `);
+
+  const store = await openStore({ pglite });
+  const { rows: memRows } = await store.query("SELECT project_id FROM qa_memory WHERE workspace_id='wsp_1' AND id='shared-mem' ORDER BY project_id");
+  const { rows: acctRows } = await store.query("SELECT project_id FROM qa_test_accounts WHERE workspace_id='wsp_1' AND id='shared-acct' ORDER BY project_id");
+  assert.deepEqual(memRows.map((r) => r.project_id), ["prj_a", "prj_b"]);
+  assert.deepEqual(acctRows.map((r) => r.project_id), ["prj_a", "prj_b"]);
 });

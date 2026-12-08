@@ -168,9 +168,10 @@
         {#if reviewSkills}<p class="skill-text">{head.text}</p>{:else}<h4>{head.text}</h4>{/if}
         <p>{head.state === 'proposed' ? 'Needs review' : head.state === 'approved' ? 'Approved' : head.state === 'archived' ? 'Archived' : 'Superseded'} · revision {head.revision}</p>
         {#if head.provenance}
-          {@const provProject = head.projectId ?? tests.find((t) => t.id === head.provenance?.testId && t.revision === head.provenance?.testRevision)?.projectId ?? project?.id ?? null}
+          {@const matchingTests = tests.filter((t) => t.id === head.provenance?.testId && t.revision === head.provenance?.testRevision)}
+          {@const provProject = head.projectId ?? (head.provenance.runId ? runs.find((r) => r.runId === head.provenance?.runId)?.projectId ?? null : null) ?? (matchingTests.length === 1 ? matchingTests[0]!.projectId : null)}
           {#if reviewSkills}
-            {@const source = tests.find((test) => test.id === head.provenance?.testId && test.revision === head.provenance?.testRevision)}
+            {@const source = provProject ? matchingTests.find((test) => test.projectId === provProject) : undefined}
             <details><summary>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</summary>
               {#if source}<p>{source.name}</p><ol>{#each source.steps as step}<li>{step.label}</li>{/each}</ol>{/if}
             </details>

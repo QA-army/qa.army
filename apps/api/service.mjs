@@ -99,14 +99,14 @@ const versions = {
 const eligibleMemory = `m.document->>'state'='approved'
   AND NOT EXISTS (
     SELECT 1 FROM qa_memory newer WHERE newer.workspace_id=m.workspace_id
+      AND COALESCE(newer.project_id,'')=COALESCE(m.project_id,'')
       AND newer.id=m.id AND newer.revision>m.revision
       AND newer.document->>'state' IN ('approved','archived','superseded')
   )`;
 
 async function validateMemoryWrite(db, p, body, workspaceScoped = false) {
-  if (workspaceScoped) {
-    await workspace(db, p, true);
-  } else {
+  await workspace(db, p, true);
+  if (!workspaceScoped) {
     // Admission takes the matching shared lock so archiving and new admissions have a stable order.
     await db.query("SELECT id FROM qa_projects WHERE workspace_id=$1 AND id=$2 FOR UPDATE", scopeOf(p));
   }
@@ -176,8 +176,10 @@ async function saveWorkspaceMemory(db, p, body) {
   await validateMemoryWrite(db, p, body, true);
   await db.query("INSERT INTO qa_memory(workspace_id,project_id,id,revision,document) VALUES($1,NULL,$2,$3,$4) ON CONFLICT DO NOTHING",
     [p.workspaceId, body.id, body.revision, JSON.stringify(body)]);
-  const { document } = await first(db, "SELECT document FROM qa_memory WHERE workspace_id=$1 AND project_id IS NULL AND id=$2 AND revision=$3",
+  const saved = await first(db, "SELECT document FROM qa_memory WHERE workspace_id=$1 AND project_id IS NULL AND id=$2 AND revision=$3",
     [p.workspaceId, body.id, body.revision]);
+  if (!saved) throw conflict("This Memory ID belongs to another scope in this Workspace.");
+  const { document } = saved;
   if (!isDeepStrictEqual(body, document)) throw conflict("This revision already identifies different immutable content.");
   return document;
 }
@@ -201,7 +203,9 @@ async function saveVersion(db, p, body, type) {
   }
   const keys = [...scopeOf(p), body.id, body.revision];
   await db.query("INSERT INTO " + table + "(workspace_id,project_id,id,revision,document) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [...keys, JSON.stringify(body)]);
-  const { document } = await first(db, "SELECT document FROM " + table + " WHERE " + belongs + " AND id=$3 AND revision=$4", keys);
+  const saved = await first(db, "SELECT document FROM " + table + " WHERE " + belongs + " AND id=$3 AND revision=$4", keys);
+  if (!saved) throw conflict("This revision already identifies different immutable content.");
+  const { document } = saved;
   if (!isDeepStrictEqual(body, document)) throw conflict("This revision already identifies different immutable content.");
   if (type === "TestVersion") {
     await db.query(`INSERT INTO qa_test_group_memberships(workspace_id,project_id,test_id,group_id)
@@ -396,6 +400,7 @@ export function operations(store, workspaceId, env) {
       matchScope(body, p, { ...projectScope, id: "accountId" });
       if (body.scope === "workspace") throw invalid("Project Test Accounts cannot use workspace scope.");
       return store.transaction(async db => {
+        await workspace(db, p, true);
         const { origin } = await project(db, p);
         const login = parsedUrl(body.loginUrl);
         const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(login.hostname);
@@ -403,11 +408,14 @@ export function operations(store, workspaceId, env) {
           body.allowedOrigins.length !== 1 || body.allowedOrigins[0] !== origin) {
           throw invalid("The login URL and approved origin must match the registered Project. HTTPS is required outside loopback.");
         }
+        const other = await first(db, "SELECT project_id FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2 AND (project_id IS NULL OR project_id<>$3)",
+          [p.workspaceId, p.accountId, p.projectId]);
+        if (other) throw conflict("This ID already identifies different immutable account metadata.");
         await db.query("INSERT INTO qa_test_accounts(workspace_id,project_id,id,document) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
           [...scopeOf(p), p.accountId, JSON.stringify(body)]);
-        const row = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2",
-          [p.workspaceId, p.accountId]);
-        if (!row || row.project_id !== p.projectId || !isDeepStrictEqual(row.document, body)) {
+        const row = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
+          [p.workspaceId, p.projectId, p.accountId]);
+        if (!row || !isDeepStrictEqual(row.document, body)) {
           throw conflict("This ID already identifies different immutable account metadata.");
         }
         return { ...row.document, revoked: row.revoked };
@@ -419,18 +427,21 @@ export function operations(store, workspaceId, env) {
         throw invalid("Workspace Test Accounts cannot specify a Project scope.");
       }
       return store.transaction(async db => {
-        await workspace(db, p);
+        await workspace(db, p, true);
         const login = parsedUrl(body.loginUrl);
         const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(login.hostname);
         if (login.search || login.hash || (login.protocol !== "https:" && !loopback) ||
           body.allowedOrigins.length !== 1 || body.allowedOrigins[0] !== login.origin) {
           throw invalid("The login URL and approved origin must match. HTTPS is required outside loopback.");
         }
+        const other = await first(db, "SELECT project_id FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2 AND project_id IS NOT NULL",
+          [p.workspaceId, p.accountId]);
+        if (other) throw conflict("This ID already identifies different immutable account metadata.");
         await db.query("INSERT INTO qa_test_accounts(workspace_id,project_id,id,document) VALUES ($1,NULL,$2,$3) ON CONFLICT DO NOTHING",
           [p.workspaceId, p.accountId, JSON.stringify(body)]);
-        const row = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND id=$2",
+        const row = await first(db, "SELECT project_id,document,revoked FROM qa_test_accounts WHERE workspace_id=$1 AND project_id IS NULL AND id=$2",
           [p.workspaceId, p.accountId]);
-        if (!row || row.project_id !== null || !isDeepStrictEqual(row.document, body)) {
+        if (!row || !isDeepStrictEqual(row.document, body)) {
           throw conflict("This ID already identifies different immutable account metadata.");
         }
         return { ...row.document, revoked: row.revoked };
