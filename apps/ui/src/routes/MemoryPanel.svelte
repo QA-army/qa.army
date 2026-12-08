@@ -14,6 +14,7 @@
   let tests = $state<TestVersion[]>([]);
   let runs = $state<Run[]>([]);
   let pending = $state(true);
+  let loaded = $state(false);
   let busy = $state(false);
   let problem = $state('');
   let message = $state('');
@@ -48,7 +49,7 @@
   const matchingRuns = $derived(runs.filter((run) => run.admission.testId === selected?.id && run.admission.testRevision === selected?.revision));
 
   async function reload() {
-    pending = true;
+    if (!loaded) pending = true;
     try {
       if (project) {
         [memories, tests, runs] = await Promise.all([
@@ -65,7 +66,7 @@
         tests = testLists.flat();
         runs = runLists.flat();
       }
-    } finally { pending = false; }
+    } finally { pending = false; loaded = true; }
   }
   async function act(operation: () => Promise<void>) {
     if (busy) return;
@@ -113,7 +114,7 @@
 
 <section class="memory panel" aria-labelledby="project-memory-heading">
   <header class="panel__head"><h3 id="project-memory-heading">{project ? 'Memory' : 'Workspace Memory'}</h3>
-    <button type="button" disabled={busy} onclick={() => void act(reload)}>Refresh Memory</button></header>
+    <button type="button" disabled={busy} onclick={() => void act(async () => { await reload(); message = 'Memory refreshed.'; })}>Refresh Memory</button></header>
   <nav aria-label="Memory views">
     <a href={viewHref(false)} onclick={follow} aria-current={!reviewSkills ? 'page' : undefined}>Facts</a>
     <a href={viewHref(true)} onclick={follow} aria-current={reviewSkills ? 'page' : undefined}>Skill review</a>
@@ -121,40 +122,6 @@
   {#if problem}<p role="alert">{problem}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if pending}<p role="status">Loading Memory…</p>{:else}
-    {#if !reviewSkills}
-    <form onsubmit={(e) => { e.preventDefault(); void act(propose); }}>
-      <label>Scope
-        <select value={targetScope} onchange={(e) => { selectedScope = e.currentTarget.value as 'workspace' | 'project'; }}>
-          <option value="workspace">Workspace (shared across all Projects)</option>
-          {#if project || availableProjects.length}
-            <option value="project">{project ? `Project (${project.name})` : 'Specific Project'}</option>
-          {/if}
-        </select>
-      </label>
-      {#if !project && targetScope === 'project'}
-        <label>Project
-          <select bind:value={targetProjectId} required>
-            <option value="">Choose a Project</option>
-            {#each availableProjects as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
-          </select>
-        </label>
-      {/if}
-      <label>Proposed fact <textarea bind:value={factText} required rows="2"></textarea></label>
-      <label>Source Test
-        <select bind:value={sourceTest} onchange={() => { sourceRun = ''; }} required>
-          <option value="">Choose a saved Test revision</option>
-          {#each tests as test}<option value={testKey(test)}>{project ? test.name : `${projectName(test.projectId)} · ${test.name}`} · revision {test.revision}</option>{/each}
-        </select>
-      </label>
-      {#if matchingRuns.length}
-        <label>Source Run <select bind:value={sourceRun}><option value="">Test only</option>
-          {#each matchingRuns as run}<option value={run.runId}>{run.runId} · {run.state}</option>{/each}
-        </select></label>
-      {/if}
-      <button type="submit" disabled={busy || !selected || !factText.trim() || (!project && targetScope === 'project' && !targetProjectId)}>Propose fact</button>
-    </form>
-    {#if !tests.length}<p>Save a Test to use it as the source of a fact.</p>{/if}
-    {/if}
     {#if !records.length}<p>{reviewSkills ? 'No skills have been proposed yet.' : 'No Memory yet.'}</p>{/if}
     {#if project && records.some((r) => r.approved) && latestTests.length}
       <label>{reviewSkills ? 'Test for approved skills' : 'Test for approved facts'} <select bind:value={pinTest}><option value="">Choose a Test</option>
@@ -213,6 +180,40 @@
         </details>
       </article>
     {/each}
+    {#if !reviewSkills}
+    <form onsubmit={(e) => { e.preventDefault(); void act(propose); }}>
+      <label>Scope
+        <select value={targetScope} onchange={(e) => { selectedScope = e.currentTarget.value as 'workspace' | 'project'; }}>
+          <option value="workspace">Workspace (shared across all Projects)</option>
+          {#if project || availableProjects.length}
+            <option value="project">{project ? `Project (${project.name})` : 'Specific Project'}</option>
+          {/if}
+        </select>
+      </label>
+      {#if !project && targetScope === 'project'}
+        <label>Project
+          <select bind:value={targetProjectId} required>
+            <option value="">Choose a Project</option>
+            {#each availableProjects as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+          </select>
+        </label>
+      {/if}
+      <label>Proposed fact <textarea bind:value={factText} required rows="2"></textarea></label>
+      <label>Source Test
+        <select bind:value={sourceTest} onchange={() => { sourceRun = ''; }} required>
+          <option value="">Choose a saved Test revision</option>
+          {#each tests as test}<option value={testKey(test)}>{project ? test.name : `${projectName(test.projectId)} · ${test.name}`} · revision {test.revision}</option>{/each}
+        </select>
+      </label>
+      {#if matchingRuns.length}
+        <label>Source Run <select bind:value={sourceRun}><option value="">Test only</option>
+          {#each matchingRuns as run}<option value={run.runId}>{run.runId} · {run.state}</option>{/each}
+        </select></label>
+      {/if}
+      <button type="submit" disabled={busy || !selected || !factText.trim() || (!project && targetScope === 'project' && !targetProjectId)}>Propose fact</button>
+    </form>
+    {#if !tests.length}<p>Save a Test to use it as the source of a fact.</p>{/if}
+    {/if}
   {/if}
 </section>
 <style>
@@ -227,5 +228,6 @@
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .6rem; }
   article p, article h4 { margin-block: .3rem; overflow-wrap: anywhere; }
   article a { display: block; overflow-wrap: anywhere; }
-  textarea, select { width: 100%; min-width: 0; }
+  textarea, select, button { width: 100%; min-width: 0; border-radius: 0; }
+  button { width: auto; }
 </style>
