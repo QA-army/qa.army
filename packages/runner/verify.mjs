@@ -8,7 +8,6 @@ import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeRun, getAdapter } from "./index.js";
-import { projectE2eSubsteps } from "./e2e-substeps.js";
 import { getConfiguredAdapters, readLocalModel } from "./registry.js";
 import { verifyAccountMedia } from "./verify-account-media.mjs";
 import { verifyTestAccount } from "./verify-test-account.mjs";
@@ -51,15 +50,8 @@ try {
   assert.equal(result.state, "passed", JSON.stringify(result.steps));
   assert.equal(result.cleanupState, "complete");
   assert.equal(events.length, 1);
-  assert.equal(result.steps[0].substeps, undefined, "Step.substeps emission is deferred until main schema lands");
-  const projectedSubsteps = projectE2eSubsteps(first.id, [], {
-    navigatedUrl: origin,
-    expectation: first.expectedText,
-    observed: "Expected text was visible.",
-    passed: true,
-  });
-  assert.ok(projectedSubsteps.length >= 2, "Expected structured e2e substeps");
-  assert.ok(projectedSubsteps.some(s => s.tag === "check" && s.expectation === first.expectedText));
+  assert.ok(result.steps[0].substeps?.length >= 2, "Expected structured e2e substeps on Step");
+  assert.ok(result.steps[0].substeps.some(s => s.tag === "check" && s.expectation === first.expectedText));
   const consoleArtifact = result.evidence.find(file => file.descriptor.id === "console" && file.descriptor.kind === "trace");
   const networkArtifact = result.evidence.find(file => file.descriptor.id === "network" && file.descriptor.kind === "trace");
   assert.ok(consoleArtifact, "Expected console.ndjson evidence artifact");
