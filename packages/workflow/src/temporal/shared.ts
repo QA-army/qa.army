@@ -43,6 +43,8 @@ export const BUG_HUNT_WORKFLOW_TYPE = 'BugHuntWorkflow';
 export const SCOUT_COORDINATOR_WORKFLOW_TYPE = 'ScoutCoordinatorWorkflow';
 export const RUN_SCOUT_WORKFLOW_TYPE = 'RunScoutWorkflow';
 export const PRCHECK_HERMES_PLAN_PATCH = 'prcheck-hermes-plan';
+export const PRCHECK_HERMES_CONTROL_QUEUE_PATCH = 'prcheck-hermes-control-queue';
+export const PRCHECK_DYNAMIC_EXPLORE_PATCH = 'prcheck-dynamic-explore';
 
 /** Periodic ODR orphaned-session sweep workflow and schedule ID (ADR-003 / ADR-005). */
 export const ODR_SWEEP_WORKFLOW_TYPE = 'odrSessionSweepWorkflow';

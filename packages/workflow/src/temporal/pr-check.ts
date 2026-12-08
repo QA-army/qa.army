@@ -16,9 +16,10 @@
 import { CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
 import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
+import type { DiscoveryExecutionResult, DiscoveryRunInput, DiscoveryRunWorkflow, ExploreFindingRecord, ObservedExploreStep } from './discovery-run.ts';
 import { baseVerificationId, type DynamicSubject, type DynamicValidation, validateDynamic } from './dynamic-validation.ts';
 import type { PrCheckActivities } from './pr-check-activities.ts';
-import { PRIORITY, PRCHECK_HERMES_PLAN_PATCH, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
+import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, PRIORITY, PRCHECK_DYNAMIC_EXPLORE_PATCH, PRCHECK_HERMES_CONTROL_QUEUE_PATCH, PRCHECK_HERMES_PLAN_PATCH, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
 import { type PrCheckFixLink, requestVerifiedFixes, type VerifiedFixOptIn } from './verified-fix-trigger.ts';
 import type { testRunWorkflow } from './workflows.ts';
 
@@ -35,6 +36,21 @@ export interface PrCheckTest {
   /** The saved Test's revision (its updatedAt in the reference store): a Test changed since is not run. */
   revision: string;
   coverage: Coverage;
+}
+
+/** A bounded goal-directed `e2e explore` charter planned for Dynamic PR verification. */
+export interface PrCheckExploreGoal {
+  id: string;
+  goal: string;
+  startRoute?: string;
+  acceptanceCriteria: string[];
+  maxSteps?: number;
+  mode?: 'read-only' | 'guarded';
+  changeEvidence?: { file: string; why: string }[];
+}
+
+export interface PrCheckPlannerSkipped {
+  reason: string;
 }
 
 /** The parent's only argument. Its workflow ID is the verification's (prCheckWorkflowId). */
@@ -85,9 +101,11 @@ export interface PrCheckInput {
   /**
    * ADR-007: when true (behind PRCHECK_HERMES_PLAN_PATCH), the parent invokes `selectPrCheckTests`
    * (Hermes `planPrCheck` over API projection) to select Regression + Dynamic coverage and return
-   * `dynamicSubjects` directly inside the workflow rather than relying on legacy Bedrock pre-planning.
+   * `dynamicSubjects` or bounded `exploreGoals` directly inside the workflow.
    */
   planInWorkflow?: boolean;
+  /** Optional pre-supplied goal-directed explore charters (behind PRCHECK_DYNAMIC_EXPLORE_PATCH). */
+  exploreGoals?: PrCheckExploreGoal[];
 }
 
 /** A repeat delivery of the event that started the check (Signal-With-Start). */
@@ -196,6 +214,10 @@ export interface PrCheckItem {
   ended?: boolean;
   /** The Verified Fix job this FAILED item requested, when the Workspace opted in (verified-fix-trigger.ts). */
   fix?: PrCheckFixLink;
+  /** Observed exploration steps on a clean `e2e explore` pass, for promotion into a saved Regression Test. */
+  observedSteps?: readonly ObservedExploreStep[];
+  /** Candidate explorer issues that did not reproduce in a clean-session replay (advisory, never blocking). */
+  unconfirmedFindings?: readonly ExploreFindingRecord[];
 }
 
 export interface PrCheckSummary {
@@ -226,6 +248,8 @@ export interface PrCheckSummary {
   supersededBy?: PrSuperseded;
   /** The older parents this check signalled (input.supersedes): signalled false when one had already closed. */
   superseded?: { workflowId: string; signalled: boolean; detail: string | null }[];
+  /** Present when Hermes skipped Dynamic testing because the PR made no customer-facing UI change. */
+  plannerSkipped?: PrCheckPlannerSkipped;
 }
 
 /** What publishPrCheck reports back: Seat 2's GitHub check run, or the stub's refusal to claim one. */
@@ -249,6 +273,16 @@ const control = proxyActivities<PrCheckActivities>({
   taskQueue: RUNS_QUEUE,
   startToCloseTimeout: '1 minute',
   retry: { maximumAttempts: 5 },
+});
+
+/**
+ * ADR-007 2-queue separation: Hermes `planPrCheck` runs exclusively on `qa-army-control` (CONTROL_QUEUE),
+ * isolated from browser binaries and repository credentials.
+ */
+const hermesPlanControl = proxyActivities<Pick<PrCheckActivities, 'selectPrCheckTests'>>({
+  taskQueue: CONTROL_QUEUE,
+  startToCloseTimeout: '5 minutes',
+  retry: { maximumAttempts: 3 },
 });
 
 /**
@@ -322,9 +356,14 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   let dynamicValidation: DynamicValidation | undefined;
   // Only a check that carries Dynamic subjects records the marker, so other new histories stay as L1's.
   let differential = (input.dynamicSubjects?.length ?? 0) > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH);
+  let tests = input.tests;
+  let resolvedDynamicSubjects = input.dynamicSubjects;
+  let exploreGoals: PrCheckExploreGoal[] = input.exploreGoals ?? [];
+  let plannerSkipped: PrCheckPlannerSkipped | undefined;
   const summarize = (phase: PrCheckPhase, list: PrCheckItem[] = items): PrCheckSummary => {
     const ended = list.filter((i) => i.ended);
-    const aggregate = aggregateStatus((phase === 'TERMINAL' ? list : ended).map((i) => i.status));
+    const skippedPass = Boolean(plannerSkipped) && list.length === 0 && exploreGoals.length === 0;
+    const aggregate: RunStatus = skippedPass ? 'PASSED' : aggregateStatus((phase === 'TERMINAL' ? list : ended).map((i) => i.status));
     return {
       phase,
       ended: ended.length,
@@ -345,14 +384,15 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
       ...(dynamicValidation ? { dynamicValidation } : {}),
       ...(supersededBy && supersession ? { supersededBy } : {}),
       ...(superseded.length > 0 ? { superseded } : {}),
+      ...(plannerSkipped ? { plannerSkipped } : {}),
     };
   };
 
   // ADR-007 Seam: Seat 4's planPrCheck activity runs selection inside the parent when requested.
-  let tests = input.tests;
-  let resolvedDynamicSubjects = input.dynamicSubjects;
   if (input.planInWorkflow === true && patched(PRCHECK_HERMES_PLAN_PATCH)) {
-    const planned = await control.selectPrCheckTests({ check: input, target });
+    const planned = patched(PRCHECK_HERMES_CONTROL_QUEUE_PATCH)
+      ? await hermesPlanControl.selectPrCheckTests({ check: input, target })
+      : await control.selectPrCheckTests({ check: input, target });
     tests = planned.tests;
     if (planned.dynamicSubjects !== undefined) {
       resolvedDynamicSubjects = planned.dynamicSubjects;
@@ -360,7 +400,10 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
         differential = true;
       }
     }
+    if (planned.exploreGoals !== undefined) exploreGoals = planned.exploreGoals;
+    if (planned.plannerSkipped !== undefined) plannerSkipped = planned.plannerSkipped;
   }
+  const dynamicExplore = (exploreGoals.length > 0 || Boolean(plannerSkipped)) && patched(PRCHECK_DYNAMIC_EXPLORE_PATCH);
 
   // The differential base side: each subject's Dynamic Test, once, on the base preview (a base preview is required).
   const baseCheck: PrCheckInput | null = differential && input.baseSha && input.basePreviewUrl && resolvedDynamicSubjects
@@ -372,15 +415,24 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
 
   // Over the cap: the whole check is refused up front, every Test named, none dropped and none run.
   // Head plus base Runs count: a base Run takes a slot like any other.
-  if (tests.length + baseTests.length > PR_CHECK_MAX_TESTS) {
+  const totalRequested = tests.length + baseTests.length + (dynamicExplore ? exploreGoals.length : 0);
+  if (totalRequested > PR_CHECK_MAX_TESTS) {
     const why = baseTests.length > 0
       ? `TOO_MANY_TESTS: ${tests.length} Tests selected plus ${baseTests.length} base Runs for Dynamic differential acceptance; one check runs at most ${PR_CHECK_MAX_TESTS}`
-      : `TOO_MANY_TESTS: ${tests.length} Tests selected; one check runs at most ${PR_CHECK_MAX_TESTS}`;
+      : `TOO_MANY_TESTS: ${totalRequested} Tests/goals selected; one check runs at most ${PR_CHECK_MAX_TESTS}`;
     for (const test of tests) {
       items.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: test.coverage, childWorkflowId: childWorkflowId(input.verificationId, test.testId, input.attempt) }, {
         reason: why,
         ended: true,
       }));
+    }
+    if (dynamicExplore) {
+      for (const goal of exploreGoals) {
+        items.push(emptyItem({ testId: goal.id, revision: target.headSha, coverage: 'dynamic', childWorkflowId: `${input.verificationId}/explore-${goal.id}/${input.attempt}` }, {
+          reason: why,
+          ended: true,
+        }));
+      }
     }
     const refused = summarize('TERMINAL');
     await control.publishPrCheck(refused);
@@ -390,6 +442,14 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   for (const test of tests) {
     const id = childWorkflowId(input.verificationId, test.testId, input.attempt);
     items.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: test.coverage, childWorkflowId: id }, { ended: false }));
+  }
+  const exploreItems: { goal: PrCheckExploreGoal; item: PrCheckItem }[] = [];
+  if (dynamicExplore) {
+    for (const goal of exploreGoals) {
+      const item = emptyItem({ testId: goal.id, revision: target.headSha, coverage: 'dynamic', childWorkflowId: `${input.verificationId}/explore-${goal.id}/${input.attempt}` }, { ended: false });
+      items.push(item);
+      exploreItems.push({ goal, item });
+    }
   }
   for (const test of baseTests) {
     baseItems.push(emptyItem({ testId: test.testId, revision: test.revision, coverage: 'dynamic', childWorkflowId: childWorkflowId(baseCheck!.verificationId, test.testId, input.attempt) }, { ended: false }));
@@ -401,7 +461,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   try {
     await work.run(async () => {
       const started: { item: PrCheckItem; done: Promise<unknown> }[] = [];
-      for (const item of items) {
+      for (const item of items.filter((i) => !exploreItems.some((e) => e.item === i))) {
         const test = tests.find((t) => t.testId === item.testId)!;
         const admitted = await control.admitPrCheckRun({ check: input, target, test });
         if (!admitted.admitted) {
@@ -423,14 +483,119 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
         childEnds.push(started[started.length - 1]!.done);
       }
 
+      // Dynamic `e2e explore` goals: observe the live preview first, then replay any finding in a clean session.
+      const exploreStarted: { goal: PrCheckExploreGoal; item: PrCheckItem; done: Promise<DiscoveryExecutionResult | null>; failedError?: string }[] = [];
+      for (const { goal, item } of exploreItems) {
+        const exploreInput: DiscoveryRunInput = {
+          exploreRunId: `${input.verificationId.replace(/_/g, '')}-${goal.id.replace(/_/g, '-')}-${input.attempt}`,
+          workspaceId: input.teamId,
+          projectId: input.projectId,
+          targetUrl: target.previewUrl,
+          surface: 'web',
+          goal: `${goal.goal}\n\nAcceptance criteria:\n${goal.acceptanceCriteria.map((c) => `- ${c}`).join('\n')}`.slice(0, 2000),
+          ...(goal.startRoute ? { startRoute: goal.startRoute } : {}),
+          mode: goal.mode ?? 'read-only',
+          maxSteps: Math.min(Math.max(goal.maxSteps ?? 12, 1), 20),
+          timeoutMs: 180_000,
+        };
+        const child = await startChild<typeof DiscoveryRunWorkflow>(DISCOVERY_RUN_WORKFLOW_TYPE, {
+          workflowId: item.childWorkflowId,
+          taskQueue: RUNS_QUEUE,
+          args: [exploreInput],
+          parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+          priority: { priorityKey: PRIORITY.prGate },
+          memo: { goal: goal.goal.slice(0, 120), verificationId: input.verificationId, exploreGoalId: goal.id },
+        });
+        const entry: { goal: PrCheckExploreGoal; item: PrCheckItem; done: Promise<DiscoveryExecutionResult | null>; failedError?: string } = {
+          goal,
+          item,
+          done: Promise.resolve(null),
+        };
+        entry.done = child.result().catch((err: unknown) => {
+          entry.failedError = err instanceof Error ? err.message : String(err);
+          return null;
+        });
+        exploreStarted.push(entry);
+        childEnds.push(entry.done);
+      }
+
       // Each child as it ends, in the order they end: its Run read back, then a PROGRESS publication.
       const pending = new Set(started);
+      const totalPlanned = started.length + exploreStarted.length;
       while (pending.size > 0) {
         const next = await Promise.race([...pending].map((s) => s.done.then((ended) => ({ s, ended }))));
         pending.delete(next.s);
         const read = await control.readPrCheckRun({ teamId: input.teamId, runId: next.s.item.runId!, testId: next.s.item.testId, childEnded: next.ended as 'completed' | 'failed' });
         Object.assign(next.s.item, read, { ended: true });
-        if (pending.size > 0) await control.publishPrCheck(summarize('PROGRESS'));
+        if (pending.size + exploreStarted.length > 0 && items.filter((i) => i.ended).length < totalPlanned) {
+          await control.publishPrCheck(summarize('PROGRESS'));
+        }
+      }
+
+      for (const entry of exploreStarted) {
+        const result = await entry.done;
+        if (!result) {
+          Object.assign(entry.item, { status: 'ERROR', reason: entry.failedError ?? 'EXPLORE_FAILED', ended: true });
+          continue;
+        }
+        const issues = result.findings.filter((f) => f.kind === 'issue').sort((a, b) => b.severity - a.severity);
+        if (issues.length === 0) {
+          Object.assign(entry.item, {
+            status: 'PASSED',
+            verdict: 'PASS',
+            reason: result.summary,
+            assertions: entry.goal.acceptanceCriteria.map((c) => ({ title: c, status: 'PASSED', evaluated: true, judgedFrame: null })),
+            ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
+            ended: true,
+          });
+        } else {
+          // Clean-session confirmation: compile observed repro steps into a Test and replay in a fresh `testRunWorkflow`.
+          const primary = issues[0]!;
+          const reproTest = await control.confirmExploreFinding({ check: input, target, goal: entry.goal, finding: primary });
+          if (!reproTest) {
+            Object.assign(entry.item, { status: 'ERROR', reason: 'EXPLORE_REPRO_UNAVAILABLE: could not save candidate repro Test', ended: true });
+          } else {
+            const reproAdmitted = await control.admitPrCheckRun({ check: input, target, test: reproTest });
+            if (!reproAdmitted.admitted) {
+              Object.assign(entry.item, { status: 'ERROR', reason: `${reproAdmitted.error.code}: ${reproAdmitted.error.message}`, ended: true });
+            } else {
+              const reproChild = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+                workflowId: childWorkflowId(input.verificationId, reproTest.testId, input.attempt),
+                taskQueue: RUNS_QUEUE,
+                args: [reproAdmitted.childInput],
+                parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+                workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+                priority: { priorityKey: PRIORITY.prGate },
+                memo: { testTitle: reproAdmitted.childInput.job.testTitle, platform: reproAdmitted.childInput.job.platform, verificationId: input.verificationId, runId: reproAdmitted.runId, side: 'explore-repro' },
+              });
+              const reproDone = reproChild.result().then(() => 'completed' as const, () => 'failed' as const);
+              childEnds.push(reproDone);
+              const read = await control.readPrCheckRun({ teamId: input.teamId, runId: reproAdmitted.runId, testId: reproTest.testId, childEnded: await reproDone });
+              if (read.status === 'PASSED' || read.status === 'FLAKY' || read.status === 'MOCKED') {
+                Object.assign(entry.item, {
+                  status: 'PASSED',
+                  verdict: 'PASS',
+                  reason: `Explore candidate finding "${primary.title}" did not reproduce in a clean session; recorded as advisory warning.`,
+                  unconfirmedFindings: issues,
+                  ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
+                  ended: true,
+                });
+              } else {
+                Object.assign(entry.item, {
+                  ...read,
+                  testId: reproTest.testId,
+                  revision: reproTest.revision,
+                  runId: reproAdmitted.runId,
+                  ended: true,
+                });
+              }
+            }
+          }
+        }
+        if (items.filter((i) => i.ended).length < totalPlanned) {
+          await control.publishPrCheck(summarize('PROGRESS'));
+        }
       }
 
       if (differential) {

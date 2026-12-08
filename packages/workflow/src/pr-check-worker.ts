@@ -30,13 +30,20 @@
 // stays byte-identical to the reference.
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createPrCheckWorker, type PrCheckWorkerPorts } from './pr-check-worker-factory.ts';
+import { createPrCheckWorker, type PrCheckWorkerPorts, type PrCheckWorkerRole } from './pr-check-worker-factory.ts';
 
 export { WORKFLOWS_PATH } from './pr-check-worker-factory.ts';
+
+function parseWorkerRole(raw: string | undefined): PrCheckWorkerRole {
+  if (!raw || raw === 'all') return 'all';
+  if (raw === 'control' || raw === 'runner') return 'runner' === raw ? 'runner' : 'control';
+  throw new Error(`Invalid QA_ARMY_WORKER_ROLE: ${raw} (expected all, control, or runner)`);
+}
 
 async function main(): Promise<void> {
   const env = process.env;
   const hosted = env.HOSTED === '1';
+  const workerRole = parseWorkerRole(env.QA_ARMY_WORKER_ROLE);
   let ports: Partial<PrCheckWorkerPorts> = {};
   if (hosted) {
     const missing = ['QA_ARMY_PORTS_MODULE', 'TEMPORAL_ADDRESS', 'TEMPORAL_NAMESPACE'].filter((name) => !env[name]);
@@ -48,6 +55,7 @@ async function main(): Promise<void> {
   const worker = await createPrCheckWorker({
     hosted,
     ports,
+    workerRole,
     temporal: { address: env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233', namespace: env.TEMPORAL_NAMESPACE ?? 'default' },
     workDir: env.QA_ARMY_WORK_DIR ?? '.qaarmy/work',
     deviceSlots: Number(env.QA_ARMY_DEVICE_SLOTS ?? 1),

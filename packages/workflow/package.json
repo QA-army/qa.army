@@ -39,6 +39,14 @@
     "./fix/sim-ledger": {
       "types": "./dist/fix/sim-ledger.d.ts",
       "default": "./dist/fix/sim-ledger.js"
+    },
+    "./plan-pr-check": {
+      "types": "./dist/temporal/plan-pr-check.d.ts",
+      "default": "./dist/temporal/plan-pr-check.js"
+    },
+    "./pr-check-worker": {
+      "types": "./dist/pr-check-worker-factory.d.ts",
+      "default": "./dist/pr-check-worker-factory.js"
     }
   },
   "files": [

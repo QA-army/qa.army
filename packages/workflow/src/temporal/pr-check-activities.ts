@@ -14,8 +14,9 @@ import { VIDEO_FILE } from '../runs/e2e/evidence.ts';
 import { asEvidenceFacts, statusOfRun } from '../status/run-status.ts';
 import type { ProjectRecord, RunRecord, Store } from '../store/store.ts';
 import type { DynamicSubject } from './dynamic-validation.ts';
+import type { ExploreFindingRecord } from './discovery-run.ts';
 import { prCheckAdmissionKey } from './pr-check.ts';
-import type { AdmitPrCheckRunInput, AdmittedRun, AssertionResult, EngineReceipt, PrCheckInput, PrCheckItem, PrCheckSummary, PrCheckTest, PrTarget, PublishedCheck } from './pr-check.ts';
+import type { AdmitPrCheckRunInput, AdmittedRun, AssertionResult, EngineReceipt, PrCheckExploreGoal, PrCheckInput, PrCheckItem, PrCheckPlannerSkipped, PrCheckSummary, PrCheckTest, PrTarget, PublishedCheck } from './pr-check.ts';
 
 /** The e2e Web lane's original recording (devices/local-chromium/farm.ts WEB_RECORDING_FILE). */
 const ORIGINAL_RECORDING = 'recording.webm';
@@ -35,12 +36,23 @@ export interface PrCheckPorts {
   admitPrCheckRun(input: AdmitPrCheckRunInput & { idempotencyKey: string }): Promise<AdmittedRun | AdmissionRefused>;
   /**
    * ADR-007: In-workflow Hermes PR check planning (`planPrCheck` over API projection).
-   * Selects Regression + Dynamic coverage and returns `dynamicSubjects` for differential validation.
+   * Selects Regression + Dynamic coverage (including bounded `e2e explore` goals or `plannerSkipped`).
    */
   selectPrCheckTests?(input: { check: PrCheckInput; target: PrTarget }): Promise<{
     tests: PrCheckTest[];
     dynamicSubjects?: DynamicSubject[];
+    exploreGoals?: PrCheckExploreGoal[];
+    plannerSkipped?: PrCheckPlannerSkipped;
   }>;
+  /**
+   * ADR-007: Compiles an `e2e explore` issue finding into a saved repro Test for clean-session replay.
+   */
+  confirmExploreFinding?(input: {
+    check: PrCheckInput;
+    target: PrTarget;
+    goal: PrCheckExploreGoal;
+    finding: ExploreFindingRecord;
+  }): Promise<PrCheckTest | null>;
 }
 
 /** The hosted admission's refusal: a code (TEST_NOT_FOUND, TEST_DISABLED, PLATFORM_UNSUPPORTED, TEST_REVISION_CHANGED, WALLET_EXHAUSTED, …) and no Run. */
@@ -275,6 +287,8 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
     async selectPrCheckTests(input: { check: PrCheckInput; target: PrTarget }): Promise<{
       tests: PrCheckTest[];
       dynamicSubjects?: DynamicSubject[];
+      exploreGoals?: PrCheckExploreGoal[];
+      plannerSkipped?: PrCheckPlannerSkipped;
     }> {
       if (deps.ports?.selectPrCheckTests) {
         return await deps.ports.selectPrCheckTests(input);
@@ -282,7 +296,56 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
       return {
         tests: input.check.tests,
         ...(input.check.dynamicSubjects !== undefined ? { dynamicSubjects: input.check.dynamicSubjects } : {}),
+        ...(input.check.exploreGoals !== undefined ? { exploreGoals: input.check.exploreGoals } : {}),
       };
+    },
+
+    async confirmExploreFinding(input: {
+      check: PrCheckInput;
+      target: PrTarget;
+      goal: PrCheckExploreGoal;
+      finding: ExploreFindingRecord;
+    }): Promise<PrCheckTest | null> {
+      if (deps.ports?.confirmExploreFinding) {
+        return await deps.ports.confirmExploreFinding(input);
+      }
+      const project = await store.getProject(input.check.teamId, input.check.projectId);
+      if (!project) return null;
+      const steps: TestStep[] = [
+        ...(input.goal.startRoute ? [{ type: 'act' as const, title: `Open ${input.goal.startRoute}` }] : []),
+        ...input.finding.reproduction
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((title) => ({ type: 'act' as const, title })),
+        {
+          type: 'assert' as const,
+          title: `${input.finding.expected.trim()} (observed failure: ${input.finding.actual.trim()})`.slice(0, 240),
+        },
+      ];
+      if (steps.length < 2) {
+        steps.unshift({ type: 'act', title: input.goal.goal.slice(0, 200) });
+      }
+      const ts = now().toISOString();
+      const testId = `repro_${createHash('sha256').update(`${input.check.verificationId}:${input.goal.id}:${input.finding.id}:${input.check.attempt}`).digest('hex').slice(0, 26)}`;
+      const existing = await store.getTest(input.check.teamId, testId);
+      if (existing) {
+        return { testId: existing.id, revision: existing.updatedAt, coverage: 'dynamic' };
+      }
+      await store.createTest({
+        teamId: input.check.teamId,
+        id: testId,
+        title: `Repro: ${input.finding.title}`.slice(0, 120),
+        enabled: true,
+        platform: 'web',
+        settings: {},
+        steps,
+        projectId: project.id,
+        projectUrl: input.target.previewUrl,
+        projectName: project.name,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      return { testId, revision: ts, coverage: 'dynamic' };
     },
   };
 }
