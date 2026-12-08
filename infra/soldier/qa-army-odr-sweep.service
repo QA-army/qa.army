@@ -2,7 +2,7 @@
 Description=Verify closure of orphaned OpenDeviceRouter sessions
 Wants=network-online.target
 After=systemd-tmpfiles-setup.service network-online.target
-Before=qa-army-soldier.service
+Before=qa-army-soldier.service qa-army-control.service
 
 [Service]
 Type=oneshot

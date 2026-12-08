@@ -4,7 +4,7 @@ cd /opt/qa-army/source
 test "$(uname -m)" = aarch64
 test "$(node -p 'process.versions.node.split(".")[0]')" = 22
 systemctl is-enabled --quiet qa-army-soldier.service
-systemd-analyze verify /etc/systemd/system/qa-army-{soldier,odr-sweep}.service
+systemd-analyze verify /etc/systemd/system/qa-army-{soldier,control,odr-sweep}.service
 # The AMI contains SDKs for controlling remote browsers, but no local runtimes.
 roots=(/opt /usr /root /home)
 [[ ! -d /snap ]] || roots+=(/snap)
