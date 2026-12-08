@@ -22,7 +22,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { PrCheckTest } from './pr-check.ts';
+import type { PrCheckExploreGoal, PrCheckPlannerSkipped, PrCheckTest } from './pr-check.ts';
 import type { DynamicSubject } from './dynamic-validation.ts';
 
 /** pr-check.ts PR_CHECK_MAX_TESTS (10), repeated so this activity never loads workflow code. */
@@ -93,8 +93,18 @@ export interface TestDataNeed {
   setup: { owner: string; how: string };
 }
 
+export const PR_CHECK_MAX_EXPLORE_GOALS = 3;
+
+export interface ExploreGoalSpec {
+  goal: string;
+  startRoute?: string;
+  acceptanceCriteria: string[];
+  maxSteps?: number;
+  mode?: 'read-only' | 'guarded';
+}
+
 export interface DynamicItem {
-  mode: 'author' | 'cite';
+  mode: 'author' | 'cite' | 'explore';
   behavior: string;
   actor: string;
   startingState: string;
@@ -109,6 +119,8 @@ export interface DynamicItem {
   test?: { name: string; description: string; steps: PlanStep[] };
   /** mode author: index in test.steps of the distinguishing assert (passes on head, fails on base); differential acceptance judges this Step. */
   distinguishingStep?: number;
+  /** mode explore: bounded goal-directed `e2e explore` charter executed against the live preview. */
+  explore?: ExploreGoalSpec;
 }
 
 export interface RegressionItem {
@@ -172,6 +184,10 @@ export interface PrCheckPlan {
   /** Dynamic Tests to save (admission) before the parent starts them as coverage 'dynamic'. */
   /** Authored Dynamic Tests to save; distinguishingAssertion is the Step the differential run judges. */
   toAuthor: { name: string; description: string; steps: PlanStep[]; distinguishingAssertion: string }[];
+  /** Bounded goal-directed `e2e explore` charters for Dynamic PR checks (0..3). */
+  exploreGoals?: PrCheckExploreGoal[];
+  /** Set when the planner determines no UI behavior changed (e.g. internal or docs-tooling PR). */
+  plannerSkipped?: PrCheckPlannerSkipped;
   /** Cited Dynamic Tests and the assertion the differential run judges (dynamic-validation.ts). Saved authored Tests are added by whoever saves them. */
   dynamicSubjects: DynamicSubject[];
 }
@@ -235,8 +251,10 @@ export const PLANNING_POLICY = [
   '',
   'Projection rules:',
   '- Regression: select only enabled saved Tests from the assignment whose journey the change can plausibly break; give the revision exactly as listed and why. Prefer few, relevant Tests over many.',
-  '- Dynamic: classify the change. For customer-behavior changes submit at least one Dynamic item. Use mode "cite" only when an existing Test already asserts the changed behavior; give its revision and the asserting Step ID. Otherwise use mode "author" with a complete Test. Each Dynamic item runs on the head and the base, so submit the fewest items that cover the distinct customer-visible changes reachable on the lane.',
-  '- Authored Steps use only act, assert and screenshot, one action or assertion each, describing visible controls, never selectors. Include at least one assert Step whose expected value would differ between the base and the head, and set distinguishingStep to its index in steps: the check runs the Test on the head and the base and accepts it only when that Step passes on the head and fails on the base. A login Step cannot run on this lane: put sign-in in startingState and testData with who sets it up and how.',
+  '- Dynamic: classify the change. For customer-behavior changes prefer mode "explore" (0..3 bounded verification goals + observable acceptanceCriteria) so `e2e explore` observes the live preview DOM, scroll/layout, and seeded state before generating exact repro steps. Use mode "cite" when an existing saved Test already asserts the changed behavior; reserve mode "author" for static deterministic checks.',
+  '- When a PR changes only internal/non-UI code or docs/tooling with no customer-facing UI effect, set classification to "internal" or "docs-tooling" and leave dynamic empty.',
+  '- For mode "explore", provide a clear goal, optional relative startRoute (starting with "/"), and concrete observable acceptanceCriteria; never author click-by-click steps guessing unseen layouts, scroll positions, or seeded records.',
+  '- Authored Steps (mode "author") use only act, assert and screenshot, one action or assertion each, describing visible controls, never selectors. Include at least one assert Step whose expected value would differ between the base and the head, and set distinguishingStep to its index in steps: the check runs the Test on the head and the base and accepts it only when that Step passes on the head and fails on the base. A login Step cannot run on this lane: put sign-in in startingState and testData with who sets it up and how.',
   '- The distinguishing assert must hold under the lane\'s default conditions (a fresh Chromium profile with default permissions, no browser overrides). A conditional assertion ("if X, verify Y") that also passes on the base does not distinguish anything. When a changed branch cannot be reached on the lane, assert another observable effect of the same change that can, and name the unreachable branch in limitations.',
   '- When you reuse a saved Step, copy its instruction and set reusedFrom to its Test and Step IDs.',
   '- Never invent test data (a placeholder token, ID or URL) to reach a state that needs a real record. Name the real record, the state it needs, and who creates it with which operation.',
@@ -330,8 +348,33 @@ export function validatePlan(input: PlanPrCheckInput, proposal: PlanProposal | n
       if (!steps.some((s) => s?.type === 'assert')) reject(`${at} authored Test asserts nothing`);
       const k = d.distinguishingStep;
       if (!Number.isInteger(k) || k! < 0 || k! >= steps.length || steps[k!]?.type !== 'assert') reject(`${at} distinguishingStep must index an assert Step of the authored Test`);
-    } else reject(`${at} mode must be author or cite`);
+    } else if (d?.mode === 'explore') {
+      const ex = d.explore;
+      if (!ex || !text(ex.goal)) {
+        reject(`${at} explore item needs a non-empty goal`);
+      } else {
+        if (ex.goal.trim().length > 2000) reject(`${at} explore goal exceeds 2000 characters`);
+        if (ex.startRoute !== undefined) {
+          if (!text(ex.startRoute) || ABSOLUTE_URL.test(ex.startRoute) || !ex.startRoute.trim().startsWith('/')) {
+            reject(`${at} explore startRoute must be a relative path starting with /`);
+          }
+        }
+        if (!Array.isArray(ex.acceptanceCriteria) || ex.acceptanceCriteria.length === 0 || ex.acceptanceCriteria.some((c) => !text(c))) {
+          reject(`${at} explore item needs at least one non-empty acceptance criterion`);
+        }
+        if (ex.maxSteps !== undefined && (!Number.isInteger(ex.maxSteps) || ex.maxSteps < 1 || ex.maxSteps > 20)) {
+          reject(`${at} explore maxSteps must be an integer between 1 and 20`);
+        }
+        if (ex.mode !== undefined && ex.mode !== 'read-only' && ex.mode !== 'guarded') {
+          reject(`${at} explore mode must be read-only or guarded`);
+        }
+      }
+    } else reject(`${at} mode must be author, cite, or explore`);
   });
+
+  if (dynamic.filter((d) => d?.mode === 'explore').length > PR_CHECK_MAX_EXPLORE_GOALS) {
+    reject(`at most ${PR_CHECK_MAX_EXPLORE_GOALS} explore items are allowed per PR check`);
+  }
 
   // Scope of named Test Accounts: only accounts the Project's authorized Tests already use.
   const accounts = new Set(input.tests.flatMap((t) => t.steps.map((st) => st.accountId).filter(Boolean)));
@@ -432,6 +475,24 @@ export function createPlanPrCheckActivity(deps: PlanPrCheckDeps) {
       if (!result.completed) issues.push('INCOMPLETE: the Soldier conversation did not complete');
       const finalState: PlanState = issues.some((m) => m.startsWith('REJECT')) ? 'REJECTED' : issues.length ? 'INCOMPLETE' : state;
       const proposal = result.proposal;
+      const exploreGoals: PrCheckExploreGoal[] = finalState === 'ACCEPTED' && proposal
+        ? proposal.dynamic
+            .filter((d) => d.mode === 'explore' && d.explore)
+            .map((d, idx) => ({
+              id: `exp-${sha256(`${planId}:${idx}:${d.explore!.goal}`).slice(0, 16)}`,
+              goal: d.explore!.goal.trim(),
+              ...(d.explore!.startRoute ? { startRoute: d.explore!.startRoute.trim() } : {}),
+              acceptanceCriteria: d.explore!.acceptanceCriteria.map((c) => c.trim()),
+              ...(d.explore!.maxSteps !== undefined ? { maxSteps: d.explore!.maxSteps } : {}),
+              mode: d.explore!.mode ?? 'read-only',
+              changeEvidence: d.changeEvidence,
+            }))
+        : [];
+      const plannerSkipped: PrCheckPlannerSkipped | undefined = finalState === 'ACCEPTED' && proposal
+        && proposal.classification !== 'customer-behavior'
+        && proposal.dynamic.length === 0
+        ? { reason: `${proposal.classification}: ${proposal.reasoning.trim().slice(0, 240)}` }
+        : undefined;
       const plan: PrCheckPlan = {
         version: 1,
         key: { verificationId: input.verificationId, attempt: input.attempt, repo: input.repo, prNumber: input.prNumber, headSha: input.headSha, baseSha: input.baseSha, projectId: input.projectId },
@@ -447,6 +508,8 @@ export function createPlanPrCheckActivity(deps: PlanPrCheckDeps) {
           ...proposal.dynamic.filter((d) => d.mode === 'cite').map((d): PrCheckTest => ({ testId: d.cite!.testId, revision: d.cite!.revision, coverage: 'dynamic' })),
         ] : [],
         toAuthor: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'author').map((d) => ({ ...d.test!, distinguishingAssertion: d.test!.steps[d.distinguishingStep!]!.instruction })) : [],
+        ...(exploreGoals.length > 0 ? { exploreGoals } : {}),
+        ...(plannerSkipped ? { plannerSkipped } : {}),
         dynamicSubjects: finalState === 'ACCEPTED' && proposal ? proposal.dynamic.filter((d) => d.mode === 'cite').map((d): DynamicSubject => ({
           testId: d.cite!.testId, revision: d.cite!.revision,
           // The Run reports a Step by its instruction; a verification-only Step by its expectation.

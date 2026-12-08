@@ -38,6 +38,12 @@ TEST_DATA = {"type": "object", "additionalProperties": False, "required": ["name
     "name": STR, "state": STR,
     "setup": {"type": "object", "additionalProperties": False, "required": ["owner", "how"],
               "properties": {"owner": STR, "how": STR}}}}
+EXPLORE = {"type": "object", "additionalProperties": False, "required": ["goal", "acceptanceCriteria"], "properties": {
+    "goal": STR,
+    "startRoute": STR,
+    "acceptanceCriteria": {"type": "array", "minItems": 1, "maxItems": 8, "items": STR},
+    "maxSteps": {"type": "integer", "minimum": 1, "maximum": 20},
+    "mode": {"enum": ["read-only", "guarded"]}}}
 PROPOSAL = {"type": "object", "additionalProperties": False,
             "required": ["classification", "regression", "dynamic", "limitations", "reasoning"], "properties": {
     "classification": {"enum": ["customer-behavior", "internal", "docs-tooling"]},
@@ -49,7 +55,7 @@ PROPOSAL = {"type": "object", "additionalProperties": False,
     "dynamic": {"type": "array", "maxItems": 10, "items": {"type": "object", "additionalProperties": False,
                 "required": ["mode", "behavior", "actor", "startingState", "testData", "action", "expectedOutcome",
                              "distinguishingEvidence", "changeEvidence"], "properties": {
-        "mode": {"enum": ["author", "cite"]},
+        "mode": {"enum": ["author", "cite", "explore"]},
         "behavior": STR, "actor": STR, "startingState": STR,
         "testData": {"type": "array", "items": TEST_DATA},
         "action": STR, "expectedOutcome": STR, "distinguishingEvidence": STR,
@@ -59,7 +65,8 @@ PROPOSAL = {"type": "object", "additionalProperties": False,
                  "properties": {"testId": STR, "revision": STR, "stepId": STR}},
         "test": {"type": "object", "additionalProperties": False, "required": ["name", "description", "steps"],
                  "properties": {"name": STR, "description": STR, "steps": {"type": "array", "minItems": 2, "maxItems": 20, "items": STEP}}},
-        "distinguishingStep": {"type": "integer", "minimum": 0}}}},
+        "distinguishingStep": {"type": "integer", "minimum": 0},
+        "explore": EXPLORE}}},
     "limitations": {"type": "array", "items": STR},
     "reasoning": STR}}
 

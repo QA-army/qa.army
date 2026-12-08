@@ -42,6 +42,13 @@ export interface DiscoveryLeaseHandle {
   readonly poolId: string;
 }
 
+export interface ObservedExploreStep {
+  readonly title: string;
+  readonly instruction: string;
+  readonly status: string;
+  readonly summary?: string;
+}
+
 export interface DiscoveryExecutionResult {
   readonly ended: 'finished' | 'step-limit' | 'time' | 'stuck' | 'aborted';
   readonly summary: string;
@@ -51,6 +58,7 @@ export interface DiscoveryExecutionResult {
   readonly screensPlaced: number;
   readonly newScreens: number;
   readonly unboxTraceEvidenceId?: string;
+  readonly observedSteps?: readonly ObservedExploreStep[];
 }
 
 export interface DiscoveryActivities {
