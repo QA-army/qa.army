@@ -126,3 +126,28 @@ export type {
   SimLedgerScope,
   SimProblemEntry,
 } from './fix/sim-ledger.ts';
+export {
+  LIVE_SUBSTEP_PREFIX,
+  LIVE_ACTIVITY_LABELS,
+  createExploreActivities,
+  formatExploreGoalWithRecon,
+  parseExploreReport,
+  parseFullExploreReport,
+  parseLiveSubstepLine,
+  resolveExploreStartUrl,
+  toDiscoveryResult,
+} from './runs/e2e/explore-engine.ts';
+export type {
+  ExploreEngineDeps,
+  ExploreSubstepEvent,
+  ExploreSubstepPayload,
+  LiveActivityPhase,
+} from './runs/e2e/explore-engine.ts';
+export { compileExploreTests } from './runs/e2e/compile-explore-tests.ts';
+export type { CompileExploreTestsInput } from './runs/e2e/compile-explore-tests.ts';
+export {
+  SUBSTEP_TAG,
+  formatScreenDiff,
+  substepsOf,
+  toSubstepPayload,
+} from './runs/e2e/substeps.ts';

@@ -8,6 +8,7 @@
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { qaArmyAgent } from './lib/agent.ts';
+import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 
 /** The e2e target the local Chromium farm hands the engine (FarmSession.target). */
 const WEB_TARGET = 'web-chromium';
@@ -38,4 +39,6 @@ export default {
     : {}),
   // The worker sets QAARMY_VIDEO=on so every run keeps its replay for the run page, as on e2e/mobile.
   ...(process.env.QAARMY_VIDEO ? { video: process.env.QAARMY_VIDEO as NonNullable<E2EConfig['video']> } : {}),
+  // When QAARMY_LIVE_SUBSTEPS=1, stream live `#39` substep payloads over stderr alongside the default list reporter.
+  ...(process.env.QAARMY_LIVE_SUBSTEPS === '1' ? { reporters: ['list', qaArmyLiveSubstepReporter()] } : {}),
 } satisfies E2EConfig;

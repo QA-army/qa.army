@@ -6,6 +6,59 @@ import { CONTROL_QUEUE, SOLDIER_QUEUE, dedicatedSoldierQueue } from './shared.ts
 
 export type ExploreSafetyMode = 'read-only' | 'guarded';
 
+export interface ExploreReconSeed {
+  readonly title?: string | null;
+  readonly summary?: string | null;
+  readonly routes: readonly string[]; // validated same-origin relative paths (e.g. "/pricing", "/signup"), capped at 25
+  readonly sourceCount?: number;
+  readonly provider?: 'firecrawl' | 'none';
+}
+
+export interface CompiledTestReplayHint {
+  readonly observedUrl?: string;
+  readonly stepIndex: number;
+  readonly cacheHint: string;
+}
+
+export interface CompiledExploreTestStep {
+  readonly type: 'act' | 'assert';
+  readonly title: string;
+  readonly instruction: string;
+  readonly replayHint?: CompiledTestReplayHint;
+}
+
+export interface CompiledOnboardingTestCandidate {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly startRoute: string;
+  readonly steps: readonly CompiledExploreTestStep[];
+  readonly observedUrls: readonly string[];
+}
+
+export interface CompiledExploreReproCandidate {
+  readonly findingId: string;
+  readonly testId: string;
+  readonly severity: 1 | 2 | 3 | 4 | 5;
+  readonly kind: 'issue' | 'warning';
+  readonly title: string;
+  readonly startRoute: string;
+  readonly steps: readonly CompiledExploreTestStep[];
+}
+
+export interface CompiledExploreAppMap {
+  readonly routes: readonly string[];
+  readonly redirects: readonly { readonly from: string; readonly to: string }[];
+  readonly verifiedFlows: readonly string[];
+  readonly updatedAt: string;
+}
+
+export interface CompiledOnboardingArtifacts {
+  readonly tests: readonly CompiledOnboardingTestCandidate[];
+  readonly confirmedReproCandidates: readonly CompiledExploreReproCandidate[];
+  readonly appMap: CompiledExploreAppMap;
+}
+
 export interface ExploreFindingRecord {
   readonly id: string;
   readonly kind: 'issue' | 'warning';
@@ -20,6 +73,7 @@ export interface ExploreFindingRecord {
 
 export interface DiscoveryRunInput {
   readonly exploreRunId: string;
+  readonly runId?: string;
   readonly workspaceId: string;
   readonly projectId: string;
   readonly targetUrl: string;
@@ -34,6 +88,7 @@ export interface DiscoveryRunInput {
   readonly testAccountId?: string;
   readonly openApiSpecUrl?: string;
   readonly dedicatedSoldier?: boolean;
+  readonly reconSeed?: ExploreReconSeed;
 }
 
 export interface DiscoveryLeaseHandle {
@@ -47,6 +102,8 @@ export interface ObservedExploreStep {
   readonly instruction: string;
   readonly status: string;
   readonly summary?: string;
+  readonly observedUrl?: string;
+  readonly substeps?: readonly Record<string, unknown>[];
 }
 
 export interface DiscoveryExecutionResult {
@@ -59,6 +116,8 @@ export interface DiscoveryExecutionResult {
   readonly newScreens: number;
   readonly unboxTraceEvidenceId?: string;
   readonly observedSteps?: readonly ObservedExploreStep[];
+  readonly compiledTests?: readonly CompiledOnboardingTestCandidate[];
+  readonly appMap?: CompiledExploreAppMap;
 }
 
 export interface DiscoveryActivities {
