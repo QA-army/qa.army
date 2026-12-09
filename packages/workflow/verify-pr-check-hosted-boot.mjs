@@ -82,7 +82,7 @@ const sha = "a".repeat(40);
 const base = { actorId: "actor-hosted-boot", deliveryHash: "d".repeat(64), teamId: "team-hosted-boot", projectId: "project-hosted-boot", repo: "QA-army/hosted-boot", prNumber: 1, headSha: sha, previewUrl: "http://127.0.0.1:9/", attempt: 1 };
 try {
   const one = { ...base, verificationId: `vrf-hosted-boot-${stamp}`, tests: [{ testId: "test-hosted-1", revision: "r1", coverage: "regression" }] };
-  const overCap = { ...base, verificationId: `vrf-hosted-boot-cap-${stamp}`, tests: Array.from({ length: 11 }, (_, i) => ({ testId: `t${i}`, revision: "r1", coverage: "regression" })) };
+  const overCap = { ...base, verificationId: `vrf-hosted-boot-cap-${stamp}`, tests: Array.from({ length: 26 }, (_, i) => ({ testId: `t${i}`, revision: "r1", coverage: "regression" })) };
   const h1 = await client.start("prCheckWorkflow", { taskQueue: "qaarmy-runs", workflowId: `prcheck/${one.verificationId}/1`, args: [one], workflowExecutionTimeout: "5 minutes" });
   const h2 = await client.start("prCheckWorkflow", { taskQueue: "qaarmy-runs", workflowId: `prcheck/${overCap.verificationId}/1`, args: [overCap], workflowExecutionTimeout: "5 minutes" });
   const s1 = await h1.result();
@@ -99,7 +99,7 @@ try {
   check(mine.some((c) => c.port === "admitPrCheckRun" && c.idempotencyKey === `pr:${one.verificationId}:test-hosted-1:1` && c.chargeable === true), `admitPrCheckRun went through the injected port with key pr:${one.verificationId}:test-hosted-1:1`);
   check(mine.filter((c) => c.port === "publishPrCheck").map((c) => c.phase).join(",") === "STARTED,TERMINAL", `publishPrCheck went through the injected port: ${mine.filter((c) => c.port === "publishPrCheck").map((c) => c.phase).join(",")}`);
   check(s1.items[0]?.status === "ERROR" && /^WALLET_EXHAUSTED/.test(s1.items[0]?.reason ?? "") && s1.conclusion === "failure", `the injected admission's refusal decides the Test: ${s1.items[0]?.status} ${s1.items[0]?.reason}`);
-  check(s2.items.length === 11 && /^TOO_MANY_TESTS/.test(s2.items[0]?.reason ?? "") && capCalls.some((c) => c.port === "publishPrCheck" && c.phase === "TERMINAL"), `over-cap check refused up front and published through the injected port (${s2.conclusion})`);
+  check(s2.items.length === 26 && /^TOO_MANY_TESTS/.test(s2.items[0]?.reason ?? "") && capCalls.some((c) => c.port === "publishPrCheck" && c.phase === "TERMINAL"), `over-cap check refused up front and published through the injected port (${s2.conclusion})`);
   check(hostOf.length === 1, `every port call came from one worker process on ${hostOf.join(", ")}`);
 } finally {
   if (worker) worker.kill("SIGINT");

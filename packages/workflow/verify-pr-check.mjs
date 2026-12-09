@@ -112,7 +112,7 @@ for (const variant of ["good", "broken"]) {
 const overCap = {
   actorId: "actor-pr-check-l0", deliveryHash: "0".repeat(64), teamId, projectId: project.id, repo: "QA-army/pr-check-fixture", prNumber: 9,
   headSha: await buildDigest(builds.good), previewUrl: previewUrl("good"), verificationId: `vrf-l1-overcap-${Date.now().toString(36)}`, attempt: 1,
-  tests: Array.from({ length: 11 }, (_, i) => ({ testId: `test-over-cap-${i + 1}`, revision: at, coverage: i % 2 ? "dynamic" : "regression" })),
+  tests: Array.from({ length: 26 }, (_, i) => ({ testId: `test-over-cap-${i + 1}`, revision: at, coverage: i % 2 ? "dynamic" : "regression" })),
 };
 const overCapHandle = await client.start("prCheckWorkflow", { taskQueue: "qaarmy-runs", workflowId: `prcheck/${overCap.verificationId}/1`, args: [overCap], workflowExecutionTimeout: "5 minutes" });
 
@@ -179,7 +179,7 @@ for (const variant of ["good", "broken"]) {
   check(p.phases.join(",") === "STARTED,TERMINAL" && p.signals === 1, `${variant}: published STARTED then TERMINAL (${p.phases.join(",")}); the repeated delivery was one handled signal (${p.signals})`);
 }
 const oc = receipts.overCap;
-check(oc.summary.aggregate === "ERROR" && oc.summary.phase === "TERMINAL" && oc.summary.items.length === 11 && oc.summary.items.every((i) => i.reason?.startsWith("TOO_MANY_TESTS")) && oc.childStarts === 0 && oc.admissions === 0, `11 Tests are refused up front: ERROR, 11 items named, ${oc.admissions} admissions, ${oc.childStarts} children (conclusion ${oc.summary.conclusion})`);
+check(oc.summary.aggregate === "ERROR" && oc.summary.phase === "TERMINAL" && oc.summary.items.length === 26 && oc.summary.items.every((i) => i.reason?.startsWith("TOO_MANY_TESTS")) && oc.childStarts === 0 && oc.admissions === 0, `26 Tests are refused up front: ERROR, 26 items named, ${oc.admissions} admissions, ${oc.childStarts} children (conclusion ${oc.summary.conclusion})`);
 check(g.summary.actorId === "actor-pr-check-l0" && g.summary.phase === "TERMINAL", "the summary carries actorId and phase TERMINAL");
 check(gi.status === "PASSED" && g.summary.conclusion === "success", `good preview: Run ${gi.runId} PASSED, conclusion success (got ${gi.status}, ${g.summary.conclusion})`);
 check(bi.status === "FAILED" && b.summary.conclusion === "failure", `broken preview: Run ${bi.runId} FAILED, conclusion failure (got ${bi.status}, ${b.summary.conclusion})`);
