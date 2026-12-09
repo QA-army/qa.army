@@ -44,6 +44,10 @@ export interface ReportEvent {
   inputTokens?: number;
   /** A model call's tokens out. */
   outputTokens?: number;
+  /** Prompt-cache read tokens reported for this model call. */
+  cacheReadTokens?: number;
+  /** Prompt-cache write tokens reported for this model call. */
+  cacheWriteTokens?: number;
   /** A policy's decision, e.g. whether the model may see a screenshot. */
   decision?: 'allowed' | 'denied';
   /** e2e's code for it: why it failed, or a policy's reason. */
@@ -60,6 +64,24 @@ export interface ReportTurn {
   outcome: string;
 }
 
+export interface ReportStepModel {
+  provider?: string;
+  model?: string;
+  calls?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+export interface ReportStepScreen {
+  location?: string;
+  nodes?: number;
+  since?: number;
+  changes?: string[];
+  more?: number;
+}
+
 export interface ReportStep {
   id: string;
   index: number;
@@ -73,6 +95,10 @@ export interface ReportStep {
   error?: ReportError;
   artifacts: string[];
   metrics?: { modelCalls?: number };
+  /** Step-level model provenance and token/prompt-cache totals. */
+  model?: ReportStepModel;
+  /** How the last screen the step saw differed from the step before's. */
+  screen?: ReportStepScreen;
   /**
    * How the step used e2e's replay cache: self-finalized (replayed), agent-concluded (handed off), missed.
    * replayedActions of totalActions counts recorded actions, not engine events: a recorded scroll ×2 is one.

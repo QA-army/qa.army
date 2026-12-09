@@ -21,8 +21,26 @@
 // had to hold and the agent's account of what it saw. The verdict keeps the step's start and
 // duration, so the page puts it at the step's end. It is the step's one assertion: steps.ts
 // stepTypeOf reads the step's type from it, and device-logs.ts endsStep where a Verify's rows end.
+import type { SubstepTag } from '@qa-army-platform/contracts';
 import type { ActivityType, StepActivity, StepStatus } from '../steps.ts';
-import type { ReportEvent, ReportStep, ReportTurn } from './report.ts';
+import type { ReportEvent, ReportStep, ReportStepScreen, ReportTurn } from './report.ts';
+
+export const SUBSTEP_TAG: Readonly<Record<string, SubstepTag>> = {
+  model: 'model',
+  engine: 'action',
+  observation: 'screen',
+  poll: 'poll',
+  policy: 'policy',
+  schema: 'reply',
+  navigation: 'app',
+  'tool-proposal': 'tool',
+  other: 'e2e',
+  cache: 'replay',
+  report: 'report',
+  check: 'check',
+  logs: 'log',
+  attempt: 'attempt',
+};
 
 /** e2e's report keeps a step's last 12 turns: the earlier decisions keep their actions, not their words. */
 export const MAX_REPORTED_TURNS = 12;
@@ -182,11 +200,34 @@ function shownAs(event: ReportEvent, place: Place): Pick<StepActivity, 'source' 
   }
 }
 
+const nonNegInt = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** Formats e2e's settled StepScreen into a concise #39 `screen_diff` summary string. */
+export function formatScreenDiff(screen: ReportStepScreen | undefined): string | undefined {
+  if (!screen || typeof screen !== 'object') return undefined;
+  const changes = Array.isArray(screen.changes) ? screen.changes.map((c) => String(c).trim()).filter(Boolean) : [];
+  const more = typeof screen.more === 'number' && Number.isFinite(screen.more) && screen.more > 0 ? screen.more : 0;
+  const changesText = changes.length > 0 ? `${changes.slice(0, 4).join('; ')}${more > 0 ? ` (+${more} more)` : ''}` : '';
+  const location = typeof screen.location === 'string' && screen.location.trim() !== '' ? screen.location.trim() : undefined;
+  const nodes = nonNegInt(screen.nodes) ? screen.nodes : undefined;
+  const raw = location
+    ? changesText
+      ? `${location}: ${changesText}`
+      : nodes !== undefined
+        ? `${location} (${nodes} nodes)`
+        : location
+    : changesText || (nodes !== undefined ? `${nodes} nodes` : '');
+  if (!raw) return undefined;
+  return raw.length <= 300 ? raw : `${raw.slice(0, 299)}…`;
+}
+
 /** What else e2e recorded on an event, each only when it did. */
-function factsOf({ kind, code, inputTokens, outputTokens, reasoning, decision }: ReportEvent): Pick<StepActivity, 'code' | 'tokens' | 'reasoning' | 'decision'> {
+function factsOf({ kind, code, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoning, decision }: ReportEvent): Pick<StepActivity, 'code' | 'tokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'reasoning' | 'decision'> {
   return {
     ...(typeof code === 'string' && code !== '' ? { code } : {}),
-    ...(typeof inputTokens === 'number' && typeof outputTokens === 'number' ? { tokens: { input: inputTokens, output: outputTokens } } : {}),
+    ...(nonNegInt(inputTokens) && nonNegInt(outputTokens) ? { tokens: { input: inputTokens, output: outputTokens } } : {}),
+    ...(nonNegInt(cacheReadTokens) ? { cacheReadTokens } : {}),
+    ...(nonNegInt(cacheWriteTokens) ? { cacheWriteTokens } : {}),
     ...(typeof reasoning === 'string' && reasoning !== '' ? { reasoning } : {}),
     ...(kind === 'policy' && (decision === 'allowed' || decision === 'denied') ? { decision } : {}),
   };
@@ -310,6 +351,24 @@ function eventRows(step: ReportStep): StepActivity[] {
     };
   });
 
+  // Attach step-level prompt-cache totals (from `step.model`) to the final completed model row when events lacked per-call cache telemetry.
+  const stepCacheRead = nonNegInt(step.model?.cacheReadTokens) ? step.model!.cacheReadTokens : undefined;
+  const stepCacheWrite = nonNegInt(step.model?.cacheWriteTokens) ? step.model!.cacheWriteTokens : undefined;
+  if ((stepCacheRead !== undefined || stepCacheWrite !== undefined) && models.length > 0) {
+    const hasEventCache = rows.some((row) => row.source === 'model' && (row.cacheReadTokens !== undefined || row.cacheWriteTokens !== undefined));
+    if (!hasEventCache) {
+      const targetIdx = completed.at(-1) ?? models.at(-1)!;
+      const targetRow = rows[targetIdx];
+      if (targetRow) {
+        rows[targetIdx] = {
+          ...targetRow,
+          ...(stepCacheRead !== undefined ? { cacheReadTokens: stepCacheRead } : {}),
+          ...(stepCacheWrite !== undefined ? { cacheWriteTokens: stepCacheWrite } : {}),
+        };
+      }
+    }
+  }
+
   // A recording handed to the agent, or not replayed, sits right before the agent's first model call.
   // With none, a handover follows the replay's last action, at its end; otherwise it comes first, at the step's start.
   const handedOver = cache.mode === 'agent-concluded';
@@ -325,7 +384,31 @@ function eventRows(step: ReportStep): StepActivity[] {
         : ours('cache', 'A recording of this step was not replayed', `${capitalized(whyOf(cache.reason))}, so the agent ran the step live.`, at),
     );
   }
-  return [...notes, ...rows, ...(cache.mode === 'self-finalized' && first === undefined ? [concludedOf(step)] : [])];
+  const extra: StepActivity[] = [];
+  if (cache.mode === 'self-finalized' && first === undefined) {
+    extra.push(concludedOf(step));
+  }
+  const screenDiff = !Object.hasOwn(CHECKS, api) ? formatScreenDiff(step.screen) : undefined;
+  const combined = [...notes, ...rows, ...extra];
+  if (screenDiff) {
+    if (combined.length > 0) {
+      const last = combined.length - 1;
+      combined[last] = { ...combined[last]!, screenDiff };
+    } else {
+      combined.push({
+        kind: 'action',
+        type: 'WAIT',
+        command: 'screen',
+        source: 'observation',
+        summary: 'Screen settled',
+        screenDiff,
+        status: stepStatus(step),
+        startedAtMs: start,
+        durationMs: 0,
+      });
+    }
+  }
+  return combined;
 }
 
 /** What a check judged from, as its step reports it. A report that says nothing claims nothing. */
@@ -337,6 +420,7 @@ function judgedFromOf(step: ReportStep): Pick<StepActivity, 'judgedFrom'> {
 
 /** A check's one verdict, over the whole step: what had to hold, the agent's account of what it saw, and what it judged from. */
 function checkOf(step: ReportStep, api: string): StepActivity {
+  const screenDiff = formatScreenDiff(step.screen);
   return {
     kind: 'assertion',
     type: 'ASSERT',
@@ -345,10 +429,32 @@ function checkOf(step: ReportStep, api: string): StepActivity {
     summary: CHECKS[api]!,
     expectation: step.label,
     ...(step.explanation ? { reason: step.explanation } : {}),
+    ...(screenDiff ? { screenDiff } : {}),
     ...judgedFromOf(step),
     status: stepStatus(step),
     startedAtMs: msOf(step.startedAt),
     durationMs: step.durationMs,
+  };
+}
+
+/** Serializes a StepActivity into the `#39` substep payload shape (`substep-row.ts`). */
+export function toSubstepPayload(activity: StepActivity): Record<string, unknown> {
+  const tag = activity.source ? (SUBSTEP_TAG[activity.source] ?? 'e2e') : undefined;
+  return {
+    ...(activity.source ? { source: activity.source } : {}),
+    ...(tag ? { tag } : {}),
+    ...(activity.code ? { code: activity.code } : {}),
+    ...(activity.tookMs !== undefined ? { took_ms: activity.tookMs } : {}),
+    ...(activity.tokens ? { tokens: activity.tokens } : {}),
+    ...(activity.cacheReadTokens !== undefined ? { cache_read_tokens: activity.cacheReadTokens } : {}),
+    ...(activity.cacheWriteTokens !== undefined ? { cache_write_tokens: activity.cacheWriteTokens } : {}),
+    ...(activity.screenDiff ? { screen_diff: activity.screenDiff } : {}),
+    ...(activity.liveActivity ? { live_activity: activity.liveActivity } : {}),
+    ...(activity.reasoning ? { reasoning: activity.reasoning } : {}),
+    ...(activity.decision ? { decision: activity.decision } : {}),
+    label: activity.summary,
+    status: activity.status,
+    ...(activity.reason ? { reason: activity.reason } : {}),
   };
 }
 
@@ -493,5 +599,6 @@ export function scrubSecrets(activities: readonly StepActivity[], secrets: reado
     ...(activity.reason === undefined ? {} : { reason: scrub(activity.reason) }),
     ...(activity.expectation === undefined ? {} : { expectation: scrub(activity.expectation) }),
     ...(activity.reasoning === undefined ? {} : { reasoning: scrub(activity.reasoning) }),
+    ...(activity.screenDiff === undefined ? {} : { screenDiff: scrub(activity.screenDiff) }),
   }));
 }
