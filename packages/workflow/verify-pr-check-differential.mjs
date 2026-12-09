@@ -120,8 +120,8 @@ try {
     B: await startCheck("not-validated", { headSha: sha.good, previewUrl: url("good"), baseSha: "b".repeat(40), basePreviewUrl: url("good2"), tests: [{ testId: test.id, revision: test.updatedAt, coverage: "dynamic" }], dynamicSubjects: [subject] }),
     C: await startCheck("over-cap", {
       headSha: sha.good, previewUrl: url("good"), baseSha: sha.broken, basePreviewUrl: url("broken"),
-      tests: Array.from({ length: 6 }, (_, i) => ({ testId: `test-dyn-${i + 1}`, revision: at, coverage: "dynamic" })),
-      dynamicSubjects: Array.from({ length: 6 }, (_, i) => ({ testId: `test-dyn-${i + 1}`, revision: at, assertion: "x" })),
+      tests: Array.from({ length: 13 }, (_, i) => ({ testId: `test-dyn-${i + 1}`, revision: at, coverage: "dynamic" })),
+      dynamicSubjects: Array.from({ length: 13 }, (_, i) => ({ testId: `test-dyn-${i + 1}`, revision: at, assertion: "x" })),
     }),
   };
   for (const [name, handle] of Object.entries(handles)) {
@@ -164,8 +164,8 @@ const A = receipts.A.summary, B = receipts.B.summary;
 check(A.baseItems[0].status === "FAILED" && A.dynamicValidation?.dynamicValidated === true && A.conclusion === "success", `A: base Run ${A.baseItems[0].runId} FAILED on the broken preview, dynamicValidated ${A.dynamicValidation?.dynamicValidated}, conclusion ${A.conclusion} (${A.dynamicValidation?.reason})`);
 check(B.baseItems[0].status === "PASSED" && B.dynamicValidation?.dynamicValidated === false && B.aggregate === "PASSED" && B.conclusion === "action_required", `B: base Run ${B.baseItems[0].runId} PASSED too, dynamicValidated ${B.dynamicValidation?.dynamicValidated}, aggregate ${B.aggregate}, conclusion ${B.conclusion} (${B.dynamicValidation?.subjects?.[0]?.reason})`);
 const C = receipts.C;
-check(C.summary.items.length === 6 && C.summary.items.every((i) => /^TOO_MANY_TESTS: 6 Tests selected plus 6 base Runs/.test(i.reason ?? "")) && C.facts.admissions.length === 0 && C.facts.timeline.length === 0 && C.summary.conclusion !== "success",
-  `C: 6 head + 6 base Runs refused up front (${C.summary.items[0]?.reason}), ${C.facts.admissions.length} admissions, ${C.facts.timeline.length} child events, conclusion ${C.summary.conclusion}`);
+check(C.summary.items.length === 13 && C.summary.items.every((i) => /^TOO_MANY_TESTS: 13 Tests selected plus 13 base Runs/.test(i.reason ?? "")) && C.facts.admissions.length === 0 && C.facts.timeline.length === 0 && C.summary.conclusion !== "success",
+  `C: 13 head + 13 base Runs refused up front (${C.summary.items[0]?.reason}), ${C.facts.admissions.length} admissions, ${C.facts.timeline.length} child events, conclusion ${C.summary.conclusion}`);
 
 await writeFile(join(out, "journey.json"), JSON.stringify({ failures, state, test: { id: test.id, revision: test.updatedAt } }, null, 2));
 console.log(failures.length ? `\n${failures.length} check(s) failed; artifacts in ${out}` : `\nPR check differential journey passed; artifacts in ${out}`);

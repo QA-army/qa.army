@@ -66,7 +66,7 @@ check(plan.state === "ACCEPTED", `plan ${plan.state}${plan.issues.length ? ": " 
 const p = plan.proposal;
 check(p?.classification === "customer-behavior", `classification ${p?.classification}`);
 check((p?.dynamic ?? []).length > 0, `nonempty Dynamic coverage (${(p?.dynamic ?? []).length} item(s), modes ${(p?.dynamic ?? []).map((d) => d.mode).join(", ")})`);
-check(plan.tests.length + plan.toAuthor.length <= 10, `${plan.tests.length} saved + ${plan.toAuthor.length} authored items within the cap of 10`);
+check(plan.tests.length + plan.toAuthor.length <= 25, `${plan.tests.length} saved + ${plan.toAuthor.length} authored items within the cap of 25`);
 
 const again = await activity.planPrCheck(input);
 check(again.planDigest === plan.planDigest && again.soldier.finishedAt === plan.soldier.finishedAt, `a second call for ${input.verificationId}/${input.attempt} returns the stored plan (digest ${plan.planDigest.slice(0, 16)}…), no second model call`);
@@ -80,7 +80,7 @@ if (p) {
   stale.regression = [{ ...(p.regression[0] ?? { testId: input.tests.find((t) => t.enabled).testId, why: "w" }), revision: "1970-01-01T00:00:00.000Z" }];
   check(validatePlan(input, stale).state === "REJECTED", "a stale Test revision is refused");
   const many = clone(); const enabled = input.tests.filter((t) => t.enabled);
-  many.regression = enabled.slice(0, 11).map((t) => ({ testId: t.testId, revision: t.revision, why: "w" }));
+  many.regression = Array.from({ length: 26 }, (_, idx) => ({ testId: (enabled[idx % enabled.length] ?? input.tests[0]).testId, revision: (enabled[idx % enabled.length] ?? input.tests[0]).revision, why: "w" }));
   check(validatePlan(input, many).state === "REJECTED", `${many.regression.length + many.dynamic.length} items over the cap are refused`);
   const empty = clone(); empty.dynamic = [];
   check(validatePlan(input, empty).state === "INCOMPLETE", "a customer-behavior plan with empty Dynamic is INCOMPLETE, never accepted");

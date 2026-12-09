@@ -25,8 +25,8 @@ import { join } from 'node:path';
 import type { PrCheckExploreGoal, PrCheckPlannerSkipped, PrCheckTest } from './pr-check.ts';
 import type { DynamicSubject } from './dynamic-validation.ts';
 
-/** pr-check.ts PR_CHECK_MAX_TESTS (10), repeated so this activity never loads workflow code. */
-const PR_CHECK_MAX_TESTS = 10;
+/** pr-check.ts PR_CHECK_MAX_TESTS (25), repeated so this activity never loads workflow code. */
+const PR_CHECK_MAX_TESTS = 25;
 
 /** One Step of an authorized saved Test, as the Test API returns it. */
 export interface AuthorizedStep {

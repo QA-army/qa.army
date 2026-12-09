@@ -113,7 +113,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
 
   const role: PrCheckWorkerRole = options.workerRole ?? 'all';
   const workDir = resolve(options.workDir);
-  const deviceSlots = Math.max(1, Math.min(10, options.deviceSlots || 1));
+  const deviceSlots = Math.max(1, Math.min(25, options.deviceSlots || 1));
   const prCheck = createPrCheckActivities({
     store,
     evidence,
@@ -160,8 +160,13 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       e2eRoot,
       farm,
       build: async () => previewBuild({ targetUrl: null }),
-      // The reference real lane's wiring when there is a pool; without one, the Web lane runs signed out.
-      ...(users ? { user: (ref: string) => users.credentials(ref) } : { user: () => undefined, needsUser: false }),
+      // The reference real lane's wiring when there is a pool; signed-out Web plain-language jobs skip user lease.
+      ...(users
+        ? {
+            user: (ref: string) => users.credentials(ref),
+            needsUser: (job) => Boolean(job.e2e) || [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login'),
+          }
+        : { user: () => undefined, needsUser: false }),
       evidence,
       workDir,
       backend: 'PR preview',

@@ -26,7 +26,7 @@ import type { testRunWorkflow } from './workflows.ts';
 export const PR_CHECK_WORKFLOW_TYPE = 'prCheckWorkflow';
 
 /** The most children one check may start in this release (the sprint's concurrency cap). */
-export const PR_CHECK_MAX_TESTS = 10;
+export const PR_CHECK_MAX_TESTS = 25;
 
 export type Coverage = 'regression' | 'dynamic';
 

@@ -248,7 +248,7 @@ export interface DeviceEngineOptions {
    * Whether a run needs a leased TEST account (default true: no account is TEST_USER_UNAVAILABLE). False for a
    * farm whose phone reaches no TEST (Device Farm's): the run goes on with no account, and e2e gets no QAARMY_USER_*.
    */
-  needsUser?: boolean;
+  needsUser?: boolean | ((job: RunJob) => boolean);
   evidence: EvidenceStore;
   workDir: string;
   /** What answered the app, for the run page: the environment the build points at. Unset: real TEST, or PUBLIC_NETWORK_BACKEND for a public-network session. */
@@ -388,7 +388,8 @@ export class E2eDeviceEngine implements Engine {
     const testFile = resolveTest(this.#o.e2eRoot, flow);
     if (!existsSync(testFile)) throw new EngineError('E2E_TEST_NOT_FOUND', `${flow} is not in the e2e checkout`, { stage: 'dispatch' });
     const user = context.userRef ? this.#o.user(context.userRef) : undefined;
-    if (!user && this.#o.needsUser !== false) throw new EngineError('TEST_USER_UNAVAILABLE', 'No test user was leased for this run', { stage: 'setup', retryable: true });
+    const requiresUser = typeof this.#o.needsUser === 'function' ? this.#o.needsUser(job) : this.#o.needsUser !== false;
+    if (!user && requiresUser) throw new EngineError('TEST_USER_UNAVAILABLE', 'No test user was leased for this run', { stage: 'setup', retryable: true });
     await farm.preflight();
 
     const pin = job.build;

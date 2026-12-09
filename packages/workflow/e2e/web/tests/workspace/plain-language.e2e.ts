@@ -97,7 +97,7 @@ async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | '
       // Every login sub-step starts "Log in", so the run page folds them into one row (device-engine.ts).
       // The password is a secret param: the model sees its name, e2e fills it into the password field.
       await agent.act(
-        'Log in: open the login screen, enter the email {email} and continue, then enter the password {password} and submit it. Close any overlay that follows. Finish when the login screen is gone.',
+        'Log in: on the login screen (open it first if not already visible), enter the email {email} and enter the password {password} (continuing after email if it is a two-step form), then submit the sign-in form. Close any overlay that follows. Finish when the login screen is gone.',
         { params: { email, password: secrets.get('qaarmy-user-password') } },
       );
       return;
