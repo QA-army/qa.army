@@ -30,7 +30,7 @@ import { test } from '@e2e-dev/web';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { secrets, type VisionMode } from 'e2e';
-import { type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 
 const plan = readPlan();
 
@@ -78,9 +78,15 @@ async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision:
 
 async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | 'agent'>, label: string): Promise<void> {
   switch (step.type) {
-    case 'act':
+    case 'act': {
+      const relativePath = parseRelativeNavigationStep(step.title);
+      if (relativePath) {
+        await app.open(relativePath);
+        return;
+      }
       await agent.act(step.title);
       return;
+    }
     case 'assert':
       if (WATCH.test(step.title) || step.evidence?.explore) throw new Error(`"${step.title.slice(0, 80)}" needs a phone-only helper (watch or explore), not on the Web lane`);
       await settledOnWeb(agent, step.title, visionFor(step));
