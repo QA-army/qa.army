@@ -73,8 +73,21 @@ export const QA_ARMY_SYSTEM = `You are a QA engineer executing one step of a tes
 
 /** "Swipe up the lobby 3 times": a deterministic step, no model call (see parseSwipeStep). */
 const SWIPE_STEP = /^\s*swipe up the (lobby|page|screen)(?:\s+(\d+)\s+times?)?\s*\.?$/i;
+/** "Navigate to /dashboard on the current origin.": deterministic same-origin route navigation, no model call. */
+const RELATIVE_NAV_STEP = /^\s*(?:navigate|go|open)\s+(?:to\s+)?["'`]?(\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]*)["'`]?(?:\s+on\s+the\s+current\s+origin)?\s*\.?\s*$/i;
 /** The most swipes one such step runs, so a typo can't hold the phone for minutes. */
 export const SWIPE_STEP_MAX = 20;
+
+/**
+ * Same-origin relative path for an explicit navigation step ("Navigate to /oss on the current origin."),
+ * or null when the title is anything else (including protocol-relative "//..." paths) and goes to the agent.
+ */
+export function parseRelativeNavigationStep(title: string): string | null {
+  const match = RELATIVE_NAV_STEP.exec(title.trim());
+  const path = match?.[1];
+  if (!path || path.startsWith('//')) return null;
+  return path;
+}
 
 /**
  * How many exact swipes a step title asks for ("Swipe up the lobby" is 1, "swipe up the page 3 times" is 3,
