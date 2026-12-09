@@ -100,10 +100,14 @@ async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | '
       const otp = process.env.QAARMY_USER_OTP;
       if (!email || !password) throw new Error('A login step needs the leased user (QAARMY_USER_EMAIL and QAARMY_USER_PASSWORD)');
       if (otp) throw new Error('A login with a one-time passcode is not on the Web lane yet');
+      // Spread 15-25 concurrent shared-account SRP sign-in handshakes across a short jitter window
+      // so bursty Cognito USER_SRP_AUTH challenges do not all collide in the same millisecond.
+      await new Promise((resolve) => setTimeout(resolve, Math.floor(Math.random() * 3500)));
       // Every login sub-step starts "Log in", so the run page folds them into one row (device-engine.ts).
       // The password is a secret param: the model sees its name, e2e fills it into the password field.
+      // Return as soon as the form is submitted so settledOnWeb() below waits up to 45s for post-submit redirect.
       await agent.act(
-        'Log in: on the login screen (open it first if not already visible), enter the email {email} and enter the password {password} (continuing after email if it is a two-step form), then submit the sign-in form. Close any overlay that follows. Finish when the login screen is gone.',
+        'Log in: on the login screen (open it first if not already visible), enter the email {email} and enter the password {password} (continuing after email if it is a two-step form), then submit the sign-in form once. Do not wait in a loop if the button says "Signing in…": finish as soon as the sign-in form has been submitted or the login screen is gone.',
         { params: { email, password: secrets.get('qaarmy-user-password') } },
       );
       return;
