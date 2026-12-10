@@ -267,8 +267,13 @@ def main():
                              resolve_frame=no_frames)
         tools.register()
         # harness.run_soldier with the preloaded skill and the planning policy added to its system prompt.
+        api_key = (
+            os.environ.get("ANTHROPIC_API_KEY") if job["provider"] == "anthropic"
+            else (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")) if job["provider"] == "gemini"
+            else None
+        )
         agent_kwargs = dict(
-            model=job["model"], provider=job["provider"], base_url=job.get("baseUrl"), api_key=None,
+            model=job["model"], provider=job["provider"], base_url=job.get("baseUrl"), api_key=api_key,
             enabled_toolsets=[TOOLSET], skip_memory=True, skip_context_files=True,
             load_soul_identity=False, checkpoints_enabled=False,
             save_trajectories=False, quiet_mode=True, max_iterations=28,

@@ -10,8 +10,11 @@
 //
 // The agent reads the screen's elements first; when they can't describe a control it takes a
 // screenshot and acts at a point (e2e's pixel tools). Nothing here names an element id.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createAnthropic } from '@ai-sdk/anthropic';
 import { createAmazonBedrock, type AmazonBedrockLanguageModelChatOptions } from '@ai-sdk/amazon-bedrock';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
 import type { VisionMode } from 'e2e';
 import { recordJudgedFrames } from './judged.ts';
@@ -165,16 +168,94 @@ export function parseWatchStep(title: string): WatchStep | null {
   return { claim: match[3]!, seconds: within(match[1], WATCH_SECONDS), frames: Math.round(within(match[2], WATCH_FRAMES)) };
 }
 
-const DEFAULT_MODEL = 'us.anthropic.claude-sonnet-5-5';
+const DEFAULT_BEDROCK_MODEL = 'us.anthropic.claude-sonnet-5-5';
+const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
+const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';
+
+export type AgentProvider = 'bedrock' | 'anthropic' | 'gemini';
+
+export interface AgentSelection {
+  provider: AgentProvider;
+  modelId: string;
+  apiKey?: string;
+}
+
+/** Strips Bedrock region prefixes (`us.anthropic.`, `global.anthropic.`) when routing to direct Anthropic API. */
+export function normalizeAnthropicModelId(modelId: string): string {
+  return modelId.replace(/^(?:us|global)\.anthropic\./, '');
+}
+
+/** Resolves the model provider (`bedrock`, `anthropic`, `gemini`, or deterministic `rotate`) and credentials. */
+export function resolveAgentSelection(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  plan: Pick<Plan, 'key'> | null = null,
+): AgentSelection {
+  const rawProvider = env.QAARMY_AGENT_PROVIDER?.trim().toLowerCase();
+  const anthropicKey = env.ANTHROPIC_API_KEY?.trim() || undefined;
+  const geminiKey = (env.GOOGLE_GENERATIVE_AI_API_KEY ?? env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY)?.trim() || undefined;
+
+  let mode: 'bedrock' | 'anthropic' | 'gemini' | 'rotate';
+  if (rawProvider === 'bedrock' || rawProvider === 'anthropic' || rawProvider === 'rotate') {
+    mode = rawProvider;
+  } else if (rawProvider === 'gemini' || rawProvider === 'google') {
+    mode = 'gemini';
+  } else if (!rawProvider) {
+    if (anthropicKey && geminiKey) mode = 'rotate';
+    else if (anthropicKey) mode = 'anthropic';
+    else if (geminiKey) mode = 'gemini';
+    else mode = 'bedrock';
+  } else {
+    throw new Error(`Unsupported QAARMY_AGENT_PROVIDER: ${rawProvider}`);
+  }
+
+  let provider: AgentProvider;
+  if (mode === 'rotate') {
+    if (anthropicKey && geminiKey) {
+      const seed = plan?.key || env.E2E_OUTPUT || '';
+      provider = createHash('sha256').update(seed).digest()[0]! % 2 === 0 ? 'anthropic' : 'gemini';
+    } else if (anthropicKey) {
+      provider = 'anthropic';
+    } else if (geminiKey) {
+      provider = 'gemini';
+    } else {
+      throw new Error('QAARMY_AGENT_PROVIDER=rotate requires ANTHROPIC_API_KEY or GEMINI_API_KEY');
+    }
+  } else {
+    provider = mode;
+  }
+
+  if (provider === 'anthropic') {
+    if (!anthropicKey) throw new Error('ANTHROPIC_API_KEY is required when provider is anthropic');
+    const rawModel = env.QAARMY_ANTHROPIC_MODEL?.trim()
+      || (rawProvider === 'anthropic' ? env.QAARMY_AGENT_MODEL?.trim() : undefined)
+      || DEFAULT_ANTHROPIC_MODEL;
+    return { provider, modelId: normalizeAnthropicModelId(rawModel), apiKey: anthropicKey };
+  }
+
+  if (provider === 'gemini') {
+    if (!geminiKey) throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required when provider is gemini');
+    const rawModel = env.QAARMY_GEMINI_MODEL?.trim()
+      || (rawProvider === 'gemini' || rawProvider === 'google' ? env.QAARMY_AGENT_MODEL?.trim() : undefined)
+      || DEFAULT_GEMINI_MODEL;
+    return { provider, modelId: rawModel, apiKey: geminiKey };
+  }
+
+  return { provider: 'bedrock', modelId: env.QAARMY_AGENT_MODEL?.trim() || DEFAULT_BEDROCK_MODEL };
+}
 
 /** The default agent's entry for e2e.config.ts. */
 export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
-  const bedrock = createAmazonBedrock({
-    region: env.QAARMY_AGENT_REGION ?? env.AWS_REGION ?? 'us-east-1',
-    credentialProvider: fromNodeProviderChain(),
-  });
+  const selection = resolveAgentSelection(env, plan);
+  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} key=${plan?.key ?? 'direct'}`);
   const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
-  const model = bedrock(env.QAARMY_AGENT_MODEL ?? DEFAULT_MODEL);
+  const model = selection.provider === 'anthropic'
+    ? createAnthropic({ apiKey: selection.apiKey })(selection.modelId)
+    : selection.provider === 'gemini'
+      ? createGoogleGenerativeAI({ apiKey: selection.apiKey })(selection.modelId)
+      : createAmazonBedrock({
+          region: env.QAARMY_AGENT_REGION ?? env.AWS_REGION ?? 'us-east-1',
+          credentialProvider: fromNodeProviderChain(),
+        })(selection.modelId);
   return {
     model,
     // The same model for e2e's judgments (assert, waitFor, extract), writing each frame it is shown
@@ -185,12 +266,12 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
     // A phone screen changes slowly and overlays cost actions: e2e's default of 25 is tight for a whole journey step.
     maxSteps: 40,
     maxModelCalls: 40,
-    // Every model call of e2e's (the agent's act turns and e2e's judgments; not the Watch judge, which makes its own
-    // call in lib/watch.ts) asks for the thinking Sonnet 5.5 already does, summarized, so e2e's report carries it on
-    // each model event (the run page shows it once the sub-steps change lands, PR #157). Summarized changes
-    // visibility only: the same thinking, billed the same. No effort or budget: a budget is a 400 on Sonnet 5.5, and
-    // the provider drops display unless type is 'adaptive'. e2e's replay cache keys on context, not on this, so
-    // recorded replays stay valid.
-    providerOptions: { bedrock: { reasoningConfig: { type: 'adaptive', display: 'summarized' } } satisfies AmazonBedrockLanguageModelChatOptions },
+    ...(selection.provider === 'bedrock'
+      ? {
+          providerOptions: {
+            bedrock: { reasoningConfig: { type: 'adaptive', display: 'summarized' } } satisfies AmazonBedrockLanguageModelChatOptions,
+          },
+        }
+      : {}),
   };
 }
