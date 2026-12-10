@@ -168,7 +168,7 @@ npm run verify:contracts
 npm run verify:receipt
 ```
 
-The workspaces are `apps/{api,worker,ui}` and `packages/{contracts,receipt,runner}`. See the README in each package. Runtime pins: Node 24.22.3, e2e 0.25.0, @midscene/web 1.14.0, Playwright 1.65.1 with its Chromium headless shell and replay encoder, Temporal TypeScript SDK 1.24.0, and OpenDeviceRouter at commit `3b5feff`. Compose pins every image by digest.
+The workspaces are `apps/{api,worker,ui}` and `packages/{contracts,receipt,runner}`. See the README in each package. Runtime pins: Node 24.22.3, e2e 0.26.1, @midscene/web 1.14.0, Playwright 1.65.1 with its Chromium headless shell and replay encoder, Temporal TypeScript SDK 1.24.0, and OpenDeviceRouter at commit `3b5feff`. Compose pins every image by digest.
 
 ## Verified at this revision
 

@@ -4,7 +4,7 @@ QA.army's first-party code is released under the [MIT License](../LICENSE). The 
 
 | Component | Version | License | Used for |
 | :-- | :-- | :-- | :-- |
-| e2e, @e2e-dev/core, @e2e-dev/web | 0.25.0 / 0.25.0 / 0.17.0 | Apache-2.0 (NOTICE: Copyright 2026 TesterArmy, Inc.) | Deterministic Web adapter |
+| e2e, @e2e-dev/core, @e2e-dev/web | 0.26.1 / 0.26.1 / 0.17.2 | Apache-2.0 (NOTICE: Copyright 2026 TesterArmy, Inc.) | Deterministic Web adapter |
 | @modelcontextprotocol/server | 2.4.0 | Apache-2.0 | Source-local stdio MCP server |
 | Zod | 4.6.7 | MIT | MCP tool input schemas |
 | @midscene/web | 1.14.0 | MIT | Optional visual assertion adapter |

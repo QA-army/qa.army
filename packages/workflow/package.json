@@ -58,6 +58,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify:odr-sweep": "node verify-odr-sweep.mjs",
+    "verify:e2e-handoff-primitives": "node verify-e2e-handoff-primitives.mjs",
     "verify:pr-check": "node verify-pr-check.mjs",
     "verify:sim-ledger": "node --test verify-sim-ledger.mjs",
     "start:pr-check-worker": "node src/pr-check-worker.ts"
