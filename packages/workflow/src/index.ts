@@ -145,6 +145,10 @@ export type {
 } from './runs/e2e/explore-engine.ts';
 export { compileExploreTests } from './runs/e2e/compile-explore-tests.ts';
 export type { CompileExploreTestsInput } from './runs/e2e/compile-explore-tests.ts';
+export type {
+  PreviewHeaderResolver,
+  PreviewHeadersResult,
+} from './devices/local-chromium/farm.ts';
 export {
   SUBSTEP_TAG,
   formatScreenDiff,

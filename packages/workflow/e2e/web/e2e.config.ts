@@ -12,12 +12,35 @@ import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 
 /** The e2e target the local Chromium farm hands the engine (FarmSession.target). */
 const WEB_TARGET = 'web-chromium';
+const VERCEL_BYPASS_SECRET_RE = /^[A-Za-z0-9]{32}$/;
+
+const rawBypassSecret = process.env.QAARMY_VERCEL_BYPASS_SECRET;
+const bypassSecret = rawBypassSecret && VERCEL_BYPASS_SECRET_RE.test(rawBypassSecret) ? rawBypassSecret : undefined;
+
+const secrets: Record<string, string> = {
+  ...(process.env.QAARMY_USER_PASSWORD
+    ? {
+        'qaarmy-user-password': process.env.QAARMY_USER_PASSWORD,
+        ...(process.env.QAARMY_USER_OTP ? { 'qaarmy-user-otp': process.env.QAARMY_USER_OTP } : {}),
+      }
+    : {}),
+  ...(bypassSecret ? { 'qaarmy-vercel-bypass': bypassSecret } : {}),
+};
 
 export default {
   targets: [
     {
       name: WEB_TARGET,
-      engine: web(),
+      engine: web(
+        bypassSecret
+          ? {
+              headers: {
+                'x-vercel-protection-bypass': bypassSecret,
+                'x-vercel-set-bypass-cookie': 'samesite',
+              },
+            }
+          : undefined,
+      ),
       // The model preflight (e2e doctor --check-model) runs before the farm sets a URL; it starts no app.
       app: { url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9' },
     },
@@ -27,16 +50,9 @@ export default {
   workers: 1,
   // The reference agent and judge, unchanged: Bedrock, QAARMY_AGENT_MODEL, judged frames beside the report.
   agents: { default: qaArmyAgent() },
-  // The leased Test Account's password (and passcode), as on e2e/mobile: declared here so it is redacted
-  // from reports, traces and console. The worker's engine sets QAARMY_USER_* for the run's lease only.
-  ...(process.env.QAARMY_USER_PASSWORD
-    ? {
-        secrets: {
-          'qaarmy-user-password': process.env.QAARMY_USER_PASSWORD,
-          ...(process.env.QAARMY_USER_OTP ? { 'qaarmy-user-otp': process.env.QAARMY_USER_OTP } : {}),
-        },
-      }
-    : {}),
+  // The leased Test Account's password (and passcode) and any origin-scoped preview bypass secret:
+  // declared here so e2e redacts them from reports, traces, console, and observations.
+  ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
   // The worker sets QAARMY_VIDEO=on so every run keeps its replay for the run page, as on e2e/mobile.
   ...(process.env.QAARMY_VIDEO ? { video: process.env.QAARMY_VIDEO as NonNullable<E2EConfig['video']> } : {}),
   // When QAARMY_LIVE_SUBSTEPS=1, stream live `#39` substep payloads over stderr alongside the default list reporter.

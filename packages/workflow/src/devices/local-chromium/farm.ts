@@ -52,6 +52,48 @@ const groupAlive = (pgid: number): boolean => {
   }
 };
 
+const VERCEL_BYPASS_SECRET_RE = /^[A-Za-z0-9]{32}$/;
+
+export interface PreviewHeadersResult {
+  readonly targetOrigin: string;
+  readonly vercelBypassSecret?: string;
+}
+
+export type PreviewHeaderResolver = (job: {
+  readonly runId: string;
+  readonly teamId: string;
+  readonly projectId: string;
+  readonly targetUrl: string;
+}) => Promise<PreviewHeadersResult | null>;
+
+/**
+ * Resolves and validates an origin-scoped Vercel preview bypass secret.
+ * Returns undefined unless the resolved origin exactly matches targetUrl's origin
+ * and the token matches the 32-character alphanumeric Vercel bypass secret format.
+ */
+export async function resolveValidatedVercelBypassSecret(
+  resolver: PreviewHeaderResolver | undefined,
+  job: {
+    readonly runId: string;
+    readonly teamId: string;
+    readonly projectId: string;
+    readonly targetUrl: string;
+  },
+): Promise<string | undefined> {
+  if (!resolver) return undefined;
+  const resolved = await resolver(job);
+  if (!resolved?.vercelBypassSecret) return undefined;
+  let targetOrigin: string;
+  try {
+    targetOrigin = new URL(job.targetUrl).origin;
+  } catch {
+    return undefined;
+  }
+  if (resolved.targetOrigin !== targetOrigin) return undefined;
+  if (!VERCEL_BYPASS_SECRET_RE.test(resolved.vercelBypassSecret)) return undefined;
+  return resolved.vercelBypassSecret;
+}
+
 export interface LocalChromiumFarmOptions {
   /** The e2e project the engine runs (<e2eRoot>/e2e/mobile, which the Web worker points at e2e/web). */
   projectDir: string;
@@ -60,6 +102,8 @@ export interface LocalChromiumFarmOptions {
   ffmpeg?: string;
   /** The engine's workDir, where pgidRecordingSpawn writes each attempt's runner group. Unset: nothing is stopped. */
   workDir?: string;
+  /** Optional origin-scoped preview bypass header resolver for protected Vercel previews. */
+  resolvePreviewHeaders?: PreviewHeaderResolver;
 }
 
 /** The web "build": the PR preview the run targets. Nothing is installed; the URL is the artifact. */
@@ -82,8 +126,22 @@ export class LocalChromiumFarm implements DeviceFarm {
     await this.#stopRunners(job.runId);
     if (job.platform !== 'web') throw new EngineError('PLATFORM_UNSUPPORTED', `The Web lane runs web tests only (this one is ${job.platform})`, { stage: 'dispatch' });
     if (!job.targetUrl) throw new EngineError('TARGET_URL_MISSING', 'The run has no target URL, so the Web lane has nothing to open', { stage: 'dispatch' });
+    const bypassSecret = await resolveValidatedVercelBypassSecret(this.#o.resolvePreviewHeaders, {
+      runId: job.runId,
+      teamId: job.teamId,
+      projectId: job.projectId,
+      targetUrl: job.targetUrl,
+    });
     const device: FarmDevice = { provider: 'e2e web (Playwright Chromium)', name: 'Chromium', os: `${platform()} ${arch()}`, kind: 'real' };
-    return { target: WEB_TARGET, env: { QAARMY_TARGET_URL: job.targetUrl }, device, appRef: job.targetUrl };
+    return {
+      target: WEB_TARGET,
+      env: {
+        QAARMY_TARGET_URL: job.targetUrl,
+        ...(bypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: bypassSecret } : {}),
+      },
+      device,
+      appRef: job.targetUrl,
+    };
   }
 
   /** The attempt's WebM (the newest attempt of this run), kept as is and as the run's MP4. Never changes the verdict. */
@@ -150,8 +208,10 @@ export class LocalChromiumFarm implements DeviceFarm {
     return stopped;
   }
 
-  /** The worker's Test Account pool never reaches e2e: the engine adds the one leased account (QAARMY_USER_*) after this. */
+  /** The worker's Test Account pool and any parent preview bypass secret never reach e2e: the engine/farm injects per-run values after this. */
   scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-    return Object.fromEntries(Object.entries(env).filter(([key]) => key !== 'QA_ARMY_TEST_USERS' && !key.startsWith('QA_ARMY_USER_')));
+    return Object.fromEntries(
+      Object.entries(env).filter(([key]) => key !== 'QA_ARMY_TEST_USERS' && !key.startsWith('QA_ARMY_USER_') && key !== 'QAARMY_VERCEL_BYPASS_SECRET'),
+    );
   }
 }

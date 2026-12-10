@@ -19,7 +19,7 @@ import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promi
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { LocalChromiumFarm, pgidRecordingSpawn, previewBuild } from './devices/local-chromium/farm.ts';
+import { LocalChromiumFarm, pgidRecordingSpawn, previewBuild, type PreviewHeaderResolver } from './devices/local-chromium/farm.ts';
 import { E2eDeviceEngine, type TestUser } from './runs/e2e/device-engine.ts';
 import { createExploreActivities } from './runs/e2e/explore-engine.ts';
 import { spawnRunner } from './runs/e2e/suite-engine.ts';
@@ -42,6 +42,8 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   evidence: EvidenceStore;
   /** null: no pool, the Web lane runs signed out and a login step is refused. */
   users: PrCheckUserPool | null;
+  /** Optional origin-scoped preview bypass header resolver for protected Vercel previews. */
+  resolvePreviewHeaders?: PreviewHeaderResolver;
 }
 
 export const PR_CHECK_WORKER_PORTS: readonly (keyof PrCheckWorkerPorts)[] = ['store', 'evidence', 'admitPrCheckRun', 'resolvePrTarget', 'publishPrCheck', 'users'];
@@ -155,7 +157,12 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
 
   if (role === 'runner' || role === 'all') {
     const e2eRoot = await webE2eRoot(workDir);
-    const farm = new LocalChromiumFarm({ projectDir: join(e2eRoot, 'e2e', 'mobile'), evidence, workDir });
+    const farm = new LocalChromiumFarm({
+      projectDir: join(e2eRoot, 'e2e', 'mobile'),
+      evidence,
+      workDir,
+      ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
+    });
     const engine = new E2eDeviceEngine({
       e2eRoot,
       farm,
@@ -191,6 +198,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       evidence,
       farm,
       env: options.env,
+      ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
     });
     const workflows = options.workflowBundlePath
       ? { workflowBundle: { code: await readFile(options.workflowBundlePath, 'utf8') } }

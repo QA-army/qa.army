@@ -449,8 +449,8 @@ export class E2eDeviceEngine implements Engine {
       await context.record?.({ externalRef: { recording: { attempt: context.attempt, sha256: video.sha256 } } });
     };
 
-    /** The test user's password, OTP and email: scrubbed from everything that may quote them. */
-    const secrets = [user?.password, user?.otp, user?.email];
+    /** The test user's password, OTP and email, plus any preview bypass secret: scrubbed from everything that may quote them. */
+    const secrets = [user?.password, user?.otp, user?.email, session.env.QAARMY_VERCEL_BYPASS_SECRET];
     /** An attempt's steps (steps.json) with their screenshots, and e2e's own files: all of keep's evidence but the device session's. */
     const keepSteps = async (outDir: string, record: AttemptRecord, noVerdict: boolean) => {
       // e2e names an attempt's artifacts relative to <output>/results.

@@ -6,7 +6,13 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Context } from '@temporalio/activity';
-import { pgidRecordingSpawn, WEB_TARGET, type LocalChromiumFarm } from '../../devices/local-chromium/farm.ts';
+import {
+  pgidRecordingSpawn,
+  resolveValidatedVercelBypassSecret,
+  WEB_TARGET,
+  type LocalChromiumFarm,
+  type PreviewHeaderResolver,
+} from '../../devices/local-chromium/farm.ts';
 import type {
   DiscoveryActivities,
   DiscoveryExecutionResult,
@@ -70,6 +76,7 @@ export interface ExploreEngineDeps {
   spawn?: SpawnRunner;
   graceMs?: number;
   onSubstep?: (event: ExploreSubstepEvent) => void | Promise<void>;
+  resolvePreviewHeaders?: PreviewHeaderResolver;
 }
 
 interface RawExploreReport {
@@ -421,7 +428,14 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         // Outside Temporal activity (unit test)
       }
 
-      const baseEnv = deps.farm ? deps.farm.scrubEnv({ ...process.env, ...deps.env }) : { ...process.env, ...deps.env };
+      const scrubbedEnv = deps.farm ? deps.farm.scrubEnv({ ...process.env, ...deps.env }) : { ...process.env, ...deps.env };
+      const { QAARMY_VERCEL_BYPASS_SECRET: _ignoredBypass, ...baseEnv } = scrubbedEnv;
+      const bypassSecret = await resolveValidatedVercelBypassSecret(deps.resolvePreviewHeaders, {
+        runId: run.runId ?? run.exploreRunId,
+        teamId: run.workspaceId,
+        projectId: run.projectId,
+        targetUrl: startUrl,
+      });
       let sawStructuredSubsteps = false;
       const emitSubstep = (event: ExploreSubstepEvent) => {
         if (!deps.onSubstep) return;
@@ -449,6 +463,7 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
           cwd: mobile,
           env: {
             ...baseEnv,
+            ...(bypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: bypassSecret } : {}),
             QAARMY_TARGET_URL: startUrl,
             E2E_OUTPUT: outDir,
             QAARMY_VIDEO: 'on',
@@ -461,7 +476,8 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
           graceMs: deps.graceMs ?? DEFAULT_GRACE_MS,
           stallMs: 6 * 60_000,
           onLine: (line: string) => {
-            const structured = parseLiveSubstepLine(line, { exploreRunId: run.exploreRunId, runId: run.runId });
+            const cleanLine = bypassSecret ? line.split(bypassSecret).join('•••') : line;
+            const structured = parseLiveSubstepLine(cleanLine, { exploreRunId: run.exploreRunId, runId: run.runId });
             if (structured) {
               sawStructuredSubsteps = true;
               const activityHint = structured.payload.live_activity ? LIVE_ACTIVITY_LABELS[structured.payload.live_activity] : structured.label;
@@ -469,14 +485,14 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
               emitSubstep(structured);
               return;
             }
-            heartbeat(line);
-            if (deps.onSubstep && !sawStructuredSubsteps && /^(Exploring\s|[✓×⚑]\s)/.test(line)) {
+            heartbeat(cleanLine);
+            if (deps.onSubstep && !sawStructuredSubsteps && /^(Exploring\s|[✓×⚑]\s)/.test(cleanLine)) {
               emitSubstep({
                 exploreRunId: run.exploreRunId,
                 ...(run.runId ? { runId: run.runId } : {}),
-                label: line,
+                label: cleanLine,
                 phase: 'stdout',
-                payload: { source: 'report', tag: 'report', label: line },
+                payload: { source: 'report', tag: 'report', label: cleanLine },
               });
             }
           },
@@ -497,7 +513,7 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         const trace = await readFile(join(outDir, AI_TRACE_FILE)).catch(() => null);
         if (trace) await deps.evidence.put(run.workspaceId, run.exploreRunId, AI_TRACE_FILE, trace).catch(() => {});
       }
-      const secrets = [baseEnv.QAARMY_USER_PASSWORD, baseEnv.QAARMY_USER_OTP, baseEnv.QAARMY_USER_EMAIL];
+      const secrets = [baseEnv.QAARMY_USER_PASSWORD, baseEnv.QAARMY_USER_OTP, baseEnv.QAARMY_USER_EMAIL, bypassSecret];
       return toDiscoveryResult(full.explore, full.reportSteps, secrets);
     },
 

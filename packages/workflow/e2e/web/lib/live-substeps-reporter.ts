@@ -45,7 +45,7 @@ function clipText(value: string | undefined, max: number): string | undefined {
 }
 
 function secretList(env: Readonly<Record<string, string | undefined>>): string[] {
-  return [env.QAARMY_USER_PASSWORD, env.QAARMY_USER_OTP, env.QAARMY_USER_EMAIL].filter(
+  return [env.QAARMY_USER_PASSWORD, env.QAARMY_USER_OTP, env.QAARMY_USER_EMAIL, env.QAARMY_VERCEL_BYPASS_SECRET].filter(
     (v): v is string => typeof v === 'string' && v.length >= 4,
   );
 }
