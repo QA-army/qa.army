@@ -32,6 +32,7 @@ FROM manifests AS packages-build
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --no-audit --no-fund
 COPY packages/platform-contracts ./packages/platform-contracts
+COPY packages/runner ./packages/runner
 COPY packages/workflow ./packages/workflow
 RUN npm run build:packages
 
