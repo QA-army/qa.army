@@ -1081,6 +1081,9 @@
           "items": {
             "$ref": "#/$defs/Memory"
           }
+        },
+        "handoff": {
+          "$ref": "#/$defs/RunHandoffReceipt"
         }
       }
     },
@@ -1224,6 +1227,9 @@
           "enum": [
             "sha256-manifest"
           ]
+        },
+        "handoff": {
+          "$ref": "#/$defs/RunHandoffReceipt"
         }
       }
     },
@@ -1828,6 +1834,468 @@
         "previousRevision": {
           "type": "integer",
           "minimum": 1
+        }
+      }
+    },
+    "StepHandoffOutputSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "redactionClass",
+        "extractHint"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]{0,63}$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "id",
+            "slug",
+            "url_path",
+            "label"
+          ]
+        },
+        "redactionClass": {
+          "type": "string",
+          "enum": [
+            "PUBLIC_IDENTIFIER"
+          ]
+        },
+        "extractHint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "verifyUrlTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "StepHandoffCleanupStrategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reverseOrder"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "API_DELETE",
+            "UI_STEPS"
+          ]
+        },
+        "endpointTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "reverseOrder": {
+          "type": "boolean",
+          "enum": [
+            true
+          ]
+        }
+      }
+    },
+    "StepHandoffProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plannedBy",
+        "hermesCalls"
+      ],
+      "properties": {
+        "plannedBy": {
+          "type": "string",
+          "enum": [
+            "hermes",
+            "deterministic"
+          ]
+        },
+        "hermesCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "invalidatedMappingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "invalidationReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "plannedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ValidatedStepHandoffMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "mappingId",
+        "workspaceId",
+        "projectId",
+        "consumerTestId",
+        "consumerTestVersion",
+        "prerequisiteSummary",
+        "sourceTestId",
+        "sourceTestName",
+        "sourceTestVersion",
+        "includedStepIds",
+        "includedStepOrdinalEnd",
+        "omittedStepIds",
+        "terminalAssertStepId",
+        "requiredAccountRole",
+        "allowExistingStateReuse",
+        "outputs",
+        "cleanupStrategy",
+        "provenance"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "string",
+          "enum": [
+            "step-handoff-mapping.v1"
+          ]
+        },
+        "mappingId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "consumerTestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "consumerTestVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "prerequisiteSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "sourceTestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "sourceTestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceTestVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "includedStepIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+          }
+        },
+        "includedStepOrdinalEnd": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "omittedStepIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+          }
+        },
+        "terminalAssertStepId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "requiredAccountRole": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowExistingStateReuse": {
+          "type": "boolean"
+        },
+        "outputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/StepHandoffOutputSpec"
+          }
+        },
+        "cleanupStrategy": {
+          "$ref": "#/$defs/StepHandoffCleanupStrategy"
+        },
+        "provenance": {
+          "$ref": "#/$defs/StepHandoffProvenance"
+        }
+      }
+    },
+    "StepHandoffMappingList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ValidatedStepHandoffMapping"
+          }
+        }
+      }
+    },
+    "StepHandoffTelemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hermesCalls",
+        "e2eCacheHits",
+        "actionModelCalls",
+        "freshAssertionsExecuted"
+      ],
+      "properties": {
+        "hermesCalls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "e2eCacheHits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actionModelCalls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "freshAssertionsExecuted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "RunHandoffReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "mode",
+        "statusMessage",
+        "omittedStepCount",
+        "cleanupStatus",
+        "telemetry"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "string",
+          "enum": [
+            "run-handoff-receipt.v1"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "REUSED_EXISTING_STATE",
+            "EXECUTED_SOURCE_PREFIX",
+            "BLOCKED"
+          ]
+        },
+        "statusMessage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "blockedCode": {
+          "type": "string",
+          "enum": [
+            "PREREQUISITE_AMBIGUOUS",
+            "PREREQUISITE_UNMET",
+            "CYCLE_REJECTED",
+            "SCOPE_DENIED",
+            "INVALID_MAPPING"
+          ]
+        },
+        "mappingId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "sourceTestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "sourceTestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceTestVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "includedStepRange": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start",
+            "end"
+          ],
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "omittedStepCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verifiedOutputs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "cleanupStatus": {
+          "type": "string",
+          "enum": [
+            "NOT_NEEDED",
+            "CLEANED_UP",
+            "CLEANUP_FAILED",
+            "PENDING"
+          ]
+        },
+        "cleanupError": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "telemetry": {
+          "$ref": "#/$defs/StepHandoffTelemetry"
+        }
+      }
+    },
+    "StepHandoffCandidateSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceTestId",
+        "sourceTestName",
+        "sourceTestVersion",
+        "includedStepOrdinalEnd",
+        "reason"
+      ],
+      "properties": {
+        "sourceTestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "sourceTestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceTestVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "includedStepOrdinalEnd": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      }
+    },
+    "StepHandoffPreviewRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "testVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requiredAccountRole": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowExistingStateReuse": {
+          "type": "boolean"
+        }
+      }
+    },
+    "StepHandoffPreviewResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "summary"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "RESOLVED",
+            "PREREQUISITE_AMBIGUOUS",
+            "PREREQUISITE_UNMET",
+            "NOT_NEEDED"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "mapping": {
+          "$ref": "#/$defs/ValidatedStepHandoffMapping"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StepHandoffCandidateSummary"
+          }
         }
       }
     }
