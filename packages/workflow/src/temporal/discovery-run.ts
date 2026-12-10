@@ -11,7 +11,14 @@ export interface ExploreReconSeed {
   readonly summary?: string | null;
   readonly routes: readonly string[]; // validated same-origin relative paths (e.g. "/pricing", "/signup"), capped at 25
   readonly sourceCount?: number;
-  readonly provider?: 'firecrawl' | 'none';
+  readonly provider?: 'firecrawl' | 'http-probe' | 'none';
+}
+
+export interface ExplorePrContext {
+  readonly prNumber: number;
+  readonly headSha: string;
+  readonly changedRoutes?: readonly string[];
+  readonly previewUrl?: string;
 }
 
 export interface CompiledTestReplayHint {
@@ -74,6 +81,7 @@ export interface ExploreFindingRecord {
 export interface DiscoveryRunInput {
   readonly exploreRunId: string;
   readonly runId?: string;
+  readonly generationId?: string;
   readonly workspaceId: string;
   readonly projectId: string;
   readonly targetUrl: string;
@@ -89,6 +97,10 @@ export interface DiscoveryRunInput {
   readonly openApiSpecUrl?: string;
   readonly dedicatedSoldier?: boolean;
   readonly reconSeed?: ExploreReconSeed;
+  readonly intentConstraints?: readonly string[];
+  readonly memoryHints?: readonly string[];
+  readonly knownRoutes?: readonly string[];
+  readonly prContext?: ExplorePrContext;
 }
 
 export interface DiscoveryLeaseHandle {
