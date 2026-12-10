@@ -49,6 +49,7 @@ function secretList(env: Readonly<Record<string, string | undefined>>): string[]
     env.QAARMY_USER_PASSWORD,
     env.QAARMY_USER_OTP,
     env.QAARMY_USER_EMAIL,
+    env.QAARMY_VERCEL_BYPASS_SECRET,
     env.ANTHROPIC_API_KEY,
     env.GEMINI_API_KEY,
     env.GOOGLE_API_KEY,
