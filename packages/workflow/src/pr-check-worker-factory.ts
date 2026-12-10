@@ -54,7 +54,7 @@ export interface PrCheckWorkerOptions {
   /** true: every port injected, no local default. */
   hosted: boolean;
   ports: Partial<PrCheckWorkerPorts>;
-  temporal: { address: string; namespace: string };
+  temporal: { address: string; namespace: string; tls?: boolean; apiKey?: string };
   /** Per-attempt runner output and the e2e root, on this host's disk. */
   workDir: string;
   /** Web attempts at once: the device queue's concurrency (1 to 10). */
@@ -102,6 +102,19 @@ export function localPorts(env: NodeJS.ProcessEnv, log: (line: string) => void):
   };
 }
 
+export function buildPrCheckTemporalConnectOptions(temporal: PrCheckWorkerOptions['temporal']): { address: string; tls?: true; apiKey?: string } {
+  const address = (temporal.address ?? '').trim();
+  if (!address) {
+    throw new Error('TEMPORAL_ADDRESS is required');
+  }
+  const apiKey = (temporal.apiKey ?? '').trim();
+  const useTls = temporal.tls === true || apiKey.length > 0 || address.endsWith('.tmprl.cloud:7233');
+  if (!useTls) {
+    return { address };
+  }
+  return apiKey.length > 0 ? { address, tls: true, apiKey } : { address, tls: true };
+}
+
 export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promise<PrCheckWorker> {
   const log = options.log ?? ((line: string) => console.warn(line));
   if (options.hosted) {
@@ -128,7 +141,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     },
   });
 
-  const connection = await NativeConnection.connect({ address: options.temporal.address });
+  const connection = await NativeConnection.connect(buildPrCheckTemporalConnectOptions(options.temporal));
   const { namespace } = options.temporal;
   const workers: Worker[] = [];
   const queues: string[] = [];

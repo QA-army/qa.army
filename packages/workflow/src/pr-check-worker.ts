@@ -52,11 +52,17 @@ async function main(): Promise<void> {
     if (typeof module.createPorts !== 'function') throw new Error('HOSTED=1: QA_ARMY_PORTS_MODULE must export createPorts(env)');
     ports = await module.createPorts(env);
   }
+  const apiKey = env.TEMPORAL_API_KEY?.trim();
   const worker = await createPrCheckWorker({
     hosted,
     ports,
     workerRole,
-    temporal: { address: env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233', namespace: env.TEMPORAL_NAMESPACE ?? 'default' },
+    temporal: {
+      address: env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+      namespace: env.TEMPORAL_NAMESPACE ?? 'default',
+      tls: env.TEMPORAL_TLS === 'true',
+      ...(apiKey ? { apiKey } : {}),
+    },
     workDir: env.QA_ARMY_WORK_DIR ?? '.qaarmy/work',
     deviceSlots: Number(env.QA_ARMY_DEVICE_SLOTS ?? 1),
     env,
