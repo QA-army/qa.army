@@ -3,7 +3,7 @@
 
 export class RunnerError extends Error {}
 
-const versions = new Map([["e2e", "0.25.0"], ["midscene", "1.14.0"]]);
+const versions = new Map([["e2e", "0.26.1"], ["midscene", "1.14.0"]]);
 const capabilities = Object.freeze(["navigate", "assertText", "screenshot", "replay"]);
 const families = new Set([
   "qwen2.5-vl", "qwen3-vl", "qwen3", "qwen3.5", "qwen3.6", "doubao-vision", "doubao-seed",
