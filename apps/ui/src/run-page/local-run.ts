@@ -117,7 +117,15 @@ export function projectLocalRun(run: LocalRun, events: readonly LocalEvent[], no
 
   const cancellation = ordered.find(event => event.type === "cancel_requested");
   return {
-    run: { id: run.runId, status, testId: run.admission.testId, resolvedAt: run.createdAt, cancellationRequestedAt: cancellation?.at ?? null, outcomeSummary: null },
+    run: {
+      id: run.runId,
+      status,
+      testId: run.admission.testId,
+      resolvedAt: run.createdAt,
+      cancellationRequestedAt: cancellation?.at ?? null,
+      outcomeSummary: null,
+      ...(run.handoff ? { handoff: run.handoff } : {}),
+    },
     events: out,
     test: {
       name: run.admission.testId,

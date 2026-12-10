@@ -8,11 +8,11 @@
   "scripts": { "verify:runner": "node verify.mjs" },
   "dependencies": {
     "@qa-army/contracts": "0.1.0",
-    "@e2e-dev/core": "0.25.0",
-    "@e2e-dev/mobile": "0.12.9",
-    "@e2e-dev/web": "0.17.0",
+    "@e2e-dev/core": "0.26.1",
+    "@e2e-dev/mobile": "0.13.1",
+    "@e2e-dev/web": "0.17.2",
     "@midscene/web": "1.14.0",
-    "e2e": "0.25.0",
+    "e2e": "0.26.1",
     "opendevicerouter": "git+https://github.com/QA-army/open-device-router.git#d7b68a92654b0592302b0935efdccda6a5b70730",
     "playwright": "1.65.1"
   }

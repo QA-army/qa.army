@@ -44,6 +44,14 @@
       "types": "./dist/temporal/plan-pr-check.d.ts",
       "default": "./dist/temporal/plan-pr-check.js"
     },
+    "./plan-step-handoff": {
+      "types": "./dist/temporal/plan-step-handoff.d.ts",
+      "default": "./dist/temporal/plan-step-handoff.js"
+    },
+    "./step-handoff-ledger": {
+      "types": "./dist/temporal/step-handoff-ledger.d.ts",
+      "default": "./dist/temporal/step-handoff-ledger.js"
+    },
     "./pr-check-worker": {
       "types": "./dist/pr-check-worker-factory.d.ts",
       "default": "./dist/pr-check-worker-factory.js"
@@ -58,6 +66,9 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify:odr-sweep": "node verify-odr-sweep.mjs",
+    "verify:e2e-handoff-primitives": "node verify-e2e-handoff-primitives.mjs",
+    "verify:step-handoff-planner": "node verify-step-handoff-planner.mjs",
+    "verify:step-handoff-oss": "node verify-step-handoff-oss.mjs",
     "verify:pr-check": "node verify-pr-check.mjs",
     "verify:sim-ledger": "node --test verify-sim-ledger.mjs",
     "start:pr-check-worker": "node src/pr-check-worker.ts"

@@ -284,6 +284,35 @@
         </div>{/if}
         {#if page.capturedPlan === false}<p class="run-connection-warning">Captured plan unavailable. Showing recorded steps.</p>{/if}
         {#if steps.length === 0}<div class="run-empty"><h2>{terminal ? 'No journey steps recorded' : 'Waiting for journey steps'}</h2><p>{terminal ? 'This Run ended without a recorded step result. Its final status is shown below.' : 'The trusted transcript will appear when execution starts.'}</p></div>{/if}
+        {#if run.handoff && run.handoff.mode !== 'NONE'}
+          {@const handoff = run.handoff}
+          {@const outputEntries = Object.entries(handoff.verifiedOutputs ?? {})}
+          <section class="run-handoff-banner" class:is-blocked={handoff.mode === 'BLOCKED'} aria-label="Step handoff provenance" role={handoff.mode === 'BLOCKED' ? 'alert' : undefined}>
+            <div class="run-handoff-banner__head">
+              <strong>{handoff.mode === 'BLOCKED' ? (handoff.blockedCode ?? 'Prerequisite check stopped') : handoff.mode === 'REUSED_EXISTING_STATE' ? 'Reused verified target state' : 'Reused verified prefix'}</strong>
+              <span class="run-handoff-banner__cleanup" class:is-failed={handoff.cleanupStatus === 'CLEANUP_FAILED'}>Cleanup: {handoff.cleanupStatus}</span>
+            </div>
+            <p class="run-handoff-banner__summary">
+              {#if handoff.mode === 'BLOCKED'}
+                {handoff.statusMessage}
+              {:else if handoff.mode === 'REUSED_EXISTING_STATE'}
+                Reused existing verified state on target. Continued with {test?.name ?? 'this Test'}.
+              {:else if handoff.sourceTestName}
+                Used {#if sourceTestHref && handoff.sourceTestId}<a href={sourceTestHref(handoff.sourceTestId)} onclick={onNavigateLink}>{handoff.sourceTestName}</a>{:else}{handoff.sourceTestName}{/if}{#if handoff.includedStepRange}, Steps {handoff.includedStepRange.start}–{handoff.includedStepRange.end}{/if}. Continued with {test?.name ?? 'this Test'}.
+              {:else}
+                {handoff.statusMessage}
+              {/if}
+            </p>
+            <div class="run-handoff-banner__chips">
+              {#if handoff.omittedStepCount > 0}<span>Omitted {handoff.omittedStepCount} trailing source {handoff.omittedStepCount === 1 ? 'step' : 'steps'}</span>{/if}
+              {#each outputEntries as [key, value] (key)}<span>Verified {key}={value}</span>{/each}
+              <span>Hermes calls: {handoff.telemetry.hermesCalls}</span>
+              <span>e2e cache hits: {handoff.telemetry.e2eCacheHits}</span>
+              <span>Live assertions: {handoff.telemetry.freshAssertionsExecuted}</span>
+            </div>
+            {#if handoff.cleanupError}<p class="run-handoff-banner__error">{handoff.cleanupError}</p>{/if}
+          </section>
+        {/if}
         {#if run.journey}<details class="journey-details">
           <summary>Journey sources and identities</summary>
           <p>{run.journey.goal}</p><p>Source steps describe existing Tests. Each Run checks the behavior again.</p>
@@ -436,6 +465,18 @@
 
   .run-title-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .run-provenance, .run-issues, .step-note { color: var(--muted); font: 11px/1.5 var(--font-mono); }
+  .run-handoff-banner { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line-soft); border-radius: 0; background: var(--surface); }
+  .run-handoff-banner.is-blocked { border-left: 3px solid var(--run-failed, #c4372d); }
+  .run-handoff-banner__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .run-handoff-banner__head strong { font: 700 11px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; color: var(--ink); }
+  .run-handoff-banner__cleanup { padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 0; font: 600 10px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .run-handoff-banner__cleanup.is-failed { border-color: var(--run-failed, #c4372d); color: var(--run-failed, #c4372d); }
+  .run-handoff-banner__summary { margin: 0; font-size: 12px; line-height: 1.45; color: var(--text); }
+  .run-handoff-banner__summary a { color: var(--ink); text-decoration: underline; }
+  .run-handoff-banner__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .run-handoff-banner__chips span { padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface-raised); color: var(--muted); font: 11px/1.3 var(--font-mono); }
+  .run-handoff-banner__error { margin: 0; color: var(--run-failed, #c4372d); font: 11px/1.4 var(--font-mono); }
+  @media (max-width: 760px) { .run-handoff-banner { padding: 10px 14px; } }
   .run-provenance, .run-issues { margin-top: 6px; }
   .step-note { display: block; }
   .step-reviewed { margin-inline-start: 8px; padding: 0 6px; border: 1px solid var(--line-soft); color: var(--muted); font: 10px/1.6 var(--font-mono); text-transform: uppercase; letter-spacing: .04em; vertical-align: middle; }

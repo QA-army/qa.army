@@ -28,4 +28,71 @@ assert.throws(() => validateContract("Candidate", { ...run.admission.candidate, 
 assert.throws(() => validateContract("Evidence", { ...receipt.evidence[0], file: "../observation.txt" }));
 const memory = await load("memory");
 assert.throws(() => validateContract("Memory", { ...memory, state: "unreviewed" }));
+
+const validMapping = {
+  schemaVersion: "step-handoff-mapping.v1",
+  mappingId: "shm_demo_1",
+  workspaceId: run.workspaceId,
+  projectId: run.projectId,
+  consumerTestId: "tst_open_integrations",
+  consumerTestVersion: 1,
+  prerequisiteSummary: "Requires an accessible Project in the Workspace.",
+  sourceTestId: "tst_onboard_project",
+  sourceTestName: "Onboard a new Project",
+  sourceTestVersion: 1,
+  includedStepIds: ["stp_1", "stp_2", "stp_3", "stp_4"],
+  includedStepOrdinalEnd: 4,
+  omittedStepIds: ["stp_5"],
+  terminalAssertStepId: "stp_4",
+  requiredAccountRole: "owner",
+  allowExistingStateReuse: true,
+  outputs: [
+    { name: "projectId", type: "id", redactionClass: "PUBLIC_IDENTIFIER", extractHint: "Created Project ID" },
+    { name: "workspaceId", type: "id", redactionClass: "PUBLIC_IDENTIFIER", extractHint: "Owning Workspace ID" },
+  ],
+  cleanupStrategy: { kind: "API_DELETE", endpointTemplate: "/api/projects/{{handoff.projectId}}", reverseOrder: true },
+  provenance: { plannedBy: "hermes", hermesCalls: 1 },
+};
+validateContract("ValidatedStepHandoffMapping", validMapping);
+validateContract("RunHandoffReceipt", {
+  schemaVersion: "run-handoff-receipt.v1",
+  mode: "EXECUTED_SOURCE_PREFIX",
+  statusMessage: "Used Onboard a new Project, Steps 1-4. Continued with Open Project Integrations.",
+  mappingId: validMapping.mappingId,
+  sourceTestId: validMapping.sourceTestId,
+  sourceTestName: validMapping.sourceTestName,
+  sourceTestVersion: 1,
+  includedStepRange: { start: 1, end: 4 },
+  omittedStepCount: 1,
+  verifiedOutputs: { projectId: "prj_temp_1", workspaceId: "wsp_app_1" },
+  cleanupStatus: "CLEANED_UP",
+  telemetry: { hermesCalls: 1, e2eCacheHits: 0, actionModelCalls: 3, freshAssertionsExecuted: 2 },
+});
+validateContract("RunHandoffReceipt", {
+  schemaVersion: "run-handoff-receipt.v1",
+  mode: "REUSED_EXISTING_STATE",
+  statusMessage: "Verified existing accessible Project in Workspace; skipped duplicate creation.",
+  omittedStepCount: 0,
+  verifiedOutputs: { projectId: "prj_existing_1", workspaceId: "wsp_app_1" },
+  cleanupStatus: "NOT_NEEDED",
+  telemetry: { hermesCalls: 0, e2eCacheHits: 0, actionModelCalls: 0, freshAssertionsExecuted: 1 },
+});
+validateContract("StepHandoffPreviewResponse", {
+  status: "RESOLVED",
+  summary: "Resolved source Onboard a new Project (Steps 1-4).",
+  mapping: validMapping,
+});
+assert.throws(() => validateContract("ValidatedStepHandoffMapping", { ...validMapping, includedStepIds: [] }));
+assert.throws(() => validateContract("ValidatedStepHandoffMapping", {
+  ...validMapping,
+  outputs: [{ name: "projectId", type: "id", redactionClass: "SECRET", extractHint: "bad" }],
+}));
+assert.throws(() => validateContract("RunHandoffReceipt", {
+  schemaVersion: "run-handoff-receipt.v1",
+  mode: "SKIPPED_ALL",
+  statusMessage: "invalid",
+  omittedStepCount: 0,
+  cleanupStatus: "NOT_NEEDED",
+  telemetry: { hermesCalls: 0, e2eCacheHits: 0, actionModelCalls: 0, freshAssertionsExecuted: 0 },
+}));
 console.log("Contract examples, event cursor, evidence bytes and rejection vectors verified.");

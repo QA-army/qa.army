@@ -22,6 +22,7 @@
     "e2e-explore",
     "ux-accessibility",
     "scout-openapi",
-    "unbox-traces"
+    "unbox-traces",
+    "step-handoff"
   ]
 }

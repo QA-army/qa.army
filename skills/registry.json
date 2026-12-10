@@ -35,6 +35,13 @@
       "minTier": "dedicated",
       "runnerPrimitive": "explore-runs",
       "description": "Exercises cross-tenant IDs, unauthenticated route guards, edge-input matrices, and arithmetic/state invariants across reloads."
+    },
+    {
+      "slug": "step-handoff",
+      "title": "Verified Step Prefix Handoff Planner",
+      "minTier": "free",
+      "runnerPrimitive": "runs",
+      "description": "Selects an authorized 1-hop source Test prefix ending at a verifying assertion and proposes typed non-secret handoff bindings."
     }
   ]
 }

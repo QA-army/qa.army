@@ -31,6 +31,8 @@ import {
   type RunRef,
   RUNS_QUEUE,
   SCREENGRAPH_PATCH,
+  STEP_HANDOFF_PATCH,
+  type StepHandoffWorkflowResolution,
   type TestRunInput,
 } from './shared.ts';
 
@@ -148,10 +150,31 @@ export async function testRunWorkflow(input: TestRunInput): Promise<void> {
   if (!(await control.markRunning(ref))) return; // cancelled or gone before it started
 
   let leased = false;
+  let handoffPatched = false;
   try {
+    let handoffResolution: StepHandoffWorkflowResolution | undefined;
+    if (patched(STEP_HANDOFF_PATCH)) {
+      handoffPatched = true;
+      handoffResolution = await control.resolveStepHandoff(input);
+      if (handoffResolution.mode === 'BLOCKED') {
+        await control.finishRun({
+          ref,
+          outcome: {
+            kind: 'error',
+            error: {
+              code: handoffResolution.blockedCode ?? 'PREREQUISITE_UNMET',
+              message: handoffResolution.statusMessage ?? 'Prerequisite step handoff blocked before execution.',
+              stage: 'plan',
+              retryable: false,
+            },
+          },
+        });
+        return;
+      }
+    }
     const userRef = await users.provisionUser(input);
     leased = userRef !== null;
-    const outcome = await runLanes(input, plan.lanes, userRef);
+    const outcome = await runLanes(input, plan.lanes, userRef, handoffResolution);
     // Before the manifest, so the preview is listed and checked like every other item. patched():
     // a run that began on a worker without this step replays without it.
     if (patched(RECORDING_PREVIEW_PATCH)) await previewRecording(ref);
@@ -172,6 +195,7 @@ export async function testRunWorkflow(input: TestRunInput): Promise<void> {
     await control.finishRun({ ref, outcome: { kind: 'error', error: asRunError(error, 'workflow') } });
   } finally {
     await CancellationScope.nonCancellable(async () => {
+      if (handoffPatched) await control.reconcileHandoffCleanup(ref);
       if (leased) await control.releaseUser(ref);
       await control.sweepDevice(ref);
     });
@@ -221,14 +245,26 @@ async function placeOnAppMap(input: TestRunInput): Promise<void> {
   }
 }
 
-async function runLanes(input: TestRunInput, lanes: Lane[], userRef: string | null): Promise<RunOutcome> {
+async function runLanes(
+  input: TestRunInput,
+  lanes: Lane[],
+  userRef: string | null,
+  stepHandoff?: StepHandoffWorkflowResolution,
+): Promise<RunOutcome> {
   const ref = { teamId: input.teamId, runId: input.runId };
   let last: RunError | null = null;
   // The run's attempts, every lane counted: the engine keeps its number with the attempt's steps.
   let runAttempt = 0;
   for (const lane of lanes) {
     for (let attempt = 1; attempt <= INFRA_ATTEMPTS_PER_LANE; attempt++) {
-      const attemptInput = { ...input, lane, attempt, runAttempt: ++runAttempt, userRef };
+      const attemptInput = {
+        ...input,
+        lane,
+        attempt,
+        runAttempt: ++runAttempt,
+        userRef,
+        ...(stepHandoff && stepHandoff.mode !== 'NONE' ? { stepHandoff } : {}),
+      };
       try {
         await preflight.acquireDevice(attemptInput);
         const verdict = await (lane === 'devicefarm' ? farmDevice : device).runFlow(attemptInput);
