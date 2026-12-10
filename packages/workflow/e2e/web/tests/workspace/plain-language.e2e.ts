@@ -29,8 +29,17 @@
 import { test } from '@e2e-dev/web';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { secrets, type VisionMode } from 'e2e';
+import { expect, secrets, type VisionMode } from 'e2e';
 import { parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import {
+  continuationTokenFor,
+  intentIdFor,
+  resolveHandoffText,
+  resolveHandoffUrlTemplate,
+  upsertLedgerSnapshot,
+  validateHandoffOutputValues,
+  type VerifiedHandoffContext,
+} from '../../lib/handoff-fixture.ts';
 
 const plan = readPlan();
 
@@ -76,7 +85,7 @@ async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision:
   }
 }
 
-async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | 'agent'>, label: string): Promise<void> {
+async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string): Promise<void> {
   switch (step.type) {
     case 'act': {
       const relativePath = parseRelativeNavigationStep(step.title);
@@ -84,11 +93,19 @@ async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | '
         await app.open(relativePath);
         return;
       }
+      if (step.selector) {
+        await browser.locator(step.selector).tap();
+        return;
+      }
       await agent.act(step.title);
       return;
     }
     case 'assert':
       if (WATCH.test(step.title) || step.evidence?.explore) throw new Error(`"${step.title.slice(0, 80)}" needs a phone-only helper (watch or explore), not on the Web lane`);
+      if (step.selector) {
+        await expect(browser.locator(step.selector)).toBeVisible();
+        return;
+      }
       await settledOnWeb(agent, step.title, visionFor(step));
       return;
     case 'screenshot':
@@ -115,17 +132,222 @@ async function runStep(step: PlainStep, { app, agent }: Pick<Fixtures, 'app' | '
   }
 }
 
-if (plan) {
-  test(`plain-language ${plan.key}`, { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) }, async ({ app, agent }) => {
+if (plan && plan.stepHandoff) {
+  const sh = plan.stepHandoff;
+  const handoffTest = test.extend<{ handoff: VerifiedHandoffContext }>({
+    handoff: async ({ app, agent, browser, request }, use) => {
+      const creationIntentId = intentIdFor(sh.runId, sh.attemptNo, sh.mappingId);
+
+      // Mode A: verify whether compatible state already exists on the current target before mutating anything.
+      if (sh.allowExistingStateReuse && sh.existingStateProbe) {
+        const probeRes = await request.get(sh.existingStateProbe.url, { headers: sh.existingStateProbe.headers });
+        if (probeRes.status === 200) {
+          const probeJson = await probeRes.json<{ projectId?: string; id?: string; workspaceId?: string }>().catch(() => null);
+          const existingProjectId = probeJson?.projectId ?? probeJson?.id;
+          const existingWorkspaceId = probeJson?.workspaceId;
+          const workspaceMatches = !sh.expectedWorkspaceId || existingWorkspaceId === sh.expectedWorkspaceId;
+          if (existingProjectId && existingWorkspaceId && workspaceMatches) {
+            const outputs = validateHandoffOutputValues({ projectId: existingProjectId, workspaceId: existingWorkspaceId });
+            const continuationToken = continuationTokenFor(creationIntentId, existingProjectId);
+            await test.step(`Verified existing state from ${sh.sourceTestName}`, async () => {
+              const confirmRes = sh.verifyReadback
+                ? await request.get(resolveHandoffUrlTemplate(sh.verifyReadback.urlTemplate, outputs), {
+                    headers: sh.verifyReadback.headers,
+                  })
+                : null;
+              if (confirmRes && confirmRes.status !== 200) {
+                throw new Error(`Existing state verification failed with status ${confirmRes.status}`);
+              }
+            });
+            upsertLedgerSnapshot(sh.ledgerFile, {
+              runId: sh.runId,
+              attemptNo: sh.attemptNo,
+              mappingId: sh.mappingId,
+              mode: 'REUSED_EXISTING_STATE',
+              creationIntentId,
+              provisionalEntityId: null,
+              ownershipConfirmedAt: null,
+              verifiedOutputs: outputs,
+              continuationToken,
+              continuationDispatchedCount: 1,
+              cleanupOwnerRunId: sh.runId,
+              cleanupStatus: 'NOT_NEEDED',
+              updatedAt: new Date().toISOString(),
+            });
+            await use({
+              mode: 'REUSED_EXISTING_STATE',
+              outputs,
+              creationIntentId,
+              continuationToken,
+              cleanupOwnerRunId: sh.runId,
+            });
+            return;
+          }
+        }
+      }
+
+      // Mode B: persist creation intent BEFORE running prefix mutations, execute Steps 1..k, verify, yield, and clean up.
+      const createdAt = new Date().toISOString();
+      upsertLedgerSnapshot(sh.ledgerFile, {
+        runId: sh.runId,
+        attemptNo: sh.attemptNo,
+        mappingId: sh.mappingId,
+        mode: 'EXECUTED_SOURCE_PREFIX',
+        creationIntentId,
+        provisionalEntityType: 'project',
+        provisionalEntityId: null,
+        ownershipConfirmedAt: null,
+        verifiedOutputs: null,
+        continuationToken: null,
+        continuationDispatchedCount: 0,
+        cleanupOwnerRunId: sh.runId,
+        cleanupStatus: 'PENDING',
+        createdAt,
+        updatedAt: createdAt,
+      });
+
+      let ownershipConfirmed = false;
+      let outputs: Record<string, string> = {};
+      let continuationToken = '';
+
+      outputs = await test.step<Record<string, string>>(
+        `Used ${sh.sourceTestName}, Steps 1–${sh.includedStepOrdinalEnd}`,
+        async () => {
+          await app.open();
+          for (const [i, step] of sh.sourceSteps.entries()) {
+            const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
+            const label = `setup-${i + 1}-${words}`;
+            await runStep(step, { app, agent, browser }, label);
+          }
+
+          const domNode = browser.locator('[data-project-id]');
+          await expect(domNode).toBeVisible();
+          const projectId = await domNode.getAttribute('data-project-id');
+          if (!projectId) throw new Error('Source prefix completed without observable data-project-id');
+
+          let workspaceId = await domNode.getAttribute('data-workspace-id');
+          if (sh.verifyReadback) {
+            const readback = await request.get(resolveHandoffUrlTemplate(sh.verifyReadback.urlTemplate, { projectId }), {
+              headers: sh.verifyReadback.headers,
+            });
+            if (readback.status !== 200) {
+              throw new Error(`Verified readback failed with status ${readback.status}`);
+            }
+            const body = await readback.json<{ id?: string; projectId?: string; workspaceId?: string }>();
+            if ((body.id ?? body.projectId) !== projectId) {
+              throw new Error(`Readback Project ID mismatch: expected ${projectId}, got ${JSON.stringify(body)}`);
+            }
+            if (sh.expectedWorkspaceId && body.workspaceId !== sh.expectedWorkspaceId) {
+              throw new Error(`Readback Workspace mismatch: expected ${sh.expectedWorkspaceId}, got ${body.workspaceId}`);
+            }
+            workspaceId = body.workspaceId ?? workspaceId;
+          } else if (sh.expectedWorkspaceId && workspaceId !== sh.expectedWorkspaceId) {
+            throw new Error(`DOM Workspace mismatch: expected ${sh.expectedWorkspaceId}, got ${workspaceId}`);
+          }
+
+          return validateHandoffOutputValues({
+            projectId,
+            ...(workspaceId ? { workspaceId } : {}),
+          });
+        },
+      );
+
+      ownershipConfirmed = true;
+      continuationToken = continuationTokenFor(creationIntentId, outputs.projectId!);
+      upsertLedgerSnapshot(sh.ledgerFile, {
+        runId: sh.runId,
+        attemptNo: sh.attemptNo,
+        mappingId: sh.mappingId,
+        mode: 'EXECUTED_SOURCE_PREFIX',
+        creationIntentId,
+        provisionalEntityType: 'project',
+        provisionalEntityId: outputs.projectId!,
+        ownershipConfirmedAt: new Date().toISOString(),
+        verifiedOutputs: outputs,
+        continuationToken,
+        continuationDispatchedCount: 1,
+        cleanupOwnerRunId: sh.runId,
+        cleanupStatus: 'PENDING',
+        updatedAt: new Date().toISOString(),
+      });
+
+      try {
+        await use({
+          mode: 'EXECUTED_SOURCE_PREFIX',
+          outputs,
+          creationIntentId,
+          continuationToken,
+          cleanupOwnerRunId: sh.runId,
+        });
+      } finally {
+        if (ownershipConfirmed && sh.cleanupDelete) {
+          await test.step('Teardown Run-owned Project', async () => {
+            try {
+              const del = await request.delete(resolveHandoffUrlTemplate(sh.cleanupDelete!.urlTemplate, outputs), {
+                headers: sh.cleanupDelete!.headers,
+              });
+              if (del.status < 200 || del.status >= 300) {
+                throw new Error(`DELETE responded with ${del.status}`);
+              }
+              upsertLedgerSnapshot(sh.ledgerFile, {
+                runId: sh.runId,
+                attemptNo: sh.attemptNo,
+                cleanupStatus: 'CLEANED_UP',
+                cleanupCompletedAt: new Date().toISOString(),
+                cleanupError: null,
+                updatedAt: new Date().toISOString(),
+              });
+            } catch (err) {
+              upsertLedgerSnapshot(sh.ledgerFile, {
+                runId: sh.runId,
+                attemptNo: sh.attemptNo,
+                cleanupStatus: 'CLEANUP_FAILED',
+                cleanupError: (err as Error).message,
+                updatedAt: new Date().toISOString(),
+              });
+              throw err;
+            }
+          });
+        }
+      }
+    },
+  });
+
+  handoffTest(
+    `plain-language ${plan.key}`,
+    { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) },
+    async ({ app, agent, browser, handoff }) => {
+      for (const [i, rawStep] of plan.steps.entries()) {
+        const step: PlainStep = { ...rawStep, title: resolveHandoffText(rawStep.title, handoff.outputs) };
+        const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
+        const label = `${i + 1}-${words}`;
+        try {
+          await runStep(step, { app, agent, browser }, label);
+          const last = i === plan.steps.length - 1;
+          if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) {
+            await settledOnWeb(agent, outcome(step), true);
+          }
+        } catch (err) {
+          if (step.setup && process.env.E2E_OUTPUT) {
+            writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message: (err as Error).message }));
+          }
+          throw err;
+        }
+        if (step.type !== 'screenshot') await app.screenshot(label);
+      }
+    },
+  );
+} else if (plan) {
+  test(`plain-language ${plan.key}`, { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) }, async ({ app, agent, browser }) => {
     await app.open();
     for (const [i, step] of plan.steps.entries()) {
       // The screenshot after the step is named after it: "3-open-pricing".
       const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
       const label = `${i + 1}-${words}`;
       try {
-        await runStep(step, { app, agent }, label);
+        await runStep(step, { app, agent, browser }, label);
         const last = i === plan.steps.length - 1;
-        if (step.type === 'login' || (last && step.type === 'act')) await settledOnWeb(agent, outcome(step), true);
+        if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) await settledOnWeb(agent, outcome(step), true);
       } catch (err) {
         if (step.setup && process.env.E2E_OUTPUT) {
           writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message: (err as Error).message }));

@@ -79,6 +79,15 @@ export interface RunPlan {
   skip: RunError | null;
 }
 
+export interface StepHandoffWorkflowResolution {
+  mode: 'NONE' | 'REUSED_EXISTING_STATE' | 'EXECUTED_SOURCE_PREFIX' | 'BLOCKED';
+  blockedCode?: string;
+  statusMessage?: string;
+  mappingId?: string;
+  sourceTestId?: string;
+  sourceTestVersion?: number;
+}
+
 export interface AttemptInput extends TestRunInput {
   lane: Lane;
   /** 1-based, within the lane. */
@@ -91,6 +100,8 @@ export interface AttemptInput extends TestRunInput {
   runAttempt?: number;
   /** The leased user's reference, if the test needs one. Never a password. */
   userRef: string | null;
+  /** Compact step-handoff resolution metadata (IDs/mode only; never secrets or DOM payloads). */
+  stepHandoff?: StepHandoffWorkflowResolution;
 }
 
 /** runFlow's return: a verdict. Infrastructure errors are thrown instead, never returned. */
@@ -125,3 +136,9 @@ export const SCREENGRAPH_PATCH = 'screengraph';
  * on a worker without the step replays without it, so a deploy mid-run is safe.
  */
 export const APP_MAP_PATCH = 'app-map';
+
+/**
+ * The workflow's patch id for step-handoff resolution (activities.ts resolveStepHandoff) and
+ * nonCancellable cleanup reconciliation (reconcileHandoffCleanup).
+ */
+export const STEP_HANDOFF_PATCH = 'step-handoff-v1';
