@@ -126,9 +126,14 @@ export function createApiServer({ store, workspaceId, publicOrigin, env = proces
       if (workspaceId && p.workspaceId && workspaceId !== p.workspaceId) throw new Problem(404, "not_found", "The scoped resource does not exist.");
       let body;
       if (op.requestBody) {
-        const name = contractName(op.requestBody.content["application/json"].schema);
-        body = await readJson(req);
-        try { body = validateContract(name, body); } catch { throw new Problem(422, "invalid_request", "Request does not match the " + name + " contract."); }
+        const hasBody = Boolean(req.headers["content-type"]) || Number(req.headers["content-length"] ?? 0) > 0;
+        if (op.requestBody.required !== false || hasBody) {
+          const name = contractName(op.requestBody.content["application/json"].schema);
+          body = await readJson(req);
+          try { body = validateContract(name, body); } catch { throw new Problem(422, "invalid_request", "Request does not match the " + name + " contract."); }
+        } else {
+          body = {};
+        }
       }
       const result = await actions[op.operationId](p, body);
       const status = Object.keys(op.responses).find((s) => /^2\d\d$/.test(s));

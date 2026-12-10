@@ -24,6 +24,7 @@
     "ux-accessibility",
     "scout-openapi",
     "unbox-traces",
-    "security-skeptic"
+    "security-skeptic",
+    "step-handoff"
   ]
 }

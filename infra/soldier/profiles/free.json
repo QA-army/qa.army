@@ -18,6 +18,7 @@
     "customSkillsAllowed": false
   },
   "skills": [
-    "e2e-explore"
+    "e2e-explore",
+    "step-handoff"
   ]
 }

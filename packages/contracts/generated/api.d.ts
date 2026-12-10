@@ -505,6 +505,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/tests/{testId}/handoff-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewTestStepHandoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/tests/{testId}/handoff-mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listTestStepHandoffMappings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -738,6 +770,7 @@ export interface components {
             lastSequence: number;
             /** @description Exact immutable Memory documents supplied when this worker claimed the Run. Older Runs may omit this record. */
             suppliedMemory?: components["schemas"]["Memory"][];
+            handoff?: components["schemas"]["RunHandoffReceipt"];
         };
         RunEvent: {
             workspaceId: string;
@@ -770,6 +803,7 @@ export interface components {
             cleanup: "complete" | "error";
             /** @enum {string} */
             integrity: "sha256-manifest";
+            handoff?: components["schemas"]["RunHandoffReceipt"];
         };
         Problem: {
             code: string;
@@ -891,6 +925,107 @@ export interface components {
             groupId: string;
             previousGroupId: string;
             previousRevision: number;
+        };
+        StepHandoffOutputSpec: {
+            name: string;
+            /** @enum {string} */
+            type: "id" | "slug" | "url_path" | "label";
+            /** @enum {string} */
+            redactionClass: "PUBLIC_IDENTIFIER";
+            extractHint: string;
+            verifyUrlTemplate?: string;
+            pattern?: string;
+        };
+        StepHandoffCleanupStrategy: {
+            /** @enum {string} */
+            kind: "NONE" | "API_DELETE" | "UI_STEPS";
+            endpointTemplate?: string;
+            /** @enum {boolean} */
+            reverseOrder: true;
+        };
+        StepHandoffProvenance: {
+            /** @enum {string} */
+            plannedBy: "hermes" | "deterministic";
+            hermesCalls: number;
+            invalidatedMappingId?: string;
+            invalidationReason?: string;
+            /** Format: date-time */
+            plannedAt?: string;
+        };
+        ValidatedStepHandoffMapping: {
+            /** @enum {string} */
+            schemaVersion: "step-handoff-mapping.v1";
+            mappingId: string;
+            workspaceId: string;
+            projectId: string;
+            consumerTestId: string;
+            consumerTestVersion: number;
+            prerequisiteSummary: string;
+            sourceTestId: string;
+            sourceTestName: string;
+            sourceTestVersion: number;
+            includedStepIds: string[];
+            includedStepOrdinalEnd: number;
+            omittedStepIds: string[];
+            terminalAssertStepId: string;
+            requiredAccountRole: string | null;
+            allowExistingStateReuse: boolean;
+            outputs: components["schemas"]["StepHandoffOutputSpec"][];
+            cleanupStrategy: components["schemas"]["StepHandoffCleanupStrategy"];
+            provenance: components["schemas"]["StepHandoffProvenance"];
+        };
+        StepHandoffMappingList: {
+            items: components["schemas"]["ValidatedStepHandoffMapping"][];
+        };
+        StepHandoffTelemetry: {
+            hermesCalls: number;
+            e2eCacheHits: number;
+            actionModelCalls: number;
+            freshAssertionsExecuted: number;
+        };
+        RunHandoffReceipt: {
+            /** @enum {string} */
+            schemaVersion: "run-handoff-receipt.v1";
+            /** @enum {string} */
+            mode: "NONE" | "REUSED_EXISTING_STATE" | "EXECUTED_SOURCE_PREFIX" | "BLOCKED";
+            statusMessage: string;
+            /** @enum {string} */
+            blockedCode?: "PREREQUISITE_AMBIGUOUS" | "PREREQUISITE_UNMET" | "CYCLE_REJECTED" | "SCOPE_DENIED" | "INVALID_MAPPING";
+            mappingId?: string;
+            sourceTestId?: string;
+            sourceTestName?: string;
+            sourceTestVersion?: number;
+            includedStepRange?: {
+                start: number;
+                end: number;
+            };
+            omittedStepCount: number;
+            verifiedOutputs?: {
+                [key: string]: string;
+            };
+            /** @enum {string} */
+            cleanupStatus: "NOT_NEEDED" | "CLEANED_UP" | "CLEANUP_FAILED" | "PENDING";
+            cleanupError?: string;
+            telemetry: components["schemas"]["StepHandoffTelemetry"];
+        };
+        StepHandoffCandidateSummary: {
+            sourceTestId: string;
+            sourceTestName: string;
+            sourceTestVersion: number;
+            includedStepOrdinalEnd: number;
+            reason: string;
+        };
+        StepHandoffPreviewRequest: {
+            testVersion?: number;
+            requiredAccountRole?: string | null;
+            allowExistingStateReuse?: boolean;
+        };
+        StepHandoffPreviewResponse: {
+            /** @enum {string} */
+            status: "RESOLVED" | "PREREQUISITE_AMBIGUOUS" | "PREREQUISITE_UNMET" | "NOT_NEEDED";
+            summary: string;
+            mapping?: components["schemas"]["ValidatedStepHandoffMapping"];
+            candidates?: components["schemas"]["StepHandoffCandidateSummary"][];
         };
     };
     responses: never;
@@ -2140,6 +2275,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestGroupAssignment"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    previewTestStepHandoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+                testId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StepHandoffPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Resolved or blocked prerequisite handoff preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepHandoffPreviewResponse"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTestStepHandoffMappings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+                testId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Validated step-handoff mappings for the consumer Test */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepHandoffMappingList"];
                 };
             };
             /** @description Request failed */

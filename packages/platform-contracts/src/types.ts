@@ -1507,3 +1507,90 @@ export interface AppMap {
 export interface AppMapChange { id: string; at: string; kind: 'place' | 'merge' | 'split' | 'rename'; by: string; reason: string | null; runId: string | null; detail: Record<string, unknown> }
 /** GET /v1/x/runs/{runId}/app-map: the map, and where each of this run's screens sits on it. */
 export interface RunAppMap { app: string; map: AppMap; placements: Record<string, { screen: string; how: AppPlacement; score: number | null } | null> }
+
+export type StepHandoffOutputType = 'id' | 'slug' | 'url_path' | 'label';
+export type StepHandoffBlockedCode = 'PREREQUISITE_AMBIGUOUS' | 'PREREQUISITE_UNMET' | 'CYCLE_REJECTED' | 'SCOPE_DENIED' | 'INVALID_MAPPING';
+
+export interface StepHandoffOutputSpec {
+  name: string;
+  type: StepHandoffOutputType;
+  redactionClass: 'PUBLIC_IDENTIFIER';
+  extractHint: string;
+  verifyUrlTemplate?: string;
+  pattern?: string;
+}
+
+export interface StepHandoffCleanupStrategy {
+  kind: 'NONE' | 'API_DELETE' | 'UI_STEPS';
+  endpointTemplate?: string;
+  reverseOrder: true;
+}
+
+export interface StepHandoffProvenance {
+  plannedBy: 'hermes' | 'deterministic';
+  hermesCalls: 0 | 1;
+  invalidatedMappingId?: string;
+  invalidationReason?: string;
+  plannedAt?: string;
+}
+
+export interface ValidatedStepHandoffMapping {
+  schemaVersion: 'step-handoff-mapping.v1';
+  mappingId: string;
+  workspaceId: string;
+  projectId: string;
+  consumerTestId: string;
+  consumerTestVersion: number;
+  prerequisiteSummary: string;
+  sourceTestId: string;
+  sourceTestName: string;
+  sourceTestVersion: number;
+  includedStepIds: string[];
+  includedStepOrdinalEnd: number;
+  omittedStepIds: string[];
+  terminalAssertStepId: string;
+  requiredAccountRole: string | null;
+  allowExistingStateReuse: boolean;
+  outputs: StepHandoffOutputSpec[];
+  cleanupStrategy: StepHandoffCleanupStrategy;
+  provenance: StepHandoffProvenance;
+}
+
+export interface StepHandoffTelemetry {
+  hermesCalls: number;
+  e2eCacheHits: number;
+  actionModelCalls: number;
+  freshAssertionsExecuted: number;
+}
+
+export interface RunHandoffReceipt {
+  schemaVersion: 'run-handoff-receipt.v1';
+  mode: 'NONE' | 'REUSED_EXISTING_STATE' | 'EXECUTED_SOURCE_PREFIX' | 'BLOCKED';
+  statusMessage: string;
+  blockedCode?: StepHandoffBlockedCode;
+  mappingId?: string;
+  sourceTestId?: string;
+  sourceTestName?: string;
+  sourceTestVersion?: number;
+  includedStepRange?: { start: number; end: number };
+  omittedStepCount: number;
+  verifiedOutputs?: Record<string, string>;
+  cleanupStatus: 'NOT_NEEDED' | 'CLEANED_UP' | 'CLEANUP_FAILED' | 'PENDING';
+  cleanupError?: string;
+  telemetry: StepHandoffTelemetry;
+}
+
+export interface StepHandoffCandidateSummary {
+  sourceTestId: string;
+  sourceTestName: string;
+  sourceTestVersion: number;
+  includedStepOrdinalEnd: number;
+  reason: string;
+}
+
+export interface StepHandoffPreviewResponse {
+  status: 'RESOLVED' | 'PREREQUISITE_AMBIGUOUS' | 'PREREQUISITE_UNMET' | 'NOT_NEEDED';
+  summary: string;
+  mapping?: ValidatedStepHandoffMapping;
+  candidates?: StepHandoffCandidateSummary[];
+}

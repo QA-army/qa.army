@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { candidateScope, getConfiguredAdapters } from "@qa-army/runner/registry";
 import { validateContract } from "@qa-army/contracts";
+import { resolveStepHandoff } from "@qa-army/workflow/plan-step-handoff";
 
 import { readPrContext } from "./pr-context.mjs";
 import { admitPrCoverage } from "./pr-coverage.mjs";
@@ -320,6 +321,25 @@ async function cancel(db, p) {
   return snapshot;
 }
 
+function toStepHandoffSnapshot(doc) {
+  return {
+    workspaceId: doc.workspaceId,
+    projectId: doc.projectId,
+    testId: doc.id,
+    name: doc.name,
+    version: doc.revision,
+    enabled: true,
+    steps: (doc.steps ?? []).map((step, index) => ({
+      id: step.id,
+      position: index + 1,
+      type: step.type ?? (step.expectedText ? "assert" : "act"),
+      title: step.label ?? step.expectedText ?? step.id,
+      enabled: true,
+      ...(step.expectedText ? { verification: { expectation: step.expectedText } } : {}),
+    })),
+  };
+}
+
 export function operations(store, workspaceId, env) {
   const engines = getConfiguredAdapters(env).map((adapter) => validateContract("Engine", {
     name: "temporal", version: "1.24.0", adapter,
@@ -588,6 +608,36 @@ export function operations(store, workspaceId, env) {
       const row = await first(store, "SELECT workspace_id,project_id FROM qa_runs WHERE run_id=$1" + (workspaceId ? " AND workspace_id=$2" : ""), workspaceId ? [p.runId, workspaceId] : [p.runId]);
       if (!row) throw notFound();
       return { workspaceId: row.workspace_id, projectId: row.project_id, runId: p.runId };
+    },
+    async previewTestStepHandoff(p, body = {}) {
+      await project(store, p);
+      const { rows } = await store.query(
+        "SELECT DISTINCT ON (id) document FROM qa_tests WHERE " + belongs + " ORDER BY id,revision DESC",
+        scopeOf(p),
+      );
+      const docs = rows.map((r) => r.document);
+      const consumerDoc = body.testVersion
+        ? (await first(store, "SELECT document FROM qa_tests WHERE " + belongs + " AND id=$3 AND revision=$4", [...scopeOf(p), p.testId, body.testVersion]))?.document
+        : docs.find((d) => d.id === p.testId);
+      if (!consumerDoc) throw notFound();
+      const snapshots = docs.map(toStepHandoffSnapshot);
+      const consumerTest = toStepHandoffSnapshot(consumerDoc);
+      const res = await resolveStepHandoff({
+        consumerTest,
+        authorizedTests: snapshots,
+        requiredAccountRole: body.requiredAccountRole ?? null,
+        allowExistingStateReuse: body.allowExistingStateReuse ?? true,
+      });
+      return {
+        status: res.status,
+        summary: res.summary,
+        ...(res.mapping ? { mapping: res.mapping } : {}),
+        ...(res.candidates ? { candidates: res.candidates } : {}),
+      };
+    },
+    async listTestStepHandoffMappings(p) {
+      const preview = await actions.previewTestStepHandoff(p, {});
+      return { items: preview.mapping ? [preview.mapping] : [] };
     },
   };
   return actions;
