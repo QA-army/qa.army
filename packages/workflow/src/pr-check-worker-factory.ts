@@ -28,8 +28,10 @@ import { accountsFromEnv, TestUserPool } from './qa-army/users.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import type { Store } from './store/store.ts';
 import { createActivities, type UserPool } from './temporal/activities.ts';
+import type { OnboardingProjectActivities } from './temporal/onboarding-project.ts';
 import { createPrCheckActivities, type PrCheckPorts } from './temporal/pr-check-activities.ts';
 import { CONTROL_QUEUE, DEVICE_QUEUE, RUNS_QUEUE, SOLDIER_QUEUE } from './temporal/shared.ts';
+import type { TestGenerationActivities } from './temporal/test-generation.ts';
 
 export const WORKFLOWS_PATH = fileURLToPath(new URL('./temporal/workflows.ts', import.meta.url));
 export const WEB_PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../e2e/web');
@@ -42,6 +44,8 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   evidence: EvidenceStore;
   /** null: no pool, the Web lane runs signed out and a login step is refused. */
   users: PrCheckUserPool | null;
+  /** Optional control-queue activities for TestGenerationWorkflow and OnboardingProjectWorkflow. */
+  generationActivities?: Partial<TestGenerationActivities & OnboardingProjectActivities>;
 }
 
 export const PR_CHECK_WORKER_PORTS: readonly (keyof PrCheckWorkerPorts)[] = ['store', 'evidence', 'admitPrCheckRun', 'resolvePrTarget', 'publishPrCheck', 'users'];
@@ -144,6 +148,9 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
   const workers: Worker[] = [];
   const queues: string[] = [];
   let engineName = 'none (control-only)';
+  const workflows = options.workflowBundlePath
+    ? { workflowBundle: { code: await readFile(options.workflowBundlePath, 'utf8') } }
+    : { workflowsPath: WORKFLOWS_PATH };
 
   if (role === 'control' || role === 'all') {
     const controlOnlyExplore = createExploreActivities({
@@ -157,9 +164,11 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         connection,
         namespace,
         taskQueue: CONTROL_QUEUE,
+        ...workflows,
         activities: {
           selectPrCheckTests: prCheck.selectPrCheckTests,
           persistDiscoveryArtifacts: controlOnlyExplore.persistDiscoveryArtifacts,
+          ...(ports.generationActivities ?? {}),
         },
       }),
     );
@@ -205,9 +214,6 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       farm,
       env: options.env,
     });
-    const workflows = options.workflowBundlePath
-      ? { workflowBundle: { code: await readFile(options.workflowBundlePath, 'utf8') } }
-      : { workflowsPath: WORKFLOWS_PATH };
     workers.push(
       await Worker.create({ connection, namespace, taskQueue: RUNS_QUEUE, ...workflows, activities: { ...control, ...prCheck } }),
       await Worker.create({ connection, namespace, taskQueue: DEVICE_QUEUE, activities: { runFlow }, maxConcurrentActivityTaskExecutions: deviceSlots }),

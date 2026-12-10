@@ -4,6 +4,8 @@ export * from './temporal/activities.ts';
 export * from './temporal/workflows.ts';
 export type * from './temporal/group-batch.ts';
 export type * from './temporal/discovery-run.ts';
+export type * from './temporal/test-generation.ts';
+export type * from './temporal/onboarding-project.ts';
 export type * from './temporal/bug-hunt.ts';
 export type * from './temporal/scout-coordinator.ts';
 export * from './runs/engine.ts';
@@ -139,6 +141,7 @@ export {
 } from './runs/e2e/explore-engine.ts';
 export type {
   ExploreEngineDeps,
+  ExploreGoalContext,
   ExploreSubstepEvent,
   ExploreSubstepPayload,
   LiveActivityPhase,

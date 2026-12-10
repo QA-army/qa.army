@@ -13,6 +13,7 @@ import type {
   DiscoveryLeaseHandle,
   DiscoveryRunInput,
   ExploreFindingRecord,
+  ExplorePrContext,
   ExploreReconSeed,
   ObservedExploreStep,
 } from '../../temporal/discovery-run.ts';
@@ -123,22 +124,55 @@ function normalizeReconRoutes(routes: readonly string[] | undefined): string[] {
   return out;
 }
 
+export interface ExploreGoalContext {
+  readonly intentConstraints?: readonly string[];
+  readonly memoryHints?: readonly string[];
+  readonly knownRoutes?: readonly string[];
+  readonly prContext?: ExplorePrContext;
+}
+
 /**
- * Formats the exploration goal with optional persona and Firecrawl recon seed context,
+ * Formats the exploration goal with optional persona, recon seed, and Intent/Memory/PR context,
  * bounded strictly within e2e's 2000-character goal ceiling.
  */
 export function formatExploreGoalWithRecon(
   goal: string,
   personaPrompt?: string | null,
   reconSeed?: ExploreReconSeed | null,
+  context?: ExploreGoalContext,
 ): string {
   const persona = personaPrompt?.trim();
-  const base = `${goal.trim()}${persona ? `\n\nPersona: ${persona}` : ''}`;
-  if (!reconSeed) return base.slice(0, MAX_GOAL_CHARS);
+  const baseParts: string[] = [goal.trim()];
+  if (persona) baseParts.push(`Persona: ${persona}`);
 
-  const routes = normalizeReconRoutes(reconSeed.routes);
-  const title = reconSeed.title?.trim() || '';
-  const summary = reconSeed.summary?.trim() || '';
+  const prRoutes = normalizeReconRoutes(context?.prContext?.changedRoutes);
+  if (context?.prContext) {
+    const prHead = `PR #${context.prContext.prNumber} (${context.prContext.headSha.slice(0, 8)})`;
+    const prChanged = prRoutes.length > 0 ? ` changed routes: ${prRoutes.join(', ')}` : '';
+    baseParts.push(`PR ship lane: ${prHead}${prChanged}`);
+  }
+
+  const constraints = (context?.intentConstraints ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  if (constraints.length > 0) {
+    baseParts.push(`Intent constraints:\n- ${constraints.map((c) => c.slice(0, 160)).join('\n- ')}`);
+  }
+
+  const hints = (context?.memoryHints ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  if (hints.length > 0) {
+    baseParts.push(`Memory hints:\n- ${hints.map((h) => h.slice(0, 140)).join('\n- ')}`);
+  }
+
+  const base = baseParts.join('\n\n');
+  const knownRoutes = normalizeReconRoutes(context?.knownRoutes);
+  const routes = normalizeReconRoutes([...(reconSeed?.routes ?? []), ...knownRoutes]);
+  const title = reconSeed?.title?.trim() || '';
+  const summary = reconSeed?.summary?.trim() || '';
   if (!title && !summary && routes.length === 0) {
     return base.slice(0, MAX_GOAL_CHARS);
   }
@@ -409,7 +443,12 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
 
       const maxSteps = Math.min(Math.max(Math.round(run.maxSteps || 12), 1), 20);
       const timeoutMs = Math.min(Math.max(Math.round(run.timeoutMs || 180_000), 180_000), 600_000);
-      const goal = formatExploreGoalWithRecon(run.goal, run.personaPrompt, run.reconSeed);
+      const goal = formatExploreGoalWithRecon(run.goal, run.personaPrompt, run.reconSeed, {
+        ...(run.intentConstraints ? { intentConstraints: run.intentConstraints } : {}),
+        ...(run.memoryHints ? { memoryHints: run.memoryHints } : {}),
+        ...(run.knownRoutes ? { knownRoutes: run.knownRoutes } : {}),
+        ...(run.prContext ? { prContext: run.prContext } : {}),
+      });
 
       let signal: AbortSignal = new AbortController().signal;
       let heartbeat: (line: string) => void = () => {};
