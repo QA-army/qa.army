@@ -30,7 +30,7 @@ import { test } from '@e2e-dev/web';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, secrets, type VisionMode } from 'e2e';
-import { parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 import {
   continuationTokenFor,
   intentIdFor,
@@ -97,7 +97,7 @@ async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 
         await browser.locator(step.selector).tap();
         return;
       }
-      await agent.act(step.title);
+      await agent.act(step.title, classifyStepComplexity(step) === 'simple' ? { agent: 'fast' } : undefined);
       return;
     }
     case 'assert':

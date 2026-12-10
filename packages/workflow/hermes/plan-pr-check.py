@@ -231,9 +231,11 @@ def main():
     with TemporaryDirectory() as home:
         os.environ.update(HERMES_HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
         os.chdir(home)
+        prompt_caching_enabled = os.environ.get("QAARMY_PROMPT_CACHING", "1").strip().lower() not in ("0", "false", "off")
         Path("config.yaml").write_text(json.dumps({"tools": {"tool_search": {"enabled": "off"}},
                                                   "memory": {"memory_enabled": False, "user_profile_enabled": False, "provider": ""},
-                                                  "agent": {"api_max_retries": 0}, "model": {"streaming": False}}))
+                                                  "agent": {"api_max_retries": 0}, "model": {"streaming": False},
+                                                  **({"prompt_caching": {"cache_ttl": "5m"}} if prompt_caching_enabled else {})}))
         skill = job["skill"]
         skill_dir = Path(home, "skills", "qa-army", skill["name"])
         skill_dir.mkdir(parents=True)

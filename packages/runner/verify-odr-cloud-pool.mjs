@@ -6,7 +6,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createOdrCloudBrowserProvider } from "./index.js";
+import { createOdrCloudBrowserPool, createOdrCloudBrowserProvider } from "./odr-cloud-pool.js";
 
 const SECRET_BB_KEY = "bb_secret_key_NEVER_PERSIST";
 const SECRET_ST_KEY = "st_secret_key_NEVER_PERSIST";
@@ -143,6 +143,42 @@ export async function verifyOdrCloudPool() {
       assert.ok(!raw.includes(SECRET_ST_KEY), `${rel} leaked Steel key`);
       assert.ok(!raw.includes(SECRET_SESSION_TOKEN), `${rel} leaked session token`);
     }
+
+    // Shared pool mode: multiple concurrent runs + priority failover + verified closure + sweepRun.
+    const sharedPoolReceipts = [];
+    const pool = await createOdrCloudBrowserPool({
+      scratchPath: join(scratchPath, "shared"),
+      tenant: "ws_test",
+      minutes: 5,
+      spend: { mode: "free-only" },
+      capture: async () => FIXTURE_PNG,
+      onReceipt: (receipt) => sharedPoolReceipts.push(receipt),
+      providerPools: [
+        {
+          id: "bb-free",
+          providerId: "browserbase",
+          maxConcurrent: 2,
+          priority: 1,
+          credentials: { apiKey: SECRET_BB_KEY, projectId: "proj_bb_1" },
+          fetch: bbFetch,
+        },
+        {
+          id: "st-free",
+          providerId: "steel",
+          maxConcurrent: 10,
+          priority: 2,
+          credentials: { apiKey: SECRET_ST_KEY },
+          fetch: steelFetch,
+        },
+      ],
+    });
+    const s1 = await pool.acquireSlot("run_shared_1");
+    assert.equal(s1.provider, "steel");
+    assert.equal(pool.stats().totalActive, 1);
+    const swept = await pool.sweepRun("run_shared_1");
+    assert.equal(swept?.receipt?.closure?.status, "verified");
+    assert.equal(pool.stats().totalActive, 0);
+    assert.equal(sharedPoolReceipts.length, 1);
 
     await assert.rejects(
       createOdrCloudBrowserProvider({

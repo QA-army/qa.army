@@ -6,11 +6,12 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Context } from '@temporalio/activity';
+import type { DeviceFarm, FarmSession } from '../../devices/farm.ts';
 import {
   pgidRecordingSpawn,
+  previewBuild,
   resolveValidatedVercelBypassSecret,
   WEB_TARGET,
-  type LocalChromiumFarm,
   type PreviewHeaderResolver,
 } from '../../devices/local-chromium/farm.ts';
 import type {
@@ -72,7 +73,7 @@ export interface ExploreEngineDeps {
   e2eRoot: string;
   workDir: string;
   evidence?: EvidenceStore;
-  farm?: LocalChromiumFarm;
+  farm?: DeviceFarm;
   env?: NodeJS.ProcessEnv;
   spawn?: SpawnRunner;
   graceMs?: number;
@@ -437,7 +438,8 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
       }
       resolveExploreStartUrl(input.targetUrl, input.startRoute);
       await deps.farm?.preflight();
-      return { leaseId: `local-chromium:${input.exploreRunId}`, provider: 'local-chromium', poolId: 'prcheck' };
+      const provider = deps.farm?.name ?? 'local-chromium';
+      return { leaseId: `${provider}:${input.exploreRunId}`, provider, poolId: 'prcheck' };
     },
 
     async executeExploreOrScout({ run }): Promise<DiscoveryExecutionResult> {
@@ -468,7 +470,7 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
       }
 
       const scrubbedEnv = deps.farm ? deps.farm.scrubEnv({ ...process.env, ...deps.env }) : { ...process.env, ...deps.env };
-      const { QAARMY_VERCEL_BYPASS_SECRET: _ignoredBypass, ...baseEnv } = scrubbedEnv;
+      const { QAARMY_VERCEL_BYPASS_SECRET: _ignoredBypass, QAARMY_CDP_ENDPOINT: _ignoredCdp, ...baseEnv } = scrubbedEnv;
       const bypassSecret = await resolveValidatedVercelBypassSecret(deps.resolvePreviewHeaders, {
         runId: run.runId ?? run.exploreRunId,
         teamId: run.workspaceId,
@@ -481,79 +483,105 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         Promise.resolve(deps.onSubstep(event)).catch(() => {});
       };
 
-      const exit = await spawn(
-        'npx',
-        [
-          'e2e',
-          'explore',
-          goal,
-          '--target',
-          WEB_TARGET,
-          '--max-steps',
-          String(maxSteps),
-          '--timeout',
-          String(timeoutMs),
-          '--output',
-          outDir,
-          '--video',
-          '--ai-trace',
-        ],
-        {
-          cwd: mobile,
-          env: {
-            ...baseEnv,
-            ...(bypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: bypassSecret } : {}),
-            QAARMY_TARGET_URL: startUrl,
-            E2E_OUTPUT: outDir,
-            QAARMY_VIDEO: 'on',
-            QAARMY_LIVE_SUBSTEPS: '1',
-            E2E_TELEMETRY_DISABLED: '1',
-            DO_NOT_TRACK: '1',
-          },
-          signal,
-          logFile: join(logDir, 'runner.log'),
-          graceMs: deps.graceMs ?? DEFAULT_GRACE_MS,
-          stallMs: 6 * 60_000,
-          onLine: (line: string) => {
-            const cleanLine = bypassSecret ? line.split(bypassSecret).join('•••') : line;
-            const structured = parseLiveSubstepLine(cleanLine, { exploreRunId: run.exploreRunId, runId: run.runId });
-            if (structured) {
-              sawStructuredSubsteps = true;
-              const activityHint = structured.payload.live_activity ? LIVE_ACTIVITY_LABELS[structured.payload.live_activity] : structured.label;
-              heartbeat(activityHint);
-              emitSubstep(structured);
-              return;
-            }
-            heartbeat(cleanLine);
-            if (deps.onSubstep && !sawStructuredSubsteps && /^(Exploring\s|[✓×⚑]\s)/.test(cleanLine)) {
-              emitSubstep({
-                exploreRunId: run.exploreRunId,
-                ...(run.runId ? { runId: run.runId } : {}),
-                label: cleanLine,
-                phase: 'stdout',
-                payload: { source: 'report', tag: 'report', label: cleanLine },
-              });
-            }
-          },
-        },
-      );
+      try {
+        const farmSession: FarmSession | undefined = deps.farm
+          ? await deps.farm.prepare(
+              {
+                runId: run.exploreRunId,
+                teamId: run.workspaceId,
+                projectId: run.projectId,
+                testId: null,
+                testTitle: run.goal,
+                steps: [],
+                platform: 'web',
+                deviceModel: null,
+                executionMode: 'fast',
+                targetUrl: startUrl,
+              },
+              previewBuild({ targetUrl: startUrl }),
+            )
+          : undefined;
+        const cdpEndpoint = farmSession?.env.QAARMY_CDP_ENDPOINT;
+        const effectiveBypassSecret = bypassSecret ?? farmSession?.env.QAARMY_VERCEL_BYPASS_SECRET;
 
-      if (signal.aborted) throw new EngineError('CANCELLED', 'The explore run was cancelled', { stage: 'execute' });
-      const rawReport = await readFile(join(outDir, 'report.json'), 'utf8').catch(() => '');
-      const full = parseFullExploreReport(rawReport);
-      if (!full) {
-        throw new EngineError('E2E_NO_REPORT', `e2e explore wrote no report (exit ${exit})`, {
-          stage: 'execute',
-          retryable: exit !== 2,
-        });
+        const exit = await spawn(
+          'npx',
+          [
+            'e2e',
+            'explore',
+            goal,
+            '--target',
+            farmSession?.target ?? WEB_TARGET,
+            '--max-steps',
+            String(maxSteps),
+            '--timeout',
+            String(timeoutMs),
+            '--output',
+            outDir,
+            '--video',
+            '--ai-trace',
+          ],
+          {
+            cwd: mobile,
+            env: {
+              ...baseEnv,
+              ...(farmSession?.env ?? {}),
+              ...(effectiveBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: effectiveBypassSecret } : {}),
+              QAARMY_TARGET_URL: startUrl,
+              E2E_OUTPUT: outDir,
+              QAARMY_VIDEO: 'on',
+              QAARMY_LIVE_SUBSTEPS: '1',
+              E2E_TELEMETRY_DISABLED: '1',
+              DO_NOT_TRACK: '1',
+            },
+            signal,
+            logFile: join(logDir, 'runner.log'),
+            graceMs: deps.graceMs ?? DEFAULT_GRACE_MS,
+            stallMs: 6 * 60_000,
+            onLine: (line: string) => {
+              let cleanLine = effectiveBypassSecret ? line.split(effectiveBypassSecret).join('•••') : line;
+              if (cdpEndpoint) cleanLine = cleanLine.split(cdpEndpoint).join('•••');
+              const structured = parseLiveSubstepLine(cleanLine, { exploreRunId: run.exploreRunId, runId: run.runId });
+              if (structured) {
+                sawStructuredSubsteps = true;
+                const activityHint = structured.payload.live_activity ? LIVE_ACTIVITY_LABELS[structured.payload.live_activity] : structured.label;
+                heartbeat(activityHint);
+                emitSubstep(structured);
+                return;
+              }
+              heartbeat(cleanLine);
+              if (deps.onSubstep && !sawStructuredSubsteps && /^(Exploring\s|[✓×⚑]\s)/.test(cleanLine)) {
+                emitSubstep({
+                  exploreRunId: run.exploreRunId,
+                  ...(run.runId ? { runId: run.runId } : {}),
+                  label: cleanLine,
+                  phase: 'stdout',
+                  payload: { source: 'report', tag: 'report', label: cleanLine },
+                });
+              }
+            },
+          },
+        );
+
+        if (signal.aborted) throw new EngineError('CANCELLED', 'The explore run was cancelled', { stage: 'execute' });
+        const rawReport = await readFile(join(outDir, 'report.json'), 'utf8').catch(() => '');
+        const full = parseFullExploreReport(rawReport);
+        if (!full) {
+          throw new EngineError('E2E_NO_REPORT', `e2e explore wrote no report (exit ${exit})`, {
+            stage: 'execute',
+            retryable: exit !== 2,
+          });
+        }
+        if (deps.evidence) {
+          await deps.evidence.put(run.workspaceId, run.exploreRunId, 'report.json', Buffer.from(rawReport, 'utf8')).catch(() => {});
+          const trace = await readFile(join(outDir, AI_TRACE_FILE)).catch(() => null);
+          if (trace) await deps.evidence.put(run.workspaceId, run.exploreRunId, AI_TRACE_FILE, trace).catch(() => {});
+        }
+        const secrets = [baseEnv.QAARMY_USER_PASSWORD, baseEnv.QAARMY_USER_OTP, baseEnv.QAARMY_USER_EMAIL, effectiveBypassSecret, cdpEndpoint];
+        return toDiscoveryResult(full.explore, full.reportSteps, secrets);
+      } finally {
+        await deps.farm?.sweep(run.exploreRunId);
       }
-      if (deps.evidence) {
-        await deps.evidence.put(run.workspaceId, run.exploreRunId, 'report.json', Buffer.from(rawReport, 'utf8')).catch(() => {});
-        const trace = await readFile(join(outDir, AI_TRACE_FILE)).catch(() => null);
-        if (trace) await deps.evidence.put(run.workspaceId, run.exploreRunId, AI_TRACE_FILE, trace).catch(() => {});
-      }
-      const secrets = [baseEnv.QAARMY_USER_PASSWORD, baseEnv.QAARMY_USER_OTP, baseEnv.QAARMY_USER_EMAIL, bypassSecret];
-      return toDiscoveryResult(full.explore, full.reportSteps, secrets);
     },
 
     async persistDiscoveryArtifacts({ exploreRunId, workspaceId, projectId, result }): Promise<void> {

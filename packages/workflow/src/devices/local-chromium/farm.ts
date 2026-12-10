@@ -176,6 +176,10 @@ export class LocalChromiumFarm implements DeviceFarm {
     await this.#stopRunners(runId);
   }
 
+  async sweepRunnerProcesses(runId: string): Promise<void> {
+    await this.#stopRunners(runId);
+  }
+
   /** Stops every recorded runner group of the run still alive: SIGTERM (e2e closes its browser), then SIGKILL. */
   async #stopRunners(runId: string): Promise<string[]> {
     if (!this.#o.workDir) return [];
@@ -208,10 +212,22 @@ export class LocalChromiumFarm implements DeviceFarm {
     return stopped;
   }
 
-  /** The worker's Test Account pool and any parent preview bypass secret never reach e2e: the engine/farm injects per-run values after this. */
+  /** The worker's Test Account pool and any parent preview bypass / CDP / ODR secrets never reach e2e: the engine/farm injects per-run values after this. */
   scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     return Object.fromEntries(
-      Object.entries(env).filter(([key]) => key !== 'QA_ARMY_TEST_USERS' && !key.startsWith('QA_ARMY_USER_') && key !== 'QAARMY_VERCEL_BYPASS_SECRET'),
+      Object.entries(env).filter(
+        ([key]) =>
+          key !== 'QA_ARMY_TEST_USERS'
+          && !key.startsWith('QA_ARMY_USER_')
+          && key !== 'QAARMY_VERCEL_BYPASS_SECRET'
+          && key !== 'QAARMY_CDP_ENDPOINT'
+          && key !== 'QA_ARMY_ODR_BROWSER_POOLS'
+          && key !== 'HYPERBROWSER_API_KEY'
+          && key !== 'BROWSERBASE_API_KEY'
+          && key !== 'BROWSERBASE_PROJECT_ID'
+          && key !== 'STEEL_API_KEY'
+          && key !== 'KERNEL_API_KEY',
+      ),
     );
   }
 }

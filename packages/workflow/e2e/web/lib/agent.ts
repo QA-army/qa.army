@@ -16,6 +16,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createAmazonBedrock, type AmazonBedrockLanguageModelChatOptions } from '@ai-sdk/amazon-bedrock';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
+import { type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
 import type { VisionMode } from 'e2e';
 import { recordJudgedFrames } from './judged.ts';
 
@@ -171,6 +172,9 @@ export function parseWatchStep(title: string): WatchStep | null {
 const DEFAULT_BEDROCK_MODEL = 'us.anthropic.claude-sonnet-5-5';
 const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
 const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';
+export const DEFAULT_BEDROCK_JUDGE_MODEL = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+export const DEFAULT_ANTHROPIC_JUDGE_MODEL = 'claude-haiku-4-5-20251001';
+export const DEFAULT_GEMINI_JUDGE_MODEL = 'gemini-2.5-flash';
 
 export type AgentProvider = 'bedrock' | 'anthropic' | 'gemini';
 
@@ -183,6 +187,56 @@ export interface AgentSelection {
 /** Strips Bedrock region prefixes (`us.anthropic.`, `global.anthropic.`) when routing to direct Anthropic API. */
 export function normalizeAnthropicModelId(modelId: string): string {
   return modelId.replace(/^(?:us|global)\.anthropic\./, '');
+}
+
+export function isPromptCachingEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  const raw = env.QAARMY_PROMPT_CACHING?.trim().toLowerCase();
+  return raw !== 'false' && raw !== '0' && raw !== 'off';
+}
+
+export function supportsBedrockCachePoint(modelId: string): boolean {
+  return /anthropic\.claude|amazon\.nova/i.test(modelId);
+}
+
+/**
+ * Injects Bedrock Converse `cachePoint: { type: 'default' }` on static system messages and any
+ * conversation turn already marked with Anthropic `cacheControl` (respecting Bedrock's 4-point ceiling).
+ */
+export function applyBedrockPromptCachePoints<T extends { role: string; providerOptions?: Record<string, unknown> }>(
+  prompt: readonly T[],
+): T[] {
+  let cachePointsUsed = 0;
+  return prompt.map((message) => {
+    const existingBedrock = (message.providerOptions?.bedrock ?? {}) as Record<string, unknown>;
+    const existingAmazonBedrock = (message.providerOptions?.amazonBedrock ?? {}) as Record<string, unknown>;
+    const existingAnthropic = (message.providerOptions?.anthropic ?? {}) as Record<string, unknown>;
+    const alreadyHasBedrockCache = 'cachePoint' in existingBedrock || 'cachePoint' in existingAmazonBedrock;
+    const shouldCache = message.role === 'system' || 'cacheControl' in existingAnthropic;
+    if (!shouldCache) return message;
+    if (alreadyHasBedrockCache) {
+      cachePointsUsed++;
+      return message;
+    }
+    if (cachePointsUsed >= 4) return message;
+    cachePointsUsed++;
+    return {
+      ...message,
+      providerOptions: {
+        ...(message.providerOptions ?? {}),
+        bedrock: { ...existingBedrock, cachePoint: { type: 'default' } },
+      },
+    };
+  });
+}
+
+export function bedrockPromptCachingMiddleware(): LanguageModelMiddleware {
+  return {
+    specificationVersion: 'v3',
+    transformParams: async ({ params }) => ({
+      ...params,
+      prompt: applyBedrockPromptCachePoints(params.prompt as unknown as { role: string; providerOptions?: Record<string, unknown> }[]) as typeof params.prompt,
+    }),
+  };
 }
 
 /** Resolves the model provider (`bedrock`, `anthropic`, `gemini`, or deterministic `rotate`) and credentials. */
@@ -243,12 +297,81 @@ export function resolveAgentSelection(
   return { provider: 'bedrock', modelId: env.QAARMY_AGENT_MODEL?.trim() || DEFAULT_BEDROCK_MODEL };
 }
 
-/** The default agent's entry for e2e.config.ts. */
-export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
-  const selection = resolveAgentSelection(env, plan);
-  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} key=${plan?.key ?? 'direct'}`);
-  const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
-  const model = selection.provider === 'anthropic'
+/**
+ * Resolves the lower-cost judge/assertion model (`QAARMY_JUDGE_MODEL`, provider-specific judge env vars,
+ * or Haiku/Flash defaults when `QAARMY_STEP_ROUTING` is enabled). Preserves the primary model when no
+ * judge override or step-routing flag is set so existing single-model IAM policies remain backward compatible.
+ */
+export function resolveJudgeSelection(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  plan: Pick<Plan, 'key'> | null = null,
+  primary: AgentSelection = resolveAgentSelection(env, plan),
+): AgentSelection {
+  const routingFlag = env.QAARMY_STEP_ROUTING?.trim().toLowerCase();
+  const routingDisabled = routingFlag === 'off' || routingFlag === 'false' || routingFlag === '0';
+  const routingEnabled = routingFlag === 'on' || routingFlag === 'true' || routingFlag === '1' || routingFlag === 'haiku' || routingFlag === 'flash';
+
+  if (routingDisabled) return primary;
+
+  const judgeProviderOverride = env.QAARMY_JUDGE_PROVIDER?.trim();
+  const base = judgeProviderOverride
+    ? resolveAgentSelection({ ...env, QAARMY_AGENT_PROVIDER: judgeProviderOverride }, plan)
+    : primary;
+
+  const genericJudge = env.QAARMY_JUDGE_MODEL?.trim();
+  if (base.provider === 'anthropic') {
+    const modelId = env.QAARMY_ANTHROPIC_JUDGE_MODEL?.trim() || genericJudge || (routingEnabled ? DEFAULT_ANTHROPIC_JUDGE_MODEL : undefined);
+    return modelId ? { ...base, modelId: normalizeAnthropicModelId(modelId) } : base;
+  }
+  if (base.provider === 'gemini') {
+    const modelId = env.QAARMY_GEMINI_JUDGE_MODEL?.trim() || genericJudge || (routingEnabled ? DEFAULT_GEMINI_JUDGE_MODEL : undefined);
+    return modelId ? { ...base, modelId } : base;
+  }
+  const modelId = genericJudge || (routingEnabled ? DEFAULT_BEDROCK_JUDGE_MODEL : undefined);
+  return modelId ? { ...base, modelId } : base;
+}
+
+/**
+ * Resolves the fast/cheap model for low-complexity single-action steps (`QAARMY_FAST_MODEL`,
+ * falling back to `resolveJudgeSelection`).
+ */
+export function resolveFastSelection(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  plan: Pick<Plan, 'key'> | null = null,
+  primary: AgentSelection = resolveAgentSelection(env, plan),
+): AgentSelection {
+  const routingFlag = env.QAARMY_STEP_ROUTING?.trim().toLowerCase();
+  if (routingFlag === 'off' || routingFlag === 'false' || routingFlag === '0') {
+    return primary;
+  }
+  const judge = resolveJudgeSelection(env, plan, primary);
+  const fastModel = env.QAARMY_FAST_MODEL?.trim();
+  if (!fastModel) return judge;
+  return {
+    ...judge,
+    modelId: judge.provider === 'anthropic' ? normalizeAnthropicModelId(fastModel) : fastModel,
+  };
+}
+
+/** Classifies a plain-language step so simple single actions/assertions can route to Haiku/Flash. */
+export function classifyStepComplexity(step: Pick<PlainStep, 'type' | 'title' | 'setup' | 'evidence'>): 'simple' | 'complex' {
+  if (step.setup === true || step.type === 'login' || step.evidence?.explore === true) return 'complex';
+  if (step.type === 'assert' || step.type === 'screenshot') return 'simple';
+  const title = step.title.trim();
+  if (title.length > 120) return 'complex';
+  if (/\b(?:and\s+then|then|after\s+that|complete|checkout|sign\s*up|register|create\s+an?\s+|fill\s+(?:out|in)|enter\s+.*and\s+|upload|drag)\b|[;\n]/i.test(title)) {
+    return 'complex';
+  }
+  return 'simple';
+}
+
+type WrappableModel = Parameters<typeof wrapLanguageModel>[0]['model'];
+
+function buildLanguageModel(
+  selection: AgentSelection,
+  env: Readonly<Record<string, string | undefined>>,
+): WrappableModel {
+  const rawModel = selection.provider === 'anthropic'
     ? createAnthropic({ apiKey: selection.apiKey })(selection.modelId)
     : selection.provider === 'gemini'
       ? createGoogleGenerativeAI({ apiKey: selection.apiKey })(selection.modelId)
@@ -256,11 +379,31 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
           region: env.QAARMY_AGENT_REGION ?? env.AWS_REGION ?? 'us-east-1',
           credentialProvider: fromNodeProviderChain(),
         })(selection.modelId);
+
+  if (selection.provider === 'bedrock' && isPromptCachingEnabled(env) && supportsBedrockCachePoint(selection.modelId)) {
+    return wrapLanguageModel({
+      model: rawModel as unknown as WrappableModel,
+      middleware: bedrockPromptCachingMiddleware(),
+    });
+  }
+  return rawModel as unknown as WrappableModel;
+}
+
+/** The default agent's entry for e2e.config.ts. */
+export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
+  const selection = resolveAgentSelection(env, plan);
+  const judgeSelection = resolveJudgeSelection(env, plan, selection);
+  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} key=${plan?.key ?? 'direct'}`);
+  const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
+  const model = buildLanguageModel(selection, env);
+  const judgeModel = judgeSelection.provider === selection.provider && judgeSelection.modelId === selection.modelId
+    ? model
+    : buildLanguageModel(judgeSelection, env);
   return {
     model,
-    // The same model for e2e's judgments (assert, waitFor, extract), writing each frame it is shown
-    // beside the report, so a check's evidence is the screen it was judged on (lib/judged.ts).
-    judge: recordJudgedFrames(model, env.E2E_OUTPUT ?? '.e2e'),
+    // Haiku/Flash (when configured) or primary model for judgments (assert, waitFor, extract), writing each
+    // frame it is shown beside the report so a check's evidence is the screen it was judged on (lib/judged.ts).
+    judge: recordJudgedFrames(judgeModel, env.E2E_OUTPUT ?? '.e2e'),
     system: QA_ARMY_SYSTEM,
     context,
     // A phone screen changes slowly and overlays cost actions: e2e's default of 25 is tight for a whole journey step.
@@ -273,5 +416,21 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
           },
         }
       : {}),
+  };
+}
+
+/** Lower-cost Haiku/Flash agent entry for simple single-action steps in e2e.config.ts (`agents.fast`). */
+export function qaArmyFastAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
+  const primary = resolveAgentSelection(env, plan);
+  const fastSelection = resolveFastSelection(env, plan, primary);
+  const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
+  const model = buildLanguageModel(fastSelection, env);
+  return {
+    model,
+    judge: recordJudgedFrames(model, env.E2E_OUTPUT ?? '.e2e'),
+    system: QA_ARMY_SYSTEM,
+    context,
+    maxSteps: 20,
+    maxModelCalls: 20,
   };
 }
