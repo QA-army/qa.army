@@ -127,3 +127,44 @@ SELECT DISTINCT t.workspace_id,t.project_id,t.id,g.id FROM qa_tests t
 JOIN qa_test_groups g ON g.workspace_id=t.workspace_id AND g.project_id=t.project_id AND g.is_default
 WHERE NOT EXISTS(SELECT 1 FROM qa_test_group_memberships m WHERE m.workspace_id=t.workspace_id AND m.project_id=t.project_id AND m.test_id=t.id)
 ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS qa_step_handoff_mappings (
+  workspace_id text NOT NULL,
+  project_id text NOT NULL,
+  consumer_test_id text NOT NULL,
+  mapping_id text NOT NULL,
+  status text NOT NULL DEFAULT 'active',
+  consumer_version bigint NOT NULL CHECK (consumer_version > 0),
+  source_test_id text NOT NULL,
+  source_version bigint NOT NULL CHECK (source_version > 0),
+  mapping jsonb NOT NULL,
+  invalidated_reason text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (workspace_id, project_id, consumer_test_id),
+  FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS qa_run_handoff_ledger (
+  run_id text NOT NULL REFERENCES qa_runs(run_id),
+  attempt_no integer NOT NULL CHECK (attempt_no > 0),
+  workspace_id text NOT NULL,
+  project_id text NOT NULL,
+  mapping_id text,
+  mode text NOT NULL,
+  creation_intent_id text NOT NULL UNIQUE,
+  provisional_entity_type text,
+  provisional_entity_id text,
+  ownership_confirmed_at timestamptz,
+  verified_outputs jsonb,
+  continuation_token text UNIQUE,
+  continuation_dispatched_count integer NOT NULL DEFAULT 0,
+  cleanup_owner_run_id text NOT NULL,
+  cleanup_status text NOT NULL DEFAULT 'PENDING',
+  cleanup_completed_at timestamptz,
+  cleanup_error text,
+  receipt jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, attempt_no)
+);

@@ -23,6 +23,8 @@ export interface PlainStep {
   setup?: boolean;
   /** What a Verify (assert) step is judged from, when it asked for more than the screenshot (settings.verify); explore scrolls to its content first (lib/explore.ts). */
   evidence?: { dom: boolean; explore?: boolean };
+  /** Optional deterministic selector hook used by offline CI verification without external LLM calls. */
+  selector?: string;
 }
 
 /**
@@ -37,10 +39,38 @@ export function visionFor(step: PlainStep): VisionMode {
 /** Where the generic test notes that a setup step failed, so the worker reports it as setup, not a product failure. */
 export const SETUP_FAILED_FILE = 'setup-failed.json';
 
+export interface WebPlanStepHandoff {
+  runId: string;
+  attemptNo: number;
+  mappingId: string;
+  sourceTestId: string;
+  sourceTestName: string;
+  sourceTestVersion: number;
+  includedStepOrdinalEnd: number;
+  omittedStepCount: number;
+  allowExistingStateReuse: boolean;
+  sourceSteps: PlainStep[];
+  expectedWorkspaceId?: string;
+  existingStateProbe?: {
+    url: string;
+    headers?: Record<string, string>;
+  };
+  verifyReadback?: {
+    urlTemplate: string;
+    headers?: Record<string, string>;
+  };
+  cleanupDelete?: {
+    urlTemplate: string;
+    headers?: Record<string, string>;
+  };
+  ledgerFile?: string;
+}
+
 export interface Plan {
   key: string;
   context: string | null;
   steps: PlainStep[];
+  stepHandoff?: WebPlanStepHandoff;
 }
 
 /** The plan the worker handed this run, or null outside a plain-language run. */

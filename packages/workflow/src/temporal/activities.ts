@@ -14,7 +14,7 @@ import { type PreviewOutcome, previewWords } from '../runs/recording-preview.ts'
 import { type ScreengraphOutcome, screengraphWords } from '../runs/screengraph.ts';
 import { stampRun } from '../status/run-status.ts';
 import type { Store } from '../store/store.ts';
-import { type AttemptInput, ENGINE_FAILURE, type Lane, type RunPlan, type RunRef, type TestRunInput, type Verdict } from './shared.ts';
+import { type AttemptInput, ENGINE_FAILURE, type Lane, type RunPlan, type RunRef, type StepHandoffWorkflowResolution, type TestRunInput, type Verdict } from './shared.ts';
 
 /** The TEST account a run used, as its run page names it: never an email or password (qa-army/users.ts). */
 export interface AccountLabel {
@@ -87,6 +87,14 @@ export interface ActivityDeps {
    * the screengraph is built. Unset: no app maps on this worker.
    */
   appMap?: (job: RunJob, signal: AbortSignal) => Promise<AppMapOutcome>;
+  /**
+   * Resolves 1-hop verified Step handoff mappings on control capacity and reconciles Run-owned
+   * temporary entities on worker crash, failure, or cancellation.
+   */
+  stepHandoff?: {
+    resolve: (input: TestRunInput) => Promise<StepHandoffWorkflowResolution>;
+    reconcileCleanup: (ref: RunRef) => Promise<{ cleaned: number; failed: number }>;
+  };
 }
 
 const LANES: readonly Lane[] = ['real', 'mock', 'devicefarm'];
@@ -148,6 +156,26 @@ export function createActivities(deps: ActivityDeps) {
         return { lanes, skip: { code: 'NO_LANE', message: 'No device lane can run this test here', stage: 'plan', retryable: false } };
       }
       return { lanes, skip: null };
+    },
+
+    async resolveStepHandoff(input: TestRunInput): Promise<StepHandoffWorkflowResolution> {
+      if (!deps.stepHandoff) return { mode: 'NONE' };
+      return deps.stepHandoff.resolve(input);
+    },
+
+    async reconcileHandoffCleanup(ref: RunRef): Promise<{ cleaned: number; failed: number }> {
+      if (!deps.stepHandoff) return { cleaned: 0, failed: 0 };
+      try {
+        return await deps.stepHandoff.reconcileCleanup(ref);
+      } catch (error) {
+        const line = `run ${ref.runId}: handoff cleanup reconciliation failed (${String(error).slice(0, 200)})`;
+        try {
+          Context.current().log.warn(line);
+        } catch {
+          console.warn(line);
+        }
+        return { cleaned: 0, failed: 1 };
+      }
     },
 
     async markRunning(ref: RunRef): Promise<boolean> {
