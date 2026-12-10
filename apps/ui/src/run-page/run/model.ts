@@ -20,8 +20,37 @@ export interface RunJourney {
   readonly steps: readonly { readonly position: number; readonly inferred_connection: string | null }[];
 }
 
+export type RunHandoffMode = "NONE" | "REUSED_EXISTING_STATE" | "EXECUTED_SOURCE_PREFIX" | "BLOCKED";
+export type RunHandoffCleanupStatus = "NOT_NEEDED" | "CLEANED_UP" | "CLEANUP_FAILED" | "PENDING";
+export type RunHandoffBlockedCode = "PREREQUISITE_AMBIGUOUS" | "PREREQUISITE_UNMET" | "CYCLE_REJECTED" | "SCOPE_DENIED" | "INVALID_MAPPING";
+
+export interface RunHandoffTelemetry {
+  readonly hermesCalls: number;
+  readonly e2eCacheHits: number;
+  readonly actionModelCalls: number;
+  readonly freshAssertionsExecuted: number;
+}
+
+export interface RunHandoffReceipt {
+  readonly schemaVersion?: "run-handoff-receipt.v1";
+  readonly mode: RunHandoffMode;
+  readonly statusMessage: string;
+  readonly blockedCode?: RunHandoffBlockedCode;
+  readonly mappingId?: string;
+  readonly sourceTestId?: string;
+  readonly sourceTestName?: string;
+  readonly sourceTestVersion?: number;
+  readonly includedStepRange?: { readonly start: number; readonly end: number };
+  readonly omittedStepCount: number;
+  readonly verifiedOutputs?: Readonly<Record<string, string>>;
+  readonly cleanupStatus: RunHandoffCleanupStatus;
+  readonly cleanupError?: string;
+  readonly telemetry: RunHandoffTelemetry;
+}
+
 export interface Run {
   readonly journey?: RunJourney;
+  readonly handoff?: RunHandoffReceipt | null;
   readonly id: string;
   readonly status: RunStatus;
   readonly testId: string;
