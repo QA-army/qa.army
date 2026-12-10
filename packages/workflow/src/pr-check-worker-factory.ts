@@ -19,8 +19,10 @@ import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promi
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { LocalChromiumFarm, pgidRecordingSpawn, previewBuild, type PreviewHeaderResolver } from './devices/local-chromium/farm.ts';
-import { E2eDeviceEngine, type TestUser } from './runs/e2e/device-engine.ts';
+import type { DeviceFarm } from './devices/farm.ts';
+import { HybridBrowserFarm } from './devices/hybrid-browser/farm.ts';
+import { pgidRecordingSpawn, previewBuild, type PreviewHeaderResolver } from './devices/local-chromium/farm.ts';
+import { createFileE2eCachePort, E2eDeviceEngine, type E2eCachePort, type TestUser } from './runs/e2e/device-engine.ts';
 import { createExploreActivities } from './runs/e2e/explore-engine.ts';
 import { spawnRunner } from './runs/e2e/suite-engine.ts';
 import { type EvidenceStore, LocalEvidenceStore } from './runs/evidence.ts';
@@ -48,6 +50,8 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   resolvePreviewHeaders?: PreviewHeaderResolver;
   /** Optional control-queue activities for TestGenerationWorkflow and OnboardingProjectWorkflow. */
   generationActivities?: Partial<TestGenerationActivities & OnboardingProjectActivities>;
+  /** Optional `.e2e/cache/` bundle store (S3-backed in Cloud, local file store in OSS). */
+  e2eCache?: E2eCachePort;
 }
 
 export const PR_CHECK_WORKER_PORTS: readonly (keyof PrCheckWorkerPorts)[] = ['store', 'evidence', 'admitPrCheckRun', 'resolvePrTarget', 'publishPrCheck', 'users'];
@@ -61,8 +65,12 @@ export interface PrCheckWorkerOptions {
   temporal: { address: string; namespace: string; tls?: boolean; apiKey?: string };
   /** Per-attempt runner output and the e2e root, on this host's disk. */
   workDir: string;
-  /** Web attempts at once: the device queue's concurrency (1 to 10). */
+  /** Web attempts at once: the device and soldier queue concurrency (1 to 50). */
   deviceSlots: number;
+  /** Per-host local Chromium semaphore capacity before ODR remote spillover (defaults to QA_ARMY_LOCAL_BROWSER_SLOTS). */
+  localSlots?: number;
+  /** Optional custom DeviceFarm override (defaults to HybridBrowserFarm). */
+  farm?: DeviceFarm;
   /** The environment the e2e child inherits (the farm scrubs the pool and provider keys). */
   env: NodeJS.ProcessEnv;
   /** A prebuilt workflow bundle (bundleWorkflowCode), for images that should not bundle at start. */
@@ -132,7 +140,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
 
   const role: PrCheckWorkerRole = options.workerRole ?? 'all';
   const workDir = resolve(options.workDir);
-  const deviceSlots = Math.max(1, Math.min(25, options.deviceSlots || 1));
+  const deviceSlots = Math.max(1, Math.min(50, options.deviceSlots || 1));
   const prCheck = createPrCheckActivities({
     store,
     evidence,
@@ -179,12 +187,17 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
 
   if (role === 'runner' || role === 'all') {
     const e2eRoot = await webE2eRoot(workDir);
-    const farm = new LocalChromiumFarm({
+    const farm = options.farm ?? new HybridBrowserFarm({
       projectDir: join(e2eRoot, 'e2e', 'mobile'),
       evidence,
       workDir,
+      env: options.env,
+      deviceSlots,
+      ...(options.localSlots !== undefined ? { localSlots: options.localSlots } : {}),
       ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
+      log,
     });
+    const e2eCache = ports.e2eCache ?? (!options.hosted ? createFileE2eCachePort(join(workDir, 'e2e-cache-bundles')) : undefined);
     const engine = new E2eDeviceEngine({
       e2eRoot,
       farm,
@@ -200,6 +213,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       workDir,
       backend: 'PR preview',
       env: options.env,
+      ...(e2eCache ? { e2eCache } : {}),
       // The reference runner, with its process group recorded so the farm can stop one a lost worker left running.
       spawn: pgidRecordingSpawn(spawnRunner),
     });

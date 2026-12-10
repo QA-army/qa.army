@@ -7,7 +7,7 @@
 // Web engine and app.url: https://e2e.com/docs/web . Agents and models: https://e2e.com/docs/agents .
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
-import { qaArmyAgent } from './lib/agent.ts';
+import { qaArmyAgent, qaArmyFastAgent } from './lib/agent.ts';
 import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 
 /** The e2e target the local Chromium farm hands the engine (FarmSession.target). */
@@ -16,6 +16,20 @@ const VERCEL_BYPASS_SECRET_RE = /^[A-Za-z0-9]{32}$/;
 
 const rawBypassSecret = process.env.QAARMY_VERCEL_BYPASS_SECRET;
 const bypassSecret = rawBypassSecret && VERCEL_BYPASS_SECRET_RE.test(rawBypassSecret) ? rawBypassSecret : undefined;
+const rawCdpEndpoint = process.env.QAARMY_CDP_ENDPOINT?.trim();
+const cdpEndpoint = rawCdpEndpoint && /^(?:wss?|https?):\/\//.test(rawCdpEndpoint) ? rawCdpEndpoint : undefined;
+
+const webOptions = {
+  ...(cdpEndpoint ? { connect: { cdpEndpoint: async () => cdpEndpoint } } : {}),
+  ...(bypassSecret
+    ? {
+        headers: {
+          'x-vercel-protection-bypass': bypassSecret,
+          'x-vercel-set-bypass-cookie': 'samesite',
+        },
+      }
+    : {}),
+};
 
 const secrets: Record<string, string> = {
   ...(process.env.QAARMY_USER_PASSWORD
@@ -25,22 +39,14 @@ const secrets: Record<string, string> = {
       }
     : {}),
   ...(bypassSecret ? { 'qaarmy-vercel-bypass': bypassSecret } : {}),
+  ...(cdpEndpoint ? { 'qaarmy-cdp-endpoint': cdpEndpoint } : {}),
 };
 
 export default {
   targets: [
     {
       name: WEB_TARGET,
-      engine: web(
-        bypassSecret
-          ? {
-              headers: {
-                'x-vercel-protection-bypass': bypassSecret,
-                'x-vercel-set-bypass-cookie': 'samesite',
-              },
-            }
-          : undefined,
-      ),
+      engine: web(Object.keys(webOptions).length > 0 ? webOptions : undefined),
       // The model preflight (e2e doctor --check-model) runs before the farm sets a URL; it starts no app.
       app: { url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9' },
     },
@@ -48,8 +54,11 @@ export default {
   timeout: 300_000,
   output: process.env.E2E_OUTPUT ?? '.e2e',
   workers: 1,
-  // The reference agent and judge, unchanged: Bedrock, QAARMY_AGENT_MODEL, judged frames beside the report.
-  agents: { default: qaArmyAgent() },
+  // The reference agent (Sonnet for complex navigation/explore) and fast Haiku/Flash tier (judge + simple steps).
+  agents: {
+    default: qaArmyAgent(),
+    fast: qaArmyFastAgent(),
+  },
   // The leased Test Account's password (and passcode) and any origin-scoped preview bypass secret:
   // declared here so e2e redacts them from reports, traces, console, and observations.
   ...(Object.keys(secrets).length > 0 ? { secrets } : {}),

@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeAnthropicModelId, qaArmyAgent, resolveAgentSelection } from './agent.ts';
+import {
+  applyBedrockPromptCachePoints,
+  classifyStepComplexity,
+  DEFAULT_ANTHROPIC_JUDGE_MODEL,
+  DEFAULT_BEDROCK_JUDGE_MODEL,
+  DEFAULT_GEMINI_JUDGE_MODEL,
+  normalizeAnthropicModelId,
+  qaArmyAgent,
+  qaArmyFastAgent,
+  resolveAgentSelection,
+  resolveFastSelection,
+  resolveJudgeSelection,
+} from './agent.ts';
 
 test('defaults to bedrock when no direct API keys or provider are configured', () => {
   const selection = resolveAgentSelection({});
@@ -50,4 +62,79 @@ test('fails closed when direct provider or rotate lacks required API keys', () =
   assert.throws(() => resolveAgentSelection({ QAARMY_AGENT_PROVIDER: 'anthropic' }), /ANTHROPIC_API_KEY/);
   assert.throws(() => resolveAgentSelection({ QAARMY_AGENT_PROVIDER: 'gemini' }), /GEMINI_API_KEY/);
   assert.throws(() => resolveAgentSelection({ QAARMY_AGENT_PROVIDER: 'rotate' }), /ANTHROPIC_API_KEY or GEMINI_API_KEY/);
+});
+
+test('resolveJudgeSelection & resolveFastSelection keep primary by default and route to Haiku/Flash when configured', () => {
+  const bedrockDefault = resolveJudgeSelection({});
+  assert.deepEqual(bedrockDefault, { provider: 'bedrock', modelId: 'us.anthropic.claude-sonnet-5-5' });
+
+  const bedrockHaiku = resolveJudgeSelection({ QAARMY_STEP_ROUTING: 'on' });
+  assert.deepEqual(bedrockHaiku, { provider: 'bedrock', modelId: DEFAULT_BEDROCK_JUDGE_MODEL });
+
+  const bedrockExplicit = resolveJudgeSelection({
+    QAARMY_JUDGE_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.deepEqual(bedrockExplicit, { provider: 'bedrock', modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0' });
+
+  const anthropicHaiku = resolveJudgeSelection({
+    QAARMY_AGENT_PROVIDER: 'anthropic',
+    ANTHROPIC_API_KEY: 'a-key',
+    QAARMY_STEP_ROUTING: 'on',
+  });
+  assert.deepEqual(anthropicHaiku, { provider: 'anthropic', modelId: DEFAULT_ANTHROPIC_JUDGE_MODEL, apiKey: 'a-key' });
+
+  const geminiFlash = resolveJudgeSelection({
+    QAARMY_AGENT_PROVIDER: 'gemini',
+    GEMINI_API_KEY: 'g-key',
+    QAARMY_STEP_ROUTING: 'on',
+  });
+  assert.deepEqual(geminiFlash, { provider: 'gemini', modelId: DEFAULT_GEMINI_JUDGE_MODEL, apiKey: 'g-key' });
+
+  const fastOverride = resolveFastSelection({
+    QAARMY_STEP_ROUTING: 'on',
+    QAARMY_FAST_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.equal(fastOverride.modelId, 'us.anthropic.claude-haiku-4-5-20251001-v1:0');
+
+  const disabled = resolveJudgeSelection({
+    QAARMY_STEP_ROUTING: 'off',
+    QAARMY_JUDGE_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.equal(disabled.modelId, 'us.anthropic.claude-sonnet-5-5');
+
+  const fastAgent = qaArmyFastAgent({ QAARMY_STEP_ROUTING: 'on' });
+  assert.equal(fastAgent.maxSteps, 20);
+  assert.equal('providerOptions' in fastAgent, false);
+});
+
+test('classifyStepComplexity routes simple clicks/asserts to fast tier and multi-step/login/setup to default tier', () => {
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Click Pricing in the header' }), 'simple');
+  assert.equal(classifyStepComplexity({ type: 'assert', title: 'The pricing heading is visible' }), 'simple');
+  assert.equal(classifyStepComplexity({ type: 'screenshot', title: 'Landing page' }), 'simple');
+  assert.equal(classifyStepComplexity({ type: 'login', title: 'Log in' }), 'complex');
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Click Sign in', setup: true }), 'complex');
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Open menu and then click Billing' }), 'complex');
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Fill out the checkout form and submit order' }), 'complex');
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Click the card', evidence: { dom: true, explore: true } }), 'complex');
+});
+
+test('applyBedrockPromptCachePoints injects cachePoint on system and marked turns up to Bedrock 4-point limit', () => {
+  const prompt: { role: string; content: unknown; providerOptions?: Record<string, unknown> }[] = [
+    { role: 'system', content: 'sys1' },
+    { role: 'system', content: 'sys2', providerOptions: { existing: { a: 1 } } },
+    { role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: [{ type: 'text', text: 'turn 2' }], providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
+    { role: 'user', content: [{ type: 'text', text: 'turn 3' }], providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
+    { role: 'user', content: [{ type: 'text', text: 'turn 4' }], providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
+  ];
+  const out = applyBedrockPromptCachePoints(prompt);
+  assert.deepEqual(out[0]?.providerOptions?.bedrock, { cachePoint: { type: 'default' } });
+  assert.deepEqual(out[1]?.providerOptions?.bedrock, { cachePoint: { type: 'default' } });
+  assert.deepEqual(out[1]?.providerOptions?.existing, { a: 1 });
+  assert.equal(out[2]?.providerOptions, undefined);
+  assert.deepEqual(out[4]?.providerOptions?.bedrock, { cachePoint: { type: 'default' } });
+  assert.deepEqual(out[5]?.providerOptions?.bedrock, { cachePoint: { type: 'default' } });
+  // 5th breakpoint would exceed Bedrock's 4-point limit, so it is omitted cleanly.
+  assert.equal(out[6]?.providerOptions?.bedrock, undefined);
 });

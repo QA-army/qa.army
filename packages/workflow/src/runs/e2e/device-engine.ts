@@ -7,9 +7,10 @@
 // A test with no settings.e2e runs as plain language (../plain-language.ts): its steps go to the
 // e2e package's generic test as a plan file, and e2e's agent does the taps.
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import type { StepResult, TestOutput } from '@qa-army-platform/contracts';
+import { packE2eCacheDir, unpackE2eCacheBundle } from '@qa-army/runner/e2e-cache';
 import type { DeviceFarm, FarmDevice, FarmSession } from '../../devices/farm.ts';
 import type { BuildPin, FetchedBuild } from '../../qa-army/builds.ts';
 import { buildContains, type CommitGraph, type Containment, type Outcome, ProvenanceError, type ResolvedCommit, resolveBuildCommit } from '../../qa-army/provenance.ts';
@@ -230,6 +231,52 @@ export interface TestUser {
   otp?: string;
 }
 
+export interface E2eCacheBundle {
+  readonly bundle: string;
+  readonly sha256: string;
+  readonly testVersion?: number;
+}
+
+export interface E2eCachePort {
+  load(input: { readonly workspaceId: string; readonly projectId: string; readonly testId: string }): Promise<E2eCacheBundle | null>;
+  save(input: {
+    readonly workspaceId: string;
+    readonly projectId: string;
+    readonly testId: string;
+    readonly bundle: string;
+    readonly sha256: string;
+    readonly fileCount: number;
+    readonly totalBytes: number;
+  }): Promise<void>;
+}
+
+/** Local filesystem-backed `.e2e/cache/` bundle store for Rung 0 OSS workers. */
+export function createFileE2eCachePort(baseDir: string): E2eCachePort {
+  const safe = (value: string) => value.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const fileFor = (workspaceId: string, testId: string) => join(baseDir, safe(workspaceId), `${safe(testId)}.json`);
+  return {
+    async load({ workspaceId, testId }) {
+      const path = fileFor(workspaceId, testId);
+      const raw = await readFile(path, 'utf8').catch(() => null);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as Partial<E2eCacheBundle>;
+        if (typeof parsed.bundle === 'string' && typeof parsed.sha256 === 'string') {
+          return { bundle: parsed.bundle, sha256: parsed.sha256 };
+        }
+      } catch {
+        // Ignore corrupted local cache index file.
+      }
+      return null;
+    },
+    async save({ workspaceId, testId, bundle, sha256 }) {
+      const path = fileFor(workspaceId, testId);
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, JSON.stringify({ bundle, sha256 }), 'utf8');
+    },
+  };
+}
+
 export interface DeviceEngineOptions {
   /** The e2e branch's checkout (e2e/mobile, with npm ci done). */
   e2eRoot: string;
@@ -264,6 +311,8 @@ export interface DeviceEngineOptions {
   preflightMs?: number;
   /** Runs the doctor (default: doctor.ts's execDoctor). */
   doctor?: DoctorExec;
+  /** Optional `.e2e/cache/` bundle store (S3-backed in Cloud, local file store in OSS) for 0-LLM deterministic replay. */
+  e2eCache?: E2eCachePort;
 }
 
 /** What a pinned run records about its build's commit, beside the build itself (input.build). */
@@ -449,8 +498,8 @@ export class E2eDeviceEngine implements Engine {
       await context.record?.({ externalRef: { recording: { attempt: context.attempt, sha256: video.sha256 } } });
     };
 
-    /** The test user's password, OTP and email, plus any preview bypass secret: scrubbed from everything that may quote them. */
-    const secrets = [user?.password, user?.otp, user?.email, session.env.QAARMY_VERCEL_BYPASS_SECRET];
+    /** The test user's password, OTP, email, preview bypass secret, and any CDP endpoint: scrubbed from everything that may quote them. */
+    const secrets = [user?.password, user?.otp, user?.email, session.env.QAARMY_VERCEL_BYPASS_SECRET, session.env.QAARMY_CDP_ENDPOINT];
     /** An attempt's steps (steps.json) with their screenshots, and e2e's own files: all of keep's evidence but the device session's. */
     const keepSteps = async (outDir: string, record: AttemptRecord, noVerdict: boolean) => {
       // e2e names an attempt's artifacts relative to <output>/results.
@@ -491,6 +540,29 @@ export class E2eDeviceEngine implements Engine {
       await noteVideo();
       return stored;
     };
+    const e2eCache = this.#o.e2eCache;
+    const ephemeralCacheDir = Boolean(e2eCache && job.testId);
+    const cacheDir = job.testId
+      ? ephemeralCacheDir
+        ? join(this.#o.workDir, 'e2e-cache', job.teamId, job.testId, `${job.runId}-${Date.now()}`)
+        : join(this.#o.workDir, 'e2e-cache', job.teamId, job.testId)
+      : undefined;
+    let loadedCacheSha: string | undefined;
+    if (cacheDir) {
+      await mkdir(cacheDir, { recursive: true });
+      if (e2eCache && job.testId) {
+        try {
+          const cached = await e2eCache.load({ workspaceId: job.teamId, projectId: job.projectId, testId: job.testId });
+          if (cached) {
+            await unpackE2eCacheBundle(cached.bundle, cached.sha256, cacheDir);
+            loadedCacheSha = cached.sha256;
+          }
+        } catch (error) {
+          console.warn(`qa-army-platform worker: run ${job.runId} .e2e/cache restore skipped: ${String(error).slice(0, 200)}`);
+        }
+      }
+    }
+
     /** One e2e run of the test: its output directory and its classified report. */
     const once = async () => {
       const attempt = `attempt-${++this.#attempts}-${Date.now()}`;
@@ -512,6 +584,7 @@ export class E2eDeviceEngine implements Engine {
           QAARMY_VIDEO: 'on',
           ...session.env,
           E2E_OUTPUT: outDir,
+          ...(cacheDir ? { E2E_CACHE_DIR: cacheDir } : {}),
           // The package e2e launches: the build's own, so one target serves every app.
           ...(build.package ? { APP_ID: build.package } : {}),
           ...(plan ? { QAARMY_PLAN_FILE: planFile } : {}),
@@ -582,9 +655,29 @@ export class E2eDeviceEngine implements Engine {
       // run never writes the cache, so its failure is the verdict.
       let relived = false;
       if (plan && !job.strictReplay && result.verdict === 'FAILED' && result.steps.some((s) => s.cacheMode === 'self-finalized' || s.cacheMode === 'agent-concluded')) {
-        await farm.sweep(job.runId);
+        if (farm.sweepRunnerProcesses) await farm.sweepRunnerProcesses(job.runId);
+        else await farm.sweep(job.runId);
         ({ outDir, result } = await once());
         relived = true;
+      }
+
+      if (e2eCache && cacheDir && job.testId && !job.strictReplay && result.verdict === 'PASS') {
+        try {
+          const packed = await packE2eCacheDir(cacheDir, { testId: job.testId });
+          if (packed.fileCount > 0 && packed.sha256 !== loadedCacheSha) {
+            await e2eCache.save({
+              workspaceId: job.teamId,
+              projectId: job.projectId,
+              testId: job.testId,
+              bundle: packed.bundle,
+              sha256: packed.sha256,
+              fileCount: packed.fileCount,
+              totalBytes: packed.totalBytes,
+            });
+          }
+        } catch (error) {
+          console.warn(`qa-army-platform worker: run ${job.runId} .e2e/cache save skipped: ${String(error).slice(0, 200)}`);
+        }
       }
 
       const stored = await keep(outDir, result);
@@ -603,6 +696,9 @@ export class E2eDeviceEngine implements Engine {
       };
       return { output, stepResults };
     } finally {
+      if (ephemeralCacheDir && cacheDir) {
+        await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
+      }
       // A session a crash left open would keep billing one of the farm's devices.
       await farm.sweep(job.runId);
     }

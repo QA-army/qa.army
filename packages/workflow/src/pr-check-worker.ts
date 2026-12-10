@@ -19,11 +19,15 @@
 // are required. A missing port or setting stops the worker at start.
 //
 // Both modes:
-//   QA_ARMY_WORK_DIR         per-attempt runner output and the e2e root (default .qaarmy/work)
-//   QA_ARMY_DEVICE_SLOTS     Web attempts this worker runs at once: the device queue's concurrency (default 1)
-//   QA_ARMY_WORKFLOW_BUNDLE  a prebuilt workflow bundle (bundleWorkflowCode output); unset: bundled at start
-//   QAARMY_AGENT_MODEL, QAARMY_AGENT_REGION and the AWS default credential chain: the reference agent's
-//                            Bedrock model (e2e/web/lib/agent.ts), read only by the e2e child
+//   QA_ARMY_WORK_DIR           per-attempt runner output and the e2e root (default .qaarmy/work)
+//   QA_ARMY_DEVICE_SLOTS       Web & explore attempts this worker runs at once (1 to 50, default 1)
+//   QA_ARMY_LOCAL_BROWSER_SLOTS  per-host local Chromium slots before ODR remote spillover (default 3 with ODR)
+//   QA_ARMY_ODR_SPILLOVER_ENABLED  enable instant ODR cloud browser spillover when local slots are busy (default true)
+//   QA_ARMY_ODR_BROWSER_POOLS  optional JSON pool config (hyperbrowser, browserbase, steel, kernel)
+//   QA_ARMY_WORKFLOW_BUNDLE    a prebuilt workflow bundle (bundleWorkflowCode output); unset: bundled at start
+//   QAARMY_AGENT_MODEL, QAARMY_JUDGE_MODEL, QAARMY_FAST_MODEL, QAARMY_STEP_ROUTING, QAARMY_PROMPT_CACHING,
+//   QAARMY_AGENT_REGION and the AWS default credential chain: the reference agent's Bedrock/Anthropic/Gemini
+//                              models (e2e/web/lib/agent.ts), read only by the e2e child
 //
 // The reference engine runs the e2e project at <e2eRoot>/e2e/mobile. The Web lane's project is
 // e2e/web, so the worker makes a private e2e root whose e2e/mobile is a link to it, and the engine

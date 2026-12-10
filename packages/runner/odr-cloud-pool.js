@@ -60,23 +60,9 @@ function buildCloudAdapter(entry) {
 }
 
 /**
- * Builds an e2e-compatible multi-cloud BrowserProvider backed by ODR's PoolRouter.
- * Credentials remain strictly in-process and are never persisted to the ODR ledger under scratchPath.
+ * Builds the ODR multi-cloud pool configuration and writes secret-free state files under scratchPath.
  */
-export async function createOdrCloudBrowserProvider({
-  providerPools,
-  scratchPath,
-  tenant,
-  runId,
-  attemptId,
-  minutes = 5,
-  spend = { mode: "free-only" },
-  signal,
-  onLiveView,
-  onReceipt,
-  onLeaseClosed,
-  capture,
-}) {
+async function prepareOdrPools(providerPools, scratchPath, spend) {
   if (!Array.isArray(providerPools) || providerPools.length === 0) {
     throw new Error("At least one cloud browser pool is required.");
   }
@@ -92,16 +78,15 @@ export async function createOdrCloudBrowserProvider({
     const poolHome = join(odrRoot, safePoolDirName(poolId, idx));
     await mkdir(poolHome, { recursive: true, mode: 0o700 });
 
+    const effectiveSpend = entry.spend ?? spend;
     const connection = {
       connected_at: nowIso,
       ...(entry.plan ? { plan: entry.plan } : cloud.provider === "hyperbrowser" ? { plan: "startup" } : {}),
       ...(typeof entry.maxUsdMonth === "number"
         ? { max_usd_month: entry.maxUsdMonth }
-        : entry.spend?.mode === "budget"
-          ? { max_usd_month: Math.max(1, entry.spend.max_usd) }
-          : spend?.mode === "budget"
-            ? { max_usd_month: Math.max(1, spend.max_usd) }
-            : {}),
+        : effectiveSpend?.mode === "budget"
+          ? { max_usd_month: Math.max(1, effectiveSpend.max_usd) }
+          : {}),
     };
 
     // Ledger stores only non-secret connection metadata; credentials stay in memory.
@@ -126,6 +111,29 @@ export async function createOdrCloudBrowserProvider({
       ...(entry.spend ? { spend: entry.spend } : {}),
     });
   }
+
+  return { odrRoot, pools };
+}
+
+/**
+ * Builds an e2e-compatible multi-cloud BrowserProvider backed by ODR's PoolRouter (single-attempt scope).
+ * Credentials remain strictly in-process and are never persisted to the ODR ledger under scratchPath.
+ */
+export async function createOdrCloudBrowserProvider({
+  providerPools,
+  scratchPath,
+  tenant,
+  runId,
+  attemptId,
+  minutes = 5,
+  spend = { mode: "free-only" },
+  signal,
+  onLiveView,
+  onReceipt,
+  onLeaseClosed,
+  capture,
+}) {
+  const { odrRoot, pools } = await prepareOdrPools(providerPools, scratchPath, spend);
 
   const inner = odrMultiCloudBrowserProvider({
     pools,
@@ -198,4 +206,152 @@ export async function createOdrCloudBrowserProvider({
   }
 
   return { provider, finish, stats: () => inner.stats() };
+}
+
+/**
+ * Builds a shared multi-run ODR browser spillover pool (up to `maxTotalConcurrent` across all pools)
+ * for a worker host so concurrent runs share one PoolRouter, priority failover, and closure verification.
+ */
+export async function createOdrCloudBrowserPool({
+  providerPools,
+  scratchPath,
+  tenant = "default",
+  minutes = 10,
+  spend = { mode: "free-only" },
+  maxTotalConcurrent,
+  circuitBreaker,
+  signal,
+  onLiveView,
+  onReceipt,
+  onLeaseClosed,
+  capture,
+}) {
+  const { odrRoot, pools } = await prepareOdrPools(providerPools, scratchPath, spend);
+  const liveViewByLease = new Map();
+  const receiptsByLease = new Map();
+
+  const inner = odrMultiCloudBrowserProvider({
+    pools,
+    home: odrRoot,
+    tenant,
+    minutes,
+    spend,
+    scope: "worker",
+    ...(Number.isSafeInteger(maxTotalConcurrent) && maxTotalConcurrent >= 1 ? { maxTotalConcurrent } : {}),
+    ...(circuitBreaker ? { circuitBreaker } : {}),
+    ...(capture ? { capture } : {}),
+    onLiveView: (info) => {
+      if (liveViewByLease.size > 512) liveViewByLease.clear();
+      liveViewByLease.set(info.id, info);
+      onLiveView?.(info);
+    },
+    onReceipt: (receipt) => {
+      if (receiptsByLease.size > 512) receiptsByLease.clear();
+      receiptsByLease.set(receipt.id, receipt);
+      onLeaseClosed?.(receipt);
+      onReceipt?.(receipt);
+    },
+  });
+
+  const heldByRunId = new Map();
+
+  async function acquireSlot(runId, opts = {}) {
+    const reqSignal = opts.signal ?? signal ?? new AbortController().signal;
+    reqSignal.throwIfAborted();
+    if (heldByRunId.has(runId)) {
+      await sweepRun(runId, opts);
+    }
+    const targetName = opts.targetName ?? "web";
+    let loggedProvider;
+    let loggedPoolId;
+    try {
+      const lease = await inner.acquire({
+        runId,
+        targetName,
+        ...(opts.attemptId ? { attemptId: opts.attemptId } : {}),
+        signal: reqSignal,
+        log: (line) => {
+          const match = /^browser\s+\S+\s+\(([^)\s]+)\s+via\s+([^)]+)\)/.exec(String(line));
+          if (match) {
+            loggedProvider = match[1];
+            loggedPoolId = match[2];
+          }
+          opts.log?.(line);
+        },
+      });
+      const liveInfo = liveViewByLease.get(lease.id);
+      liveViewByLease.delete(lease.id);
+      const record = {
+        lease,
+        targetName,
+        provider: liveInfo?.provider ?? loggedProvider ?? "odr-cloud",
+        poolId: liveInfo?.poolId ?? loggedPoolId ?? "odr",
+        ...(liveInfo?.url ? { liveViewUrl: liveInfo.url } : {}),
+      };
+      heldByRunId.set(runId, record);
+      return record;
+    } catch (error) {
+      console.error(JSON.stringify({
+        event: "odr_cloud_lease_error",
+        runId,
+        attemptId: opts.attemptId,
+        reason: failureReason(error),
+      }));
+      throw error;
+    }
+  }
+
+  async function releaseSlot(runId, opts = {}) {
+    const record = heldByRunId.get(runId);
+    if (!record) return null;
+    heldByRunId.delete(runId);
+    const reqSignal = opts.signal ?? signal ?? new AbortController().signal;
+    let releaseError = null;
+    try {
+      await inner.release(record.lease, {
+        runId,
+        targetName: record.targetName,
+        signal: reqSignal,
+        log: opts.log ?? (() => {}),
+      });
+    } catch (error) {
+      releaseError = error;
+    }
+    const receipt = receiptsByLease.get(record.lease.id) ?? null;
+    receiptsByLease.delete(record.lease.id);
+    if (releaseError) throw releaseError;
+    return { ...record, receipt };
+  }
+
+  async function sweepRun(runId, opts = {}) {
+    let released = null;
+    let firstError = null;
+    if (heldByRunId.has(runId)) {
+      try {
+        released = await releaseSlot(runId, opts);
+      } catch (error) {
+        firstError = error;
+      }
+    }
+    try {
+      await inner.sweep({
+        runId,
+        targetName: opts.targetName ?? "web",
+        signal: opts.signal ?? signal ?? new AbortController().signal,
+        log: opts.log ?? (() => {}),
+      });
+    } catch (error) {
+      firstError ??= error;
+    }
+    if (firstError) throw firstError;
+    return released;
+  }
+
+  return {
+    name: inner.name,
+    acquireSlot,
+    releaseSlot,
+    sweepRun,
+    stats: () => inner.stats(),
+  };
 }

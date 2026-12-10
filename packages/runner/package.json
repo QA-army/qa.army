@@ -4,7 +4,13 @@
   "license": "MIT",
   "type": "module",
   "engines": { "node": "^22.22.3 || >=24.8.0" },
-  "exports": { ".": "./index.js", "./devices": "./devices.js", "./registry": "./registry.js" },
+  "exports": {
+    ".": "./index.js",
+    "./devices": "./devices.js",
+    "./registry": "./registry.js",
+    "./odr-cloud-pool": "./odr-cloud-pool.js",
+    "./e2e-cache": "./e2e-cache.js"
+  },
   "scripts": { "verify:runner": "node verify.mjs" },
   "dependencies": {
     "@qa-army/contracts": "0.1.0",

@@ -153,6 +153,23 @@ export type {
   PreviewHeadersResult,
 } from './devices/local-chromium/farm.ts';
 export {
+  HybridBrowserFarm,
+  resolveLocalBrowserSlots,
+  resolveOdrPoolsFromEnv,
+} from './devices/hybrid-browser/farm.ts';
+export type {
+  HybridBrowserFarmOptions,
+  HybridBrowserFarmStats,
+} from './devices/hybrid-browser/farm.ts';
+export {
+  createFileE2eCachePort,
+  E2eDeviceEngine,
+} from './runs/e2e/device-engine.ts';
+export type {
+  E2eCacheBundle,
+  E2eCachePort,
+} from './runs/e2e/device-engine.ts';
+export {
   SUBSTEP_TAG,
   formatScreenDiff,
   substepsOf,

@@ -54,6 +54,8 @@ export interface DeviceFarm {
   collect(job: RunJob, input: FarmCollectInput): Promise<FarmDevice | void>;
   /** Ends anything a run left open on the farm. Idempotent; the run's sweep calls it too. */
   sweep(runId: string): Promise<void>;
+  /** Stops lingering local runner child processes without releasing an active device lease or slot. */
+  sweepRunnerProcesses?(runId: string): Promise<void>;
   /** The engine child's environment with the farm's credentials taken out: only the farm's own process holds them. */
   scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 }
