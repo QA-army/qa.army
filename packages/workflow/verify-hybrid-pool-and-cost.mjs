@@ -3,8 +3,8 @@
 // qa.army Runner Cost Optimizations (M5: .e2e/cache/, Bedrock prompt caching, Haiku/Flash step routing).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,7 +17,7 @@ import { createPrCheckWorker } from './src/pr-check-worker-factory.ts';
 import { createFileE2eCachePort, E2eDeviceEngine } from './src/runs/e2e/device-engine.ts';
 import { createExploreActivities } from './src/runs/e2e/explore-engine.ts';
 import { LocalEvidenceStore } from './src/runs/evidence.ts';
-import { previewBuild } from './src/devices/local-chromium/farm.ts';
+import { LocalChromiumFarm, previewBuild } from './src/devices/local-chromium/farm.ts';
 import { SqliteStore } from './src/store/sqlite.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -875,4 +875,153 @@ test('resolveOdrPoolsFromEnv safely parses pools, skips deferred cloudflare-brow
   assert.equal(ADAPTER_TASK_QUEUES.midscene.web, 'tq-midscene-web');
   assert.equal(ADAPTER_TASK_QUEUES.midscene.desktop, 'tq-midscene-desktop');
   assert.equal(getAdapter('midscene', 'web').name, 'midscene');
+});
+
+test('LocalChromiumFarm.collect() synthesizes video.mp4 from attempt PNGs when WebM is absent and no-ops when neither exists', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'collect-png-mp4-'));
+  try {
+    const projectDir = join(work, 'e2e', 'web');
+    const evidence = new LocalEvidenceStore(join(work, 'evidence'));
+    const fakeFfmpeg = join(work, 'fake-ffmpeg.mjs');
+    const capturedPath = join(work, 'ffmpeg-call.json');
+    await writeFile(
+      fakeFfmpeg,
+      `#!${process.execPath}
+import { readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const concatIdx = args.indexOf('-i');
+const concatText = concatIdx !== -1 ? readFileSync(args[concatIdx + 1], 'utf8') : '';
+writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({ args, concatText }));
+const out = args.at(-1);
+// Minimal ISO BMFF ftyp header so isMp4() accepts the output.
+const ftyp = Buffer.from([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0, 0x69, 0x73, 0x6f, 0x6d]);
+writeFileSync(out, ftyp);
+`,
+      'utf8',
+    );
+    await chmod(fakeFfmpeg, 0o755);
+
+    const farm = new LocalChromiumFarm({ projectDir, evidence, ffmpeg: fakeFfmpeg });
+    const job = makeJob();
+    const attemptDir = join(projectDir, '.e2e', 'qaarmy', job.runId, 'attempt-1');
+    const resultsDir = join(attemptDir, 'results');
+    await mkdir(join(resultsDir, 'shots'), { recursive: true });
+
+    const s1 = join(resultsDir, 'shots', 'step-1.png');
+    const s2 = join(resultsDir, 'shots', 'step-2.png');
+    const s10 = join(resultsDir, 'shots', 'step-10.png');
+    await writeFile(s1, FIXTURE_PNG);
+    await writeFile(s2, FIXTURE_PNG);
+    await writeFile(s10, FIXTURE_PNG);
+    await writeFile(
+      join(attemptDir, 'report.json'),
+      JSON.stringify({
+        schemaVersion: 'report-1',
+        run: {
+          results: [
+            {
+              kind: 'test',
+              attempts: [
+                {
+                  steps: [
+                    { artifacts: ['shots/step-1.png', 'shots/step-2.png'] },
+                    { artifacts: ['shots/step-2.png'] }, // duplicate must be deduped
+                  ],
+                  artifacts: [
+                    { kind: 'screenshot', path: 'shots/step-1.png' },
+                    { kind: 'screenshot', path: 'shots/missing.png' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+
+    await farm.collect(job, { videoUrl: null, signal: new AbortController().signal });
+
+    const recorded = JSON.parse(await readFile(capturedPath, 'utf8'));
+    const concatIdx = recorded.args.indexOf('-i');
+    assert.deepEqual(recorded.args.slice(0, concatIdx), ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0']);
+    assert.deepEqual(recorded.args.slice(concatIdx + 2, -1), [
+      '-vf',
+      'pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=2',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart',
+      '-an',
+    ]);
+    assert.deepEqual(
+      recorded.concatText.trim().split('\n'),
+      [
+        `file '${s1}'`,
+        'duration 1.5',
+        `file '${s2}'`,
+        'duration 1.5',
+        `file '${s10}'`,
+        'duration 1.5',
+        `file '${s10}'`,
+      ],
+    );
+    assert.equal(existsSync(join(attemptDir, 'concat.txt')), false, 'concat.txt must be cleaned up');
+    assert.equal(existsSync(join(attemptDir, 'replay.mp4')), false, 'replay.mp4 must be cleaned up');
+
+    const stored = await evidence.list(job.teamId, job.runId);
+    assert.equal(stored.some((item) => item.name === 'recording.webm'), false);
+    const videoItem = stored.find((item) => item.name === 'video.mp4');
+    assert.ok(videoItem, 'Expected video.mp4 uploaded to evidence store');
+    assert.equal(videoItem.mediaType, 'video/mp4');
+    const mp4Stored = await evidence.get(job.teamId, job.runId, 'video.mp4');
+    assert.ok(mp4Stored);
+    assert.equal(Buffer.from(mp4Stored.bytes).subarray(4, 8).toString('ascii'), 'ftyp');
+
+    // Also verify real ffmpeg produces a valid ftyp MP4 when ffmpeg is installed on PATH.
+    let hasRealFfmpeg = false;
+    try {
+      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+      hasRealFfmpeg = true;
+    } catch {}
+    if (hasRealFfmpeg) {
+      const realJob = makeJob();
+      const realAttemptDir = join(projectDir, '.e2e', 'qaarmy', realJob.runId, 'attempt-1');
+      const realResultsDir = join(realAttemptDir, 'results');
+      await mkdir(realResultsDir, { recursive: true });
+      await writeFile(join(realResultsDir, 'frame-1.png'), FIXTURE_PNG);
+      await writeFile(join(realResultsDir, 'frame-2.png'), FIXTURE_PNG);
+      await new LocalChromiumFarm({ projectDir, evidence }).collect(realJob, {
+        videoUrl: null,
+        signal: new AbortController().signal,
+      });
+      const realStored = await evidence.get(realJob.teamId, realJob.runId, 'video.mp4');
+      assert.ok(realStored && realStored.bytes.byteLength > 32, 'Real ffmpeg should produce non-empty MP4');
+      assert.equal(Buffer.from(realStored.bytes).subarray(4, 8).toString('ascii'), 'ftyp');
+    }
+
+    // No-op when neither WebM nor PNG screenshots exist.
+    const emptyJob = makeJob();
+    const emptyAttemptDir = join(projectDir, '.e2e', 'qaarmy', emptyJob.runId, 'attempt-1');
+    await mkdir(join(emptyAttemptDir, 'results'), { recursive: true });
+    const noOpFfmpeg = join(work, 'noop-ffmpeg.mjs');
+    const noOpSentinel = join(work, 'noop-called');
+    await writeFile(
+      noOpFfmpeg,
+      `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(noOpSentinel)}, 'called');\nprocess.exit(1);\n`,
+      'utf8',
+    );
+    await chmod(noOpFfmpeg, 0o755);
+    await new LocalChromiumFarm({
+      projectDir,
+      evidence,
+      ffmpeg: noOpFfmpeg,
+    }).collect(emptyJob, { videoUrl: null, signal: new AbortController().signal });
+    assert.equal(existsSync(noOpSentinel), false, 'ffmpeg must not be invoked when no WebM or PNG exists');
+    assert.deepEqual(await evidence.list(emptyJob.teamId, emptyJob.runId), []);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });

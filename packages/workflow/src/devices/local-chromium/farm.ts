@@ -11,9 +11,9 @@
 // group beside its log, and prepare() and sweep() stop any group of the run still alive, as a device
 // farm sweeps a session a crash left open. No vendor credential is involved.
 import { execFile } from 'node:child_process';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, platform } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { FetchedBuild } from '../../qa-army/builds.ts';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
@@ -144,7 +144,7 @@ export class LocalChromiumFarm implements DeviceFarm {
     };
   }
 
-  /** The attempt's WebM (the newest attempt of this run), kept as is and as the run's MP4. Never changes the verdict. */
+  /** The attempt's WebM (the newest attempt of this run), kept as is and as the run's MP4, with a screenshot-to-MP4 fallback when no WebM exists (e.g. remote ODR CDP). Never changes the verdict. */
   async collect(job: RunJob, input: FarmCollectInput): Promise<FarmDevice | void> {
     const runDir = join(this.#o.projectDir, '.e2e', 'qaarmy', job.runId);
     const attempts = (await readdir(runDir).catch(() => [] as string[])).filter((name) => name.startsWith('attempt-'));
@@ -152,22 +152,108 @@ export class LocalChromiumFarm implements DeviceFarm {
     if (!newest) return;
     const outDir = join(runDir, newest.name);
     const report = JSON.parse(await readFile(join(outDir, 'report.json'), 'utf8').catch(() => '{}')) as {
-      run?: { results?: { kind?: string; attempts?: { artifacts?: { kind?: string; path?: string; sha256?: string }[] }[] }[] };
+      run?: {
+        results?: {
+          kind?: string;
+          attempts?: {
+            steps?: { artifacts?: string[] }[];
+            artifacts?: { kind?: string; path?: string; sha256?: string }[];
+          }[];
+        }[];
+      };
     };
     const attempt = report.run?.results?.find((r) => r.kind === 'test')?.attempts?.at(-1);
     const video = attempt?.artifacts?.find((a) => a.kind === 'video' && a.path?.endsWith('.webm'));
-    if (!video?.path) return;
-    const webm = join(outDir, 'results', video.path);
-    const original = await readFile(webm).catch(() => null);
-    if (!original) return;
-    await this.#o.evidence.put(job.teamId, job.runId, WEB_RECORDING_FILE, original, { mediaType: 'video/webm' });
+    const webm = video?.path ? join(outDir, 'results', video.path) : null;
+    const original = webm ? await readFile(webm).catch(() => null) : null;
+    if (original && webm) {
+      await this.#o.evidence.put(job.teamId, job.runId, WEB_RECORDING_FILE, original, { mediaType: 'video/webm' });
+      const mp4 = join(outDir, 'replay.mp4');
+      try {
+        await run(this.#o.ffmpeg ?? 'ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4], { timeout: 120_000, signal: input.signal });
+        await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, await readFile(mp4), { mediaType: 'video/mp4' });
+      } catch (error) {
+        console.warn(`qa-army worker: run ${job.runId} kept its WebM; the MP4 replay could not be made: ${String(error).slice(0, 200)}`);
+      } finally {
+        await rm(mp4, { force: true });
+      }
+      return;
+    }
+
+    const resultsDir = resolve(outDir, 'results');
+    const seen = new Set<string>();
+    const pngs: string[] = [];
+    const addPng = async (candidate: string) => {
+      const abs = resolve(resultsDir, candidate);
+      const rel = relative(resultsDir, abs);
+      if (rel.startsWith('..') || isAbsolute(rel)) return;
+      if (!abs.toLowerCase().endsWith('.png') || seen.has(abs)) return;
+      const isFile = await stat(abs).then((s) => s.isFile(), () => false);
+      if (!isFile) return;
+      seen.add(abs);
+      pngs.push(abs);
+    };
+
+    for (const step of attempt?.steps ?? []) {
+      for (const path of step.artifacts ?? []) {
+        if (typeof path === 'string') await addPng(path);
+      }
+    }
+    for (const artifact of attempt?.artifacts ?? []) {
+      if (artifact.kind === 'screenshot' && typeof artifact.path === 'string') {
+        await addPng(artifact.path);
+      }
+    }
+    const scanResults = async (dir: string): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      for (const entry of entries) {
+        const next = join(dir, entry.name);
+        if (entry.isDirectory()) await scanResults(next);
+        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.png')) await addPng(next);
+      }
+    };
+    await scanResults(resultsDir);
+
+    if (pngs.length === 0) return;
+
+    const escapeConcat = (filePath: string) => filePath.replace(/'/g, "'\\''");
+    const concatLines = pngs.flatMap((filePath) => [`file '${escapeConcat(filePath)}'`, 'duration 1.5']);
+    concatLines.push(`file '${escapeConcat(pngs.at(-1)!)}'`);
+    const concatFile = join(outDir, 'concat.txt');
     const mp4 = join(outDir, 'replay.mp4');
     try {
-      await run(this.#o.ffmpeg ?? 'ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4], { timeout: 120_000, signal: input.signal });
+      await writeFile(concatFile, `${concatLines.join('\n')}\n`, 'utf8');
+      await run(
+        this.#o.ffmpeg ?? 'ffmpeg',
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-f',
+          'concat',
+          '-safe',
+          '0',
+          '-i',
+          concatFile,
+          '-vf',
+          'pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=2',
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          '-an',
+          mp4,
+        ],
+        { timeout: 120_000, signal: input.signal },
+      );
       await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, await readFile(mp4), { mediaType: 'video/mp4' });
     } catch (error) {
-      console.warn(`qa-army worker: run ${job.runId} kept its WebM; the MP4 replay could not be made: ${String(error).slice(0, 200)}`);
+      console.warn(`qa-army worker: run ${job.runId} could not build screenshot MP4 replay: ${String(error).slice(0, 200)}`);
     } finally {
+      await rm(concatFile, { force: true });
       await rm(mp4, { force: true });
     }
   }
