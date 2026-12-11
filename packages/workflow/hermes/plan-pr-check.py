@@ -232,9 +232,12 @@ def main():
         os.environ.update(HERMES_HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
         os.chdir(home)
         prompt_caching_enabled = os.environ.get("QAARMY_PROMPT_CACHING", "1").strip().lower() not in ("0", "false", "off")
+        # hermes-agent==0.17.0 clamps api_max_retries via max(n, 1) (1 = 0 retries).
+        # Setting 2 grants exactly 1 Hermes-level retry (~2-3s jittered backoff, or
+        # Retry-After <= 120s) for transient 429/529 rate limits within budgetSeconds=240.
         Path("config.yaml").write_text(json.dumps({"tools": {"tool_search": {"enabled": "off"}},
                                                   "memory": {"memory_enabled": False, "user_profile_enabled": False, "provider": ""},
-                                                  "agent": {"api_max_retries": 0}, "model": {"streaming": False},
+                                                  "agent": {"api_max_retries": 2}, "model": {"streaming": False},
                                                   **({"prompt_caching": {"cache_ttl": "5m"}} if prompt_caching_enabled else {})}))
         skill = job["skill"]
         skill_dir = Path(home, "skills", "qa-army", skill["name"])

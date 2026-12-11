@@ -833,7 +833,7 @@ test('pr-check-worker-factory clamps deviceSlots up to 50 across DEVICE_QUEUE an
   }
 });
 
-test('plan-pr-check.py enables Hermes prompt_caching cache_ttl=5m while preserving api_max_retries=0 and memory isolation', () => {
+test('plan-pr-check.py enables Hermes prompt_caching cache_ttl=5m, bounded api_max_retries=2 (1 retry), and memory isolation', () => {
   const pyOut = execFileSync(
     'python3',
     [
@@ -842,9 +842,11 @@ test('plan-pr-check.py enables Hermes prompt_caching cache_ttl=5m while preservi
 import ast, pathlib
 src = pathlib.Path(${JSON.stringify(join(here, 'hermes/plan-pr-check.py'))}).read_text()
 assert '"prompt_caching": {"cache_ttl": "5m"}' in src
-assert '"api_max_retries": 0' in src
+assert '"api_max_retries": 2' in src
 assert '"memory_enabled": False' in src
-ast.parse(src)
+tree = ast.parse(src)
+main_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+assert main_fn is not None
 print("ok")
 `,
     ],
