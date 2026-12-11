@@ -8,7 +8,7 @@ import type { PrCheckInput, PrCheckSummary } from './pr-check.ts';
 import { prCheckWorkflow } from './pr-check.ts';
 import { type PrCheckFixLink, requestVerifiedFixes, type VerifiedFixOptIn } from './verified-fix-trigger.ts';
 
-export { verifiedFixWorkflow } from './verified-fix.ts';
+export { DraftFixPrWorkflow, verifiedFixWorkflow } from './verified-fix.ts';
 
 export async function prCheckWorkflowWithFix(input: PrCheckInput & { verifiedFix?: VerifiedFixOptIn }): Promise<PrCheckSummary & { fixes: PrCheckFixLink[] }> {
   const { verifiedFix, ...check } = input;

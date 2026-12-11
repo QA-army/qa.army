@@ -95,4 +95,25 @@ assert.throws(() => validateContract("RunHandoffReceipt", {
   cleanupStatus: "NOT_NEEDED",
   telemetry: { hermesCalls: 0, e2eCacheHits: 0, actionModelCalls: 0, freshAssertionsExecuted: 0 },
 }));
+const bugPacket = {
+  schemaVersion: "bug-evidence-packet.v1",
+  kind: "MEMORY_REGRESSION",
+  category: "MEMORY",
+  severity: "P1",
+  title: "90 Days filter retains +142 MB JS Heap",
+  fingerprint: "a".repeat(64),
+  stepId: firstStepId(run),
+  stepSequence: 2,
+  stepLabel: "Open 90 Days view",
+  observedUrlPath: "/analytics",
+  replayOffsetMs: 14200,
+  replayWindowMs: [12200, 16200],
+  performance: { inpMs: 1020, totalBlockingTimeMs: 940, stepSettleMs: 1180, loafCulpritScript: "/assets/Table.js" },
+  memory: { jsHeapUsedMb: 190.4, peakHeapMb: 198.2, retainedHeapDeltaMb: 142.4, domNodes: 19420, domNodesDelta: 16200 },
+  consoleLines: ["[14.210s] LoAF 940ms script: /assets/Table.js"],
+  networkLines: [],
+};
+function firstStepId(r) { return r.steps[0]?.id ?? "step_1"; }
+validateContract("BugEvidencePacket", bugPacket);
+assert.throws(() => validateContract("BugEvidencePacket", { ...bugPacket, severity: "CRITICAL" }));
 console.log("Contract examples, event cursor, evidence bytes and rejection vectors verified.");

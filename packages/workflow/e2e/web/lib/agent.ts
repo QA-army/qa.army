@@ -75,6 +75,8 @@ export interface Plan {
   key: string;
   context: string | null;
   steps: PlainStep[];
+  projectId?: string;
+  continueOnAssertionFailure?: boolean;
   stepHandoff?: WebPlanStepHandoff;
 }
 

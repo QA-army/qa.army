@@ -339,6 +339,9 @@
         "testAccountId": {
           "type": "string",
           "pattern": "^tac_[0-9a-f]{32}$"
+        },
+        "continueOnAssertionFailure": {
+          "type": "boolean"
         }
       }
     },
@@ -465,6 +468,9 @@
         "testAccountId": {
           "type": "string",
           "pattern": "^tac_[0-9a-f]{32}$"
+        },
+        "continueOnAssertionFailure": {
+          "type": "boolean"
         }
       }
     },
@@ -2296,6 +2302,642 @@
           "items": {
             "$ref": "#/$defs/StepHandoffCandidateSummary"
           }
+        }
+      }
+    },
+    "BugKind": {
+      "type": "string",
+      "enum": [
+        "ASSERTION_FAILED",
+        "HTTP_5XX",
+        "UNCAUGHT_EXCEPTION",
+        "LATENCY_REGRESSION",
+        "MEMORY_REGRESSION",
+        "LAYOUT_INSTABILITY",
+        "EXPLORE_FINDING",
+        "PERSONA_AUDIT"
+      ]
+    },
+    "BugCategory": {
+      "type": "string",
+      "enum": [
+        "FUNCTIONAL",
+        "LATENCY_CPU",
+        "MEMORY",
+        "CONSOLE_5XX"
+      ]
+    },
+    "BugSeverity": {
+      "type": "string",
+      "enum": [
+        "P0",
+        "P1",
+        "P2",
+        "P3"
+      ]
+    },
+    "BugStateGroup": {
+      "type": "string",
+      "enum": [
+        "TRIAGE",
+        "OPEN",
+        "FIXING",
+        "DRAFT_PR",
+        "RESOLVED",
+        "IGNORED"
+      ]
+    },
+    "BugIgnoreReason": {
+      "type": "string",
+      "enum": [
+        "DUPLICATE",
+        "SNOOZED",
+        "WONT_FIX"
+      ]
+    },
+    "BugPerformanceMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inpMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "totalBlockingTimeMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "stepSettleMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "apiTtfbMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "slowestRequest": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "path",
+            "status",
+            "durationMs"
+          ],
+          "properties": {
+            "method": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "status": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 999
+            },
+            "durationMs": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "loafCulpritScript": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "clsScore": {
+          "type": "number",
+          "minimum": 0
+        },
+        "layoutThrashMs": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "BugMemoryMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jsHeapUsedMb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "peakHeapMb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "retainedHeapDeltaMb": {
+          "type": "number"
+        },
+        "domNodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "domNodesDelta": {
+          "type": "integer"
+        },
+        "jsEventListeners": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "BugEvidencePacket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "kind",
+        "category",
+        "severity",
+        "title",
+        "fingerprint",
+        "stepSequence",
+        "stepLabel",
+        "consoleLines",
+        "networkLines"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "string",
+          "enum": [
+            "bug-evidence-packet.v1"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/BugKind"
+        },
+        "category": {
+          "$ref": "#/$defs/BugCategory"
+        },
+        "severity": {
+          "$ref": "#/$defs/BugSeverity"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "stepId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "stepSequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stepLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "observedUrlPath": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "replayOffsetMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replayWindowMs": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "performance": {
+          "$ref": "#/$defs/BugPerformanceMetrics"
+        },
+        "memory": {
+          "$ref": "#/$defs/BugMemoryMetrics"
+        },
+        "consoleLines": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "networkLines": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "screenshotEvidenceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "videoEvidenceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        }
+      }
+    },
+    "ProjectBug": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "workspaceId",
+        "projectId",
+        "projectKey",
+        "fingerprint",
+        "kind",
+        "category",
+        "severity",
+        "title",
+        "stateGroup",
+        "source",
+        "occurrencesCount",
+        "regressedCount",
+        "latestEvidence",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectKey": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{2,8}-[1-9][0-9]*$"
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "kind": {
+          "$ref": "#/$defs/BugKind"
+        },
+        "category": {
+          "$ref": "#/$defs/BugCategory"
+        },
+        "severity": {
+          "$ref": "#/$defs/BugSeverity"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stateGroup": {
+          "$ref": "#/$defs/BugStateGroup"
+        },
+        "ignoreReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BugIgnoreReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "duplicateOfBugId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "PR_RUN",
+            "MAIN_RUN",
+            "SCHEDULE",
+            "HUNT",
+            "PERSONA_AUDIT",
+            "MANUAL"
+          ]
+        },
+        "prNumber": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "testId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assertionStepId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firstSeenRunId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSeenRunId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurrencesCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "regressedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latestEvidence": {
+          "$ref": "#/$defs/BugEvidencePacket"
+        },
+        "activeFixJobId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "draftPrNumber": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "draftPrUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ProjectBugOccurrence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "bugId",
+        "observedAt",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bugId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attempt": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "prNumber": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "commitSha": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "evidence": {
+          "$ref": "#/$defs/BugEvidencePacket"
+        }
+      }
+    },
+    "ProjectBugList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "counts",
+        "settings"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectBug"
+          }
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "triage",
+            "open",
+            "fixing",
+            "draftPr",
+            "resolved",
+            "ignored"
+          ],
+          "properties": {
+            "triage": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "open": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fixing": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "draftPr": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "resolved": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ignored": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "settings": {
+          "$ref": "#/$defs/ProjectBugSettings"
+        }
+      }
+    },
+    "ProjectBugDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bug",
+        "occurrences"
+      ],
+      "properties": {
+        "bug": {
+          "$ref": "#/$defs/ProjectBug"
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectBugOccurrence"
+          }
+        }
+      }
+    },
+    "ProjectBugTriageInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "ignore",
+            "snooze",
+            "mark_duplicate",
+            "resolve",
+            "reopen"
+          ]
+        },
+        "snoozedUntil": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "duplicateOfBugId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "$ref": "#/$defs/BugSeverity"
+        }
+      }
+    },
+    "ProjectBugFixInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "targetMode": {
+          "type": "string",
+          "enum": [
+            "PR_HEAD",
+            "DEFAULT_BRANCH"
+          ]
+        }
+      }
+    },
+    "ProjectBugFixResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bug",
+        "workflowId",
+        "status"
+      ],
+      "properties": {
+        "bug": {
+          "$ref": "#/$defs/ProjectBug"
+        },
+        "fixJobId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workflowId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "WORKFLOW_STARTED",
+            "LOCAL_HANDOFF_READY"
+          ]
+        }
+      }
+    },
+    "ProjectBugSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "continueOnAssertionFailure",
+        "autoFixP0P1PrRegressions"
+      ],
+      "properties": {
+        "continueOnAssertionFailure": {
+          "type": "boolean"
+        },
+        "autoFixP0P1PrRegressions": {
+          "type": "boolean"
         }
       }
     }

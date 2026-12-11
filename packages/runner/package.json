@@ -9,7 +9,8 @@
     "./devices": "./devices.js",
     "./registry": "./registry.js",
     "./odr-cloud-pool": "./odr-cloud-pool.js",
-    "./e2e-cache": "./e2e-cache.js"
+    "./e2e-cache": "./e2e-cache.js",
+    "./perf-memory-sensor": "./perf-memory-sensor.js"
   },
   "scripts": { "verify:runner": "node verify.mjs" },
   "dependencies": {

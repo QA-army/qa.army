@@ -537,6 +537,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{projectId}/bugs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listProjectBugs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/bugs/{bugId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getProjectBug"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["triageProjectBug"];
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/bugs/{bugId}/fix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["dispatchProjectBugFix"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/settings/bugs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["updateProjectBugSettings"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -617,6 +681,7 @@ export interface components {
                 revision: number;
             }[];
             testAccountId?: string;
+            continueOnAssertionFailure?: boolean;
         };
         Engine: {
             name: string;
@@ -644,6 +709,7 @@ export interface components {
             spend: components["schemas"]["Spend"];
             idempotencyKey: string;
             testAccountId?: string;
+            continueOnAssertionFailure?: boolean;
         };
         Step: {
             id: string;
@@ -1026,6 +1092,145 @@ export interface components {
             summary: string;
             mapping?: components["schemas"]["ValidatedStepHandoffMapping"];
             candidates?: components["schemas"]["StepHandoffCandidateSummary"][];
+        };
+        /** @enum {string} */
+        BugKind: "ASSERTION_FAILED" | "HTTP_5XX" | "UNCAUGHT_EXCEPTION" | "LATENCY_REGRESSION" | "MEMORY_REGRESSION" | "LAYOUT_INSTABILITY" | "EXPLORE_FINDING" | "PERSONA_AUDIT";
+        /** @enum {string} */
+        BugCategory: "FUNCTIONAL" | "LATENCY_CPU" | "MEMORY" | "CONSOLE_5XX";
+        /** @enum {string} */
+        BugSeverity: "P0" | "P1" | "P2" | "P3";
+        /** @enum {string} */
+        BugStateGroup: "TRIAGE" | "OPEN" | "FIXING" | "DRAFT_PR" | "RESOLVED" | "IGNORED";
+        /** @enum {string} */
+        BugIgnoreReason: "DUPLICATE" | "SNOOZED" | "WONT_FIX";
+        BugPerformanceMetrics: {
+            inpMs?: number;
+            totalBlockingTimeMs?: number;
+            stepSettleMs?: number;
+            apiTtfbMs?: number;
+            slowestRequest?: {
+                method: string;
+                path: string;
+                status: number;
+                durationMs: number;
+            };
+            loafCulpritScript?: string;
+            clsScore?: number;
+            layoutThrashMs?: number;
+        };
+        BugMemoryMetrics: {
+            jsHeapUsedMb?: number;
+            peakHeapMb?: number;
+            retainedHeapDeltaMb?: number;
+            domNodes?: number;
+            domNodesDelta?: number;
+            jsEventListeners?: number;
+        };
+        BugEvidencePacket: {
+            /** @enum {string} */
+            schemaVersion: "bug-evidence-packet.v1";
+            kind: components["schemas"]["BugKind"];
+            category: components["schemas"]["BugCategory"];
+            severity: components["schemas"]["BugSeverity"];
+            title: string;
+            summary?: string;
+            fingerprint: string;
+            stepId?: string;
+            stepSequence: number;
+            stepLabel: string;
+            observedUrlPath?: string;
+            replayOffsetMs?: number;
+            replayWindowMs?: number[];
+            performance?: components["schemas"]["BugPerformanceMetrics"];
+            memory?: components["schemas"]["BugMemoryMetrics"];
+            consoleLines: string[];
+            networkLines: string[];
+            screenshotEvidenceId?: string;
+            videoEvidenceId?: string;
+        };
+        ProjectBug: {
+            id: string;
+            workspaceId: string;
+            projectId: string;
+            projectKey: string;
+            fingerprint: string;
+            kind: components["schemas"]["BugKind"];
+            category: components["schemas"]["BugCategory"];
+            severity: components["schemas"]["BugSeverity"];
+            title: string;
+            summary?: string | null;
+            stateGroup: components["schemas"]["BugStateGroup"];
+            ignoreReason?: components["schemas"]["BugIgnoreReason"] | null;
+            /** Format: date-time */
+            snoozedUntil?: string | null;
+            duplicateOfBugId?: string | null;
+            /** @enum {string} */
+            source: "PR_RUN" | "MAIN_RUN" | "SCHEDULE" | "HUNT" | "PERSONA_AUDIT" | "MANUAL";
+            prNumber?: number | null;
+            testId?: string | null;
+            assertionStepId?: string | null;
+            firstSeenRunId?: string | null;
+            lastSeenRunId?: string | null;
+            occurrencesCount: number;
+            regressedCount: number;
+            latestEvidence: components["schemas"]["BugEvidencePacket"];
+            activeFixJobId?: string | null;
+            draftPrNumber?: number | null;
+            draftPrUrl?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        ProjectBugOccurrence: {
+            id: string;
+            bugId: string;
+            runId?: string | null;
+            attempt?: number | null;
+            prNumber?: number | null;
+            commitSha?: string | null;
+            /** Format: date-time */
+            observedAt: string;
+            evidence: components["schemas"]["BugEvidencePacket"];
+        };
+        ProjectBugList: {
+            items: components["schemas"]["ProjectBug"][];
+            counts: {
+                triage: number;
+                open: number;
+                fixing: number;
+                draftPr: number;
+                resolved: number;
+                ignored: number;
+            };
+            settings: components["schemas"]["ProjectBugSettings"];
+        };
+        ProjectBugDetail: {
+            bug: components["schemas"]["ProjectBug"];
+            occurrences: components["schemas"]["ProjectBugOccurrence"][];
+        };
+        ProjectBugTriageInput: {
+            /** @enum {string} */
+            action: "accept" | "ignore" | "snooze" | "mark_duplicate" | "resolve" | "reopen";
+            /** Format: date-time */
+            snoozedUntil?: string;
+            duplicateOfBugId?: string;
+            severity?: components["schemas"]["BugSeverity"];
+        };
+        ProjectBugFixInput: {
+            /** @enum {string} */
+            targetMode?: "PR_HEAD" | "DEFAULT_BRANCH";
+        };
+        ProjectBugFixResponse: {
+            bug: components["schemas"]["ProjectBug"];
+            fixJobId?: string | null;
+            workflowId: string;
+            /** @enum {string} */
+            status: "WORKFLOW_STARTED" | "LOCAL_HANDOFF_READY";
+        };
+        ProjectBugSettings: {
+            continueOnAssertionFailure: boolean;
+            autoFixP0P1PrRegressions: boolean;
         };
     };
     responses: never;
@@ -2345,6 +2550,180 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StepHandoffMappingList"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listProjectBugs: {
+        parameters: {
+            query?: {
+                stateGroup?: components["schemas"]["BugStateGroup"];
+                category?: components["schemas"]["BugCategory"];
+                severity?: components["schemas"]["BugSeverity"];
+            };
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project bugs matching optional filters */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBugList"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectBug: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                bugId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project bug with occurrence history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBugDetail"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    triageProjectBug: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                bugId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectBugTriageInput"];
+            };
+        };
+        responses: {
+            /** @description Updated Project bug */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBug"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dispatchProjectBugFix: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                bugId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ProjectBugFixInput"];
+            };
+        };
+        responses: {
+            /** @description Verified Fix Temporal workflow started for the Project bug */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBugFixResponse"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateProjectBugSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectBugSettings"];
+            };
+        };
+        responses: {
+            /** @description Updated Project bug & run execution settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBugSettings"];
                 };
             };
             /** @description Request failed */

@@ -12,6 +12,7 @@
   import RunsList from './RunsList.svelte';
   import TestAccountsPanel from './TestAccountsPanel.svelte';
   import MemoryPanel from './MemoryPanel.svelte';
+  import ProjectBugsWorkbench from '../bugs/ProjectBugsWorkbench.svelte';
 
   let { project, testId, groupId, tab }: { project: Project; testId: string | null; groupId: string | null; tab: ProjectTab } = $props();
 
@@ -75,13 +76,24 @@
   </header>
 
   <nav class="project-tabs" aria-label="Project pages">
-    {#each [['overview', 'Overview'], ['accounts', 'Test Accounts'], ['memory', 'Memory']] as [key, label]}
+    {#each [['overview', 'Overview'], ['bugs', 'Bugs'], ['accounts', 'Test Accounts'], ['memory', 'Memory']] as [key, label]}
       <a href={workspaceHref(project.workspaceId, project.id, null, key as ProjectTab)} onclick={follow}
         aria-current={(tab === 'skill-review' ? 'memory' : tab) === key ? 'page' : undefined}>{label}</a>
     {/each}
   </nav>
 
-  {#if tab === 'accounts'}
+  {#if tab === 'bugs'}
+    <ProjectBugsWorkbench
+      allowCloudFix={false}
+      adapter={{
+        listBugs: (f) => api.listProjectBugs(project.id, f),
+        getBug: (id) => api.getProjectBug(project.id, id),
+        triageBug: (id, input) => api.triageProjectBug(project.id, id, input),
+        dispatchFix: (id, mode) => api.dispatchProjectBugFix(project.id, id, mode),
+        openRun: (runId) => router.go(runHref(runId)),
+      }}
+    />
+  {:else if tab === 'accounts'}
     <TestAccountsPanel {project} onSavedTest={loadTests} />
   {:else if tab === 'memory' || tab === 'skill-review'}
     {#key tab}<MemoryPanel {project} reviewSkills={tab === 'skill-review'} />{/key}

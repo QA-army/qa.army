@@ -225,9 +225,9 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       workflowId: `fix/${job.id}/${job.test_id}/verify`,
       check: {
         actorId: job.actor_id, deliveryHash: sha256(`${job.id}/verify`), teamId: job.team_id, projectId: job.project_id, repo: job.repository_full_name,
-        prNumber: job.pr_number, headSha: job.fix_head_sha!, previewUrl: job.fix_preview_url!, verificationId: job.id, attempt: 1, tests: [],
+        prNumber: job.pr_number ?? 0, headSha: job.fix_head_sha!, previewUrl: job.fix_preview_url!, verificationId: job.id, attempt: 1, tests: [],
       },
-      target: { repo: job.repository_full_name, prNumber: job.pr_number, headSha: job.fix_head_sha!, previewUrl: job.fix_preview_url!, resolvedBy: 'local fix preview (resolveFixTarget port)' },
+      target: { repo: job.repository_full_name, prNumber: job.pr_number ?? 0, headSha: job.fix_head_sha!, previewUrl: job.fix_preview_url!, resolvedBy: 'local fix preview (resolveFixTarget port)' },
       test: { testId: job.test_id, revision: job.test_revision, coverage: 'regression' },
     },
   });
@@ -374,12 +374,12 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       const pr = deps.publisher.pullRequest();
       if (pr.headSha !== job.pr_head_sha) throw new Error('Fix claim is no longer current');
       const paths = pr.changedPaths.filter((p) => !isForbiddenFixPath(p)).slice(0, 20);
-      const files = deps.publisher.readFiles(job.pr_head_sha, paths);
+      const files = deps.publisher.readFiles(job.pr_head_sha!, paths);
       const output = run.output && 'result' in run.output ? run.output : null;
       const { fingerprint } = simKeys(job);
       const simHistory = simLedger.selectContext({ fingerprint, testId: job.test_id, files: paths });
       return {
-        job: { id: job.id, repository: job.repository_full_name, pr_number: job.pr_number, pr_head_sha: job.pr_head_sha },
+        job: { id: job.id, repository: job.repository_full_name, pr_number: job.pr_number ?? 0, pr_head_sha: job.pr_head_sha ?? '' },
         failure: {
           run_id: run.id,
           test: { id: job.test_id, title: (run.input as { testTitle?: string }).testTitle, steps: run.input?.steps ?? [] },
@@ -403,8 +403,8 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
         repository: job.repository_full_name,
         test_id: job.test_id,
         test_hash: job.test_hash,
-        pr_number: job.pr_number,
-        pr_head_sha: job.pr_head_sha,
+        pr_number: job.pr_number ?? 0,
+        pr_head_sha: job.pr_head_sha ?? '',
         fix_head_sha: job.fix_head_sha,
         model_id: modelId,
         domain: 'verified-fix',
@@ -415,7 +415,7 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
       try {
         const pr = deps.publisher.pullRequest();
         if (pr.headSha !== job.pr_head_sha) { finish(job, 'CANCELLED', 'PR_HEAD_CHANGED'); return { accepted: false, state: 'PR_HEAD_CHANGED' }; }
-        const current = deps.publisher.readFiles(job.pr_head_sha, requested.filter((p) => pr.changedPaths.includes(p) && !isForbiddenFixPath(p)).slice(0, verifiedFixPolicy.maxFiles));
+        const current = deps.publisher.readFiles(job.pr_head_sha!, requested.filter((p) => pr.changedPaths.includes(p) && !isForbiddenFixPath(p)).slice(0, verifiedFixPolicy.maxFiles));
         const { patch, hash, changedLines } = validatePatch(raw.patch, new Set(pr.changedPaths), current);
         simLedger.recordProposedAttempt({
           attempt_id: `${job.id}:${ref.claimId}`,

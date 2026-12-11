@@ -5,7 +5,7 @@
 //   /workspace?workspace=W&project=P&test=T
 //   /run/:runId
 
-export type ProjectTab = "overview" | "accounts" | "memory" | "skill-review";
+export type ProjectTab = "overview" | "bugs" | "accounts" | "memory" | "skill-review";
 export type WorkspaceTab = "projects" | "memory" | "skill-review" | "accounts";
 export type Route =
   | { name: "workspace"; workspaceId: string | null; projectId: string | null; testId: string | null; groupId: string | null; tab: ProjectTab; wtab: WorkspaceTab }
@@ -24,7 +24,7 @@ export function parseRoute(url: URL): Route {
     return {
       name: "workspace",
       tab: tab === "memory" && view === "skills" ? "skill-review"
-        : tab === "accounts" || tab === "memory" ? tab : "overview",
+        : tab === "bugs" || tab === "accounts" || tab === "memory" ? tab : "overview",
       wtab: wtab === "memory" && view === "skills" ? "skill-review"
         : wtab === "accounts" || wtab === "memory" ? wtab : "projects",
       workspaceId: id(url.searchParams.get("workspace")),

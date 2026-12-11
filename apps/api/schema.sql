@@ -168,3 +168,62 @@ CREATE TABLE IF NOT EXISTS qa_run_handoff_ledger (
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (run_id, attempt_no)
 );
+
+CREATE TABLE IF NOT EXISTS qa_project_bug_counters (
+  workspace_id text NOT NULL,
+  project_id text NOT NULL,
+  bug_prefix text NOT NULL,
+  next_seq integer NOT NULL DEFAULT 1,
+  continue_on_assertion_failure boolean NOT NULL DEFAULT false,
+  auto_fix_p0_p1_pr_regressions boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (workspace_id, project_id),
+  FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS qa_project_bugs (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  project_id text NOT NULL,
+  project_key text NOT NULL,
+  fingerprint text NOT NULL,
+  kind text NOT NULL,
+  category text NOT NULL,
+  severity text NOT NULL,
+  title text NOT NULL,
+  summary text,
+  state_group text NOT NULL,
+  ignore_reason text,
+  snoozed_until timestamptz,
+  duplicate_of_bug_id text REFERENCES qa_project_bugs(id),
+  source text NOT NULL,
+  pr_number integer,
+  test_id text,
+  assertion_step_id text,
+  first_seen_run_id text,
+  last_seen_run_id text,
+  occurrences_count integer NOT NULL DEFAULT 1,
+  regressed_count integer NOT NULL DEFAULT 0,
+  latest_evidence jsonb NOT NULL,
+  active_fix_job_id text,
+  draft_pr_number integer,
+  draft_pr_url text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (project_id, project_key),
+  FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS qa_project_bugs_active_fp_uidx
+  ON qa_project_bugs (project_id, fingerprint)
+  WHERE state_group NOT IN ('RESOLVED', 'IGNORED');
+
+CREATE TABLE IF NOT EXISTS qa_project_bug_occurrences (
+  id text PRIMARY KEY,
+  bug_id text NOT NULL REFERENCES qa_project_bugs(id) ON DELETE CASCADE,
+  run_id text,
+  attempt integer,
+  pr_number integer,
+  commit_sha text,
+  observed_at timestamptz NOT NULL DEFAULT now(),
+  evidence jsonb NOT NULL
+);

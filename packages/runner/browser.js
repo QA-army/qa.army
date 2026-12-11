@@ -13,6 +13,7 @@ import { createOdrCloudBrowserProvider } from "./odr-cloud-pool.js";
 import { startReplay } from "./replay.js";
 import { projectE2eSubsteps } from "./e2e-substeps.js";
 import { redactTraceString } from "./unbox-trace.js";
+import { attachPerfMemorySensor } from "./perf-memory-sensor.js";
 
 function localModelConfig(model) {
   const local = readLocalModel({ QA_ARMY_LOCAL_MODEL_URL: model?.baseUrl, QA_ARMY_LOCAL_MODEL_NAME: model?.name,
@@ -51,7 +52,7 @@ async function restrictNetwork(context, origin, scope) {
   };
 }
 
-export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, tenant, recordReplay, test, testAccount, resolveCredentials, onLeaseClosed, providerPools, spend, onLiveView, onReceipt }, cleanup) {
+export async function openBrowserAttempt({ adapter, origin, scope, signal, localModel, runId, attemptId, tenant, recordReplay, test, testAccount, resolveCredentials, onLeaseClosed, providerPools, spend, onLiveView, onReceipt, perfThresholds }, cleanup) {
   const modelConfig = adapter === "midscene" ? localModelConfig(localModel) : undefined;
   if (adapter === "midscene" && process.env.QA_ARMY_MIDSCENE_CHROME_BRIDGE === "1") {
     if (testAccount) throw new RunnerError("Midscene Chrome Bridge cannot be combined with Test Account credentials.");
@@ -179,7 +180,7 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
     targetPage.on("response", (res) => {
       const req = res.request?.();
       const id = (req && requestIds.get(req)) || `req_${++requestCounter}`;
-      pushNetwork(id, "network.response", { url: safePathUrl(res.url?.() ?? ""), status: res.status?.() ?? 0, mime_type: "", from_cache: false });
+      pushNetwork(id, "network.response", { url: safePathUrl(res.url?.() ?? ""), method: req?.method?.() ?? "GET", status: res.status?.() ?? 0, mime_type: "", from_cache: false });
     });
     targetPage.on("requestfailed", (req) => {
       const id = requestIds.get(req) || `req_${++requestCounter}`;
@@ -188,6 +189,15 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   };
   for (const p of surface.context().pages?.() ?? []) attachPage(p);
   surface.context().on("page", attachPage);
+  const perfSensor = await attachPerfMemorySensor({
+    context: surface.context(),
+    getPage: () => surface.page(),
+    redactText,
+    safePathUrl,
+    startedAtMs: debuggerStartedAt,
+    projectId: test?.projectId,
+    thresholds: perfThresholds,
+  });
   const assertNetwork = await restrictNetwork(surface.context(), origin, scope);
   const { browser, screen } = session.fixtures;
   const finishReplay = await startReplay(session, recordReplay && !testAccount);
@@ -220,6 +230,7 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   async function observe(step) {
     const target = scope.target(step.url);
     const navigation = { waitUntil: "domcontentloaded", timeout: 15000 };
+    const sensorBegin = await perfSensor.beginStep({ consoleCount: consoleLogs.length, networkCount: networkLogs.length });
     let response;
     if (approval) response = await surface.page().goto(target, navigation);
     else await browser.goto(target, navigation);
@@ -265,6 +276,20 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
     approvedReplay = approved?.replay;
     const screenshot = testAccount ? approved?.screenshot : await page.screenshot({ timeout: 5000 });
     assertTarget();
+    const replayOffsetMs = finishReplay.offsetMs?.();
+    const stepSensor = await perfSensor.endStep(sensorBegin, {
+      stepId: step.id,
+      stepSequence: step.sequence ?? 1,
+      stepLabel: step.label,
+      status: matches ? "passed" : "failed",
+      observed: matches ? "Expected text was visible." : "Expected text was not visible.",
+      observedUrl: page.url(),
+      replayOffsetMs: Number.isSafeInteger(replayOffsetMs) ? replayOffsetMs : undefined,
+      screenshotEvidenceId: `step-${step.sequence ?? 1}-screenshot`,
+      consoleLogs,
+      networkLogs,
+      isProtectedAccount: Boolean(testAccount),
+    });
     const substeps = projectE2eSubsteps(step.id, recordedSteps, {
       navigatedUrl: testAccount ? undefined : safePathUrl(page.url()),
       expectation: step.expectedText,
@@ -274,7 +299,7 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
       endedAtMs: Date.now(),
       judgedFrom: adapter === "midscene" ? { screenshot: true, dom: false, degraded: null, logs: null } : { screenshot: false, dom: true, degraded: null, logs: null },
     });
-    return { matches, screenshot, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined, substeps };
+    return { matches, screenshot, observedUrl: page.url(), approvedDocumentSha256: approved ? approval.documentSha256 : undefined, substeps, perfTelemetry: stepSensor.snapshot, stepBugs: stepSensor.bugs };
   }
   // Main-session recording clock only: approved account observations record a separate replay.
   return {
@@ -282,5 +307,6 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
     replayOffsetMs: () => finishReplay.offsetMs?.(),
     finishReplay: retain => approvedReplay && retain ? approvedReplay : finishReplay(retain),
     debuggerLogs: () => ({ console: [...consoleLogs], network: [...networkLogs] }),
+    perfMemorySummary: () => perfSensor.summary(),
   };
 }

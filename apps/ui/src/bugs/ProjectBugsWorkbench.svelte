@@ -1,0 +1,271 @@
+<!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
+<script lang="ts">
+  import { onMount } from "svelte";
+  import BugDetailDrawer from "./BugDetailDrawer.svelte";
+  import {
+    formatMb,
+    formatMs,
+    formatOffset,
+    type BugCategory,
+    type BugSeverity,
+    type BugsWorkbenchAdapter,
+    type BugTabFilter,
+    type ProjectBug,
+    type ProjectBugDetail,
+    type ProjectBugList,
+    type ProjectBugTriageInput,
+  } from "./bug-model";
+
+  let {
+    adapter,
+    initialBugId = null,
+    allowCloudFix = true,
+  }: {
+    adapter: BugsWorkbenchAdapter;
+    initialBugId?: string | null;
+    allowCloudFix?: boolean;
+  } = $props();
+
+  let activeTab = $state<BugTabFilter>("triage");
+  let categoryFilter = $state<"" | BugCategory>("");
+  let severityFilter = $state<"" | BugSeverity>("");
+  let loading = $state(true);
+  let error = $state("");
+  let data = $state<ProjectBugList | null>(null);
+  let selectedDetail = $state<ProjectBugDetail | null>(null);
+  let busy = $state(false);
+  let statusMessage = $state("");
+
+  async function refresh() {
+    loading = true;
+    error = "";
+    try {
+      const list = await adapter.listBugs({
+        ...(categoryFilter ? { category: categoryFilter } : {}),
+        ...(severityFilter ? { severity: severityFilter } : {}),
+      });
+      data = list;
+      if (initialBugId && !selectedDetail) {
+        await openBug(initialBugId);
+      } else if (!initialBugId && list.counts.triage === 0 && list.counts.open + list.counts.fixing > 0) {
+        activeTab = "open";
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : "Could not load Project bugs.";
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function openBug(bugId: string) {
+    busy = true;
+    statusMessage = "";
+    try {
+      selectedDetail = await adapter.getBug(bugId);
+    } catch (err) {
+      error = err instanceof Error ? err.message : "Could not load bug details.";
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleTriage(bugId: string, input: ProjectBugTriageInput) {
+    busy = true;
+    statusMessage = "";
+    try {
+      await adapter.triageBug(bugId, input);
+      await refresh();
+      selectedDetail = await adapter.getBug(bugId);
+      statusMessage = "Updated bug state.";
+    } catch (err) {
+      statusMessage = err instanceof Error ? err.message : "Triage failed.";
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleDispatchFix(bug: ProjectBug) {
+    busy = true;
+    statusMessage = "";
+    try {
+      const targetMode = bug.prNumber ? "PR_HEAD" : "DEFAULT_BRANCH";
+      const res = await adapter.dispatchFix(bug.id, targetMode);
+      statusMessage = res.status === "WORKFLOW_STARTED"
+        ? `Started Temporal DraftFixPrWorkflow (${res.workflowId}).`
+        : `Prepared local agent handoff (${res.workflowId}).`;
+      await refresh();
+      selectedDetail = await adapter.getBug(bug.id);
+    } catch (err) {
+      statusMessage = err instanceof Error ? err.message : "Could not start fix workflow.";
+    } finally {
+      busy = false;
+    }
+  }
+
+  const visibleBugs = $derived.by(() => {
+    if (!data) return [];
+    return data.items.filter((b) => {
+      if (activeTab === "triage") return b.stateGroup === "TRIAGE";
+      if (activeTab === "open") return b.stateGroup === "OPEN" || b.stateGroup === "FIXING";
+      if (activeTab === "draft_pr") return b.stateGroup === "DRAFT_PR";
+      return b.stateGroup === "RESOLVED" || b.stateGroup === "IGNORED";
+    });
+  });
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.key === "Escape" && selectedDetail) {
+      selectedDetail = null;
+      return;
+    }
+    if ((e.key === "j" || e.key === "k") && visibleBugs.length > 0) {
+      const idx = visibleBugs.findIndex((b) => b.id === selectedDetail?.bug.id);
+      const next = e.key === "j"
+        ? Math.min(visibleBugs.length - 1, idx + 1)
+        : Math.max(0, idx <= 0 ? 0 : idx - 1);
+      void openBug(visibleBugs[next]!.id);
+    }
+  }
+
+  onMount(() => {
+    void refresh();
+  });
+</script>
+
+<svelte:window onkeydown={onKeyDown} />
+
+<section class="bugs-workbench" aria-label="Project Bugs">
+  <header class="bugs-toolbar">
+    <div class="bugs-tabs" role="tablist" aria-label="Bug state groups">
+      <button type="button" role="tab" aria-selected={activeTab === "triage"} class:active={activeTab === "triage"} onclick={() => (activeTab = "triage")}>
+        Triage ({data?.counts.triage ?? 0})
+      </button>
+      <button type="button" role="tab" aria-selected={activeTab === "open"} class:active={activeTab === "open"} onclick={() => (activeTab = "open")}>
+        Open &amp; Fixing ({(data?.counts.open ?? 0) + (data?.counts.fixing ?? 0)})
+      </button>
+      <button type="button" role="tab" aria-selected={activeTab === "draft_pr"} class:active={activeTab === "draft_pr"} onclick={() => (activeTab = "draft_pr")}>
+        Draft PRs ({data?.counts.draftPr ?? 0})
+      </button>
+      <button type="button" role="tab" aria-selected={activeTab === "resolved"} class:active={activeTab === "resolved"} onclick={() => (activeTab = "resolved")}>
+        Resolved ({(data?.counts.resolved ?? 0) + (data?.counts.ignored ?? 0)})
+      </button>
+    </div>
+
+    <div class="bugs-filters">
+      <select aria-label="Filter by category" bind:value={categoryFilter} onchange={() => void refresh()}>
+        <option value="">All Categories</option>
+        <option value="FUNCTIONAL">Functional</option>
+        <option value="LATENCY_CPU">Latency &amp; CPU</option>
+        <option value="MEMORY">Memory</option>
+        <option value="CONSOLE_5XX">Console / 5xx</option>
+      </select>
+      <select aria-label="Filter by severity" bind:value={severityFilter} onchange={() => void refresh()}>
+        <option value="">All Severities</option>
+        <option value="P0">P0</option>
+        <option value="P1">P1</option>
+        <option value="P2">P2</option>
+        <option value="P3">P3</option>
+      </select>
+    </div>
+  </header>
+
+  {#if error}
+    <p class="bugs-error" role="alert">{error}</p>
+  {/if}
+
+  <div class="bugs-layout" class:bugs-layout--split={Boolean(selectedDetail)}>
+    <div class="bugs-list-wrap">
+      {#if loading && !data}
+        <p class="bugs-empty">Loading Project bugs…</p>
+      {:else if visibleBugs.length === 0}
+        <div class="bugs-empty">
+          <strong>No bugs in this view.</strong>
+          <p>Runs automatically emit functional, app latency, memory, console, and HTTP 5xx findings here.</p>
+        </div>
+      {:else}
+        <ul class="bugs-list">
+          {#each visibleBugs as bug (bug.id)}
+            {@const ev = bug.latestEvidence}
+            {@const active = selectedDetail?.bug.id === bug.id}
+            <li class="bug-row" class:bug-row--active={active}>
+              <button type="button" class="bug-row__select" onclick={() => void openBug(bug.id)}>
+                <div class="bug-row__top">
+                  <span class="bug-row__key">{bug.projectKey}</span>
+                  <span class="bug-row__sev bug-row__sev--{bug.severity.toLowerCase()}">{bug.severity}</span>
+                  <span class="bug-row__title">{bug.title}</span>
+                </div>
+                <div class="bug-row__chips">
+                  <span>Step {ev.stepSequence}</span>
+                  {#if ev.replayOffsetMs !== undefined}<span>Video {formatOffset(ev.replayOffsetMs)}</span>{/if}
+                  {#if ev.performance?.inpMs}<span>INP {formatMs(ev.performance.inpMs)}</span>{/if}
+                  {#if ev.memory?.jsHeapUsedMb}<span>Heap {formatMb(ev.memory.jsHeapUsedMb)}</span>{/if}
+                  {#if bug.occurrencesCount > 1}<span>×{bug.occurrencesCount} Runs</span>{/if}
+                  {#if bug.prNumber}<span>PR #{bug.prNumber}</span>{/if}
+                </div>
+              </button>
+              <div class="bug-row__cta">
+                {#if bug.draftPrUrl}
+                  <a class="bug-row__btn" href={bug.draftPrUrl} target="_blank" rel="noreferrer">PR #{bug.draftPrNumber}</a>
+                {:else if allowCloudFix && (bug.stateGroup === "TRIAGE" || bug.stateGroup === "OPEN")}
+                  <button type="button" class="bug-row__btn bug-row__btn--fix" disabled={busy} onclick={() => void handleDispatchFix(bug)}>
+                    Fix · 5R
+                  </button>
+                {:else}
+                  <span class="bug-row__state">{bug.stateGroup}</span>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+
+    {#if selectedDetail}
+      <BugDetailDrawer
+        detail={selectedDetail}
+        {busy}
+        {allowCloudFix}
+        {statusMessage}
+        onClose={() => (selectedDetail = null)}
+        onTriage={handleTriage}
+        onDispatchFix={handleDispatchFix}
+        onOpenRun={adapter.openRun}
+      />
+    {/if}
+  </div>
+</section>
+
+<style>
+  .bugs-workbench { display: grid; gap: 12px; }
+  .bugs-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line-soft, #e4e4e7); padding-bottom: 10px; }
+  .bugs-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+  .bugs-tabs button { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fff); padding: 7px 12px; font: 600 12px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; }
+  .bugs-tabs button.active { background: #18181b; color: #fff; border-color: #18181b; }
+  .bugs-filters { display: flex; gap: 8px; }
+  .bugs-filters select { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fff); padding: 6px 8px; font-size: 12px; border-radius: 0; }
+  .bugs-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+  .bugs-layout--split { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
+  @media (max-width: 960px) { .bugs-layout--split { grid-template-columns: minmax(0, 1fr); } }
+  .bugs-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line-soft, #d4d4d8); border-radius: 0; }
+  .bug-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line-soft, #e4e4e7); background: var(--surface, #fff); }
+  .bug-row:last-child { border-bottom: 0; }
+  .bug-row--active { background: color-mix(in srgb, #18181b 5%, var(--surface, #fff)); }
+  .bug-row__select { flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 11px 12px; cursor: pointer; display: grid; gap: 6px; border-radius: 0; }
+  .bug-row__top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .bug-row__key { font: 700 12px / 1.2 var(--font-mono, monospace); flex-shrink: 0; }
+  .bug-row__sev { font: 700 10px / 1.2 var(--font-mono, monospace); padding: 2px 5px; border-radius: 0; color: #fff; flex-shrink: 0; }
+  .bug-row__sev--p0 { background: #c4372d; }
+  .bug-row__sev--p1 { background: #d97706; }
+  .bug-row__sev--p2 { background: #2563eb; }
+  .bug-row__sev--p3 { background: #52525b; }
+  .bug-row__title { font: 600 13px / 1.3 var(--font-display, sans-serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bug-row__chips { display: flex; flex-wrap: wrap; gap: 6px; font: 500 11px / 1.2 var(--font-mono, monospace); color: var(--muted, #52525b); }
+  .bug-row__chips span { padding: 2px 5px; border: 1px solid var(--line-soft, #e4e4e7); border-radius: 0; }
+  .bug-row__cta { padding-right: 12px; flex-shrink: 0; }
+  .bug-row__btn { border: 1px solid var(--line-strong, #18181b); background: var(--surface, #fff); padding: 6px 10px; font: 600 11px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; text-decoration: none; color: inherit; }
+  .bug-row__btn--fix { background: #18181b; color: #fff; }
+  .bug-row__state { font: 600 11px / 1.2 var(--font-mono, monospace); color: var(--muted, #71717a); }
+  .bugs-empty { border: 1px solid var(--line-soft, #d4d4d8); padding: 20px; border-radius: 0; background: var(--surface, #fff); }
+  .bugs-empty p { margin: 6px 0 0; font-size: 13px; color: var(--muted, #52525b); }
+  .bugs-error { border: 1px solid #c4372d; color: #c4372d; padding: 8px 10px; border-radius: 0; font-size: 13px; margin: 0; }
+</style>
