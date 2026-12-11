@@ -29,6 +29,21 @@ test('selects anthropic with normalized model ID and omits bedrock providerOptio
   });
   assert.deepEqual(selection, { provider: 'anthropic', modelId: 'claude-sonnet-5-5', apiKey: 'test-anthropic-key' });
   assert.equal(normalizeAnthropicModelId('global.anthropic.claude-sonnet-5-5'), 'claude-sonnet-5-5');
+  assert.equal(
+    normalizeAnthropicModelId('us.anthropic.claude-haiku-4-5-20251001-v1:0'),
+    'claude-haiku-4-5-20251001',
+  );
+  assert.equal(
+    normalizeAnthropicModelId('global.anthropic.claude-3-5-sonnet-20241022-v2:0'),
+    'claude-3-5-sonnet-20241022',
+  );
+  const judgeSelection = resolveJudgeSelection({
+    QAARMY_AGENT_PROVIDER: 'anthropic',
+    ANTHROPIC_API_KEY: 'test-anthropic-key',
+    QAARMY_STEP_ROUTING: 'on',
+    QAARMY_JUDGE_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.equal(judgeSelection.modelId, 'claude-haiku-4-5-20251001');
   const agent = qaArmyAgent({ ANTHROPIC_API_KEY: 'test-anthropic-key' }, { key: 'run_1', context: null, steps: [] });
   assert.equal('providerOptions' in agent, false);
 });
