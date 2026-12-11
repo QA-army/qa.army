@@ -129,6 +129,7 @@ export { ExecuteGroupBatchWorkflow } from './group-batch.ts';
 export { DiscoveryRunWorkflow } from './discovery-run.ts';
 export { TestGenerationWorkflow } from './test-generation.ts';
 export { OnboardingProjectWorkflow } from './onboarding-project.ts';
+export { FirecrawlContextCrawlWorkflow } from './firecrawl-context-crawl.ts';
 export { BugHuntWorkflow } from './bug-hunt.ts';
 export { ScoutCoordinatorWorkflow, RunScoutWorkflow } from './scout-coordinator.ts';
 

@@ -6,6 +6,8 @@ export type * from './temporal/group-batch.ts';
 export type * from './temporal/discovery-run.ts';
 export type * from './temporal/test-generation.ts';
 export type * from './temporal/onboarding-project.ts';
+export { FIRECRAWL_CONTEXT_CRAWL_WORKFLOW_TYPE } from './temporal/firecrawl-context-crawl.ts';
+export type * from './temporal/firecrawl-context-crawl.ts';
 export type * from './temporal/bug-hunt.ts';
 export type * from './temporal/scout-coordinator.ts';
 export * from './runs/engine.ts';

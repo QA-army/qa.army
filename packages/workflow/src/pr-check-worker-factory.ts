@@ -30,6 +30,7 @@ import { accountsFromEnv, TestUserPool } from './qa-army/users.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import type { Store } from './store/store.ts';
 import { createActivities, type UserPool } from './temporal/activities.ts';
+import type { FirecrawlContextCrawlActivities } from './temporal/firecrawl-context-crawl.ts';
 import type { OnboardingProjectActivities } from './temporal/onboarding-project.ts';
 import { createPrCheckActivities, type PrCheckPorts } from './temporal/pr-check-activities.ts';
 import { CONTROL_QUEUE, DEVICE_QUEUE, RUNS_QUEUE, SOLDIER_QUEUE } from './temporal/shared.ts';
@@ -50,6 +51,8 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   resolvePreviewHeaders?: PreviewHeaderResolver;
   /** Optional control-queue activities for TestGenerationWorkflow and OnboardingProjectWorkflow. */
   generationActivities?: Partial<TestGenerationActivities & OnboardingProjectActivities>;
+  /** Optional control-queue activities for FirecrawlContextCrawlWorkflow. */
+  siteContextActivities?: Partial<FirecrawlContextCrawlActivities>;
   /** Optional `.e2e/cache/` bundle store (S3-backed in Cloud, local file store in OSS). */
   e2eCache?: E2eCachePort;
 }
@@ -179,6 +182,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           selectPrCheckTests: prCheck.selectPrCheckTests,
           persistDiscoveryArtifacts: controlOnlyExplore.persistDiscoveryArtifacts,
           ...(ports.generationActivities ?? {}),
+          ...(ports.siteContextActivities ?? {}),
         },
       }),
     );

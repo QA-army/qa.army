@@ -93,6 +93,15 @@ export interface HydratedAuthoringContext {
     readonly emailDomain: string;
     readonly signupPath?: string | null;
   } | null;
+  readonly siteContext?: {
+    readonly digestSha256: string;
+    readonly digestMarkdown: string;
+    readonly productSummary: string;
+    readonly entities: readonly string[];
+    readonly businessRules: readonly string[];
+    readonly routes: readonly string[];
+    readonly authWallDetected: boolean;
+  } | null;
   readonly unavailableCode?: string;
 }
 
