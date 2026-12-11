@@ -41,6 +41,7 @@ export const GROUP_BATCH_WORKFLOW_TYPE = 'ExecuteGroupBatchWorkflow';
 export const DISCOVERY_RUN_WORKFLOW_TYPE = 'DiscoveryRunWorkflow';
 export const TEST_GENERATION_WORKFLOW_TYPE = 'TestGenerationWorkflow';
 export const ONBOARDING_PROJECT_WORKFLOW_TYPE = 'OnboardingProjectWorkflow';
+export const FIRECRAWL_CONTEXT_CRAWL_WORKFLOW_TYPE = 'FirecrawlContextCrawlWorkflow';
 export const BUG_HUNT_WORKFLOW_TYPE = 'BugHuntWorkflow';
 export const SCOUT_COORDINATOR_WORKFLOW_TYPE = 'ScoutCoordinatorWorkflow';
 export const RUN_SCOUT_WORKFLOW_TYPE = 'RunScoutWorkflow';
