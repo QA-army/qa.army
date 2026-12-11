@@ -18,10 +18,11 @@ export type ProjectBugSettings = Schemas["ProjectBugSettings"];
 export type BugTabFilter = "triage" | "open" | "draft_pr" | "resolved";
 
 export interface BugsWorkbenchAdapter {
-  listBugs(filters?: { stateGroup?: BugStateGroup; category?: BugCategory; severity?: BugSeverity }): Promise<ProjectBugList>;
-  getBug(bugId: string): Promise<ProjectBugDetail>;
+  listBugs(filters?: { stateGroup?: BugStateGroup; category?: BugCategory; severity?: BugSeverity }): Promise<ProjectBugList & { readonly settings?: ProjectBugSettings }>;
+  getBug(bugId: string): Promise<ProjectBugDetail & { readonly settings?: ProjectBugSettings }>;
   triageBug(bugId: string, input: ProjectBugTriageInput): Promise<ProjectBug>;
   dispatchFix(bugId: string, targetMode?: "PR_HEAD" | "DEFAULT_BRANCH"): Promise<ProjectBugFixResponse>;
+  updateSettings?: (settings: ProjectBugSettings) => Promise<ProjectBugSettings>;
   openRun?: (runId: string, replayOffsetMs?: number) => void;
 }
 

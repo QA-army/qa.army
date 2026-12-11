@@ -10,6 +10,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./bugs": "./src/bugs/index.ts",
     "./run-page": "./src/run-page/index.ts",
     "./workspace": "./src/platform/global/index.ts",
     "./platform": "./src/platform/index.ts",

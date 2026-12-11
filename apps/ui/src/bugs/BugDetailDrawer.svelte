@@ -112,7 +112,13 @@
         <a class="bug-btn bug-btn--primary" href={bug.draftPrUrl} target="_blank" rel="noreferrer">View Draft PR #{bug.draftPrNumber}</a>
       {:else if allowCloudFix}
         <button type="button" class="bug-btn bug-btn--primary" disabled={busy || bug.stateGroup === "FIXING"} onclick={() => onDispatchFix(bug)}>
-          {bug.stateGroup === "FIXING" ? "Fix Workflow Running…" : "Fix with QA.army (5 Runs)"}
+          {#if bug.stateGroup === "FIXING"}
+            Fix Workflow Running…
+          {:else if bug.prNumber}
+            Fix it (PR #{bug.prNumber})
+          {:else}
+            Fix it (Draft PR)
+          {/if}
         </button>
       {/if}
       <button type="button" class="bug-btn" onclick={copyPrompt}>

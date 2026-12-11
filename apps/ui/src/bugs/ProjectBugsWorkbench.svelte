@@ -13,16 +13,19 @@
     type ProjectBug,
     type ProjectBugDetail,
     type ProjectBugList,
+    type ProjectBugSettings,
     type ProjectBugTriageInput,
   } from "./bug-model";
 
   let {
     adapter,
     initialBugId = null,
+    initialSelectedBugId = null,
     allowCloudFix = true,
   }: {
     adapter: BugsWorkbenchAdapter;
     initialBugId?: string | null;
+    initialSelectedBugId?: string | null;
     allowCloudFix?: boolean;
   } = $props();
 
@@ -32,6 +35,10 @@
   let loading = $state(true);
   let error = $state("");
   let data = $state<ProjectBugList | null>(null);
+  let settings = $state<ProjectBugSettings>({
+    continueOnAssertionFailure: false,
+    autoFixP0P1PrRegressions: false,
+  });
   let selectedDetail = $state<ProjectBugDetail | null>(null);
   let busy = $state(false);
   let statusMessage = $state("");
@@ -45,9 +52,11 @@
         ...(severityFilter ? { severity: severityFilter } : {}),
       });
       data = list;
-      if (initialBugId && !selectedDetail) {
-        await openBug(initialBugId);
-      } else if (!initialBugId && list.counts.triage === 0 && list.counts.open + list.counts.fixing > 0) {
+      if (list.settings) settings = list.settings;
+      const targetBugId = initialBugId ?? initialSelectedBugId;
+      if (targetBugId && !selectedDetail) {
+        await openBug(targetBugId);
+      } else if (!targetBugId && list.counts.triage === 0 && list.counts.open + list.counts.fixing > 0) {
         activeTab = "open";
       }
     } catch (err) {
@@ -97,6 +106,19 @@
       selectedDetail = await adapter.getBug(bug.id);
     } catch (err) {
       statusMessage = err instanceof Error ? err.message : "Could not start fix workflow.";
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function toggleSetting(patch: Partial<ProjectBugSettings>) {
+    if (!adapter.updateSettings) return;
+    busy = true;
+    error = "";
+    try {
+      settings = await adapter.updateSettings({ ...settings, ...patch });
+    } catch (err) {
+      error = err instanceof Error ? err.message : "Could not update Project bug settings.";
     } finally {
       busy = false;
     }
@@ -169,6 +191,35 @@
     </div>
   </header>
 
+  {#if adapter.updateSettings}
+    <div class="bugs-settings" aria-label="Execution and fix automation settings">
+      <label class="bugs-toggle">
+        <input
+          type="checkbox"
+          checked={settings.continueOnAssertionFailure}
+          disabled={busy}
+          onchange={(e) => void toggleSetting({ continueOnAssertionFailure: e.currentTarget.checked })}
+        />
+        <span>Continue Run on assertion failure (soft checkpoints; default stops on first assertion)</span>
+      </label>
+      {#if allowCloudFix}
+        <label class="bugs-toggle">
+          <input
+            type="checkbox"
+            checked={settings.autoFixP0P1PrRegressions}
+            disabled={busy}
+            onchange={(e) => void toggleSetting({ autoFixP0P1PrRegressions: e.currentTarget.checked })}
+          />
+          <span>Auto-fix P0/P1 PR regressions (default requires manual Fix it click)</span>
+        </label>
+      {/if}
+    </div>
+  {/if}
+
+  {#if statusMessage}
+    <p class="bugs-status-banner" role="status">{statusMessage}</p>
+  {/if}
+
   {#if error}
     <p class="bugs-error" role="alert">{error}</p>
   {/if}
@@ -208,7 +259,7 @@
                   <a class="bug-row__btn" href={bug.draftPrUrl} target="_blank" rel="noreferrer">PR #{bug.draftPrNumber}</a>
                 {:else if allowCloudFix && (bug.stateGroup === "TRIAGE" || bug.stateGroup === "OPEN")}
                   <button type="button" class="bug-row__btn bug-row__btn--fix" disabled={busy} onclick={() => void handleDispatchFix(bug)}>
-                    Fix · 5R
+                    Fix it
                   </button>
                 {:else}
                   <span class="bug-row__state">{bug.stateGroup}</span>
@@ -243,6 +294,9 @@
   .bugs-tabs button.active { background: #18181b; color: #fff; border-color: #18181b; }
   .bugs-filters { display: flex; gap: 8px; }
   .bugs-filters select { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fff); padding: 6px 8px; font-size: 12px; border-radius: 0; }
+  .bugs-settings { display: flex; flex-wrap: wrap; gap: 14px; padding: 9px 12px; border: 1px solid var(--line-soft, #e4e4e7); background: var(--surface, #fafafa); font-size: 12px; border-radius: 0; }
+  .bugs-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .bugs-status-banner { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #f4f4f5); padding: 8px 10px; border-radius: 0; font-size: 12px; margin: 0; font-family: var(--font-mono, monospace); }
   .bugs-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
   .bugs-layout--split { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
   @media (max-width: 960px) { .bugs-layout--split { grid-template-columns: minmax(0, 1fr); } }

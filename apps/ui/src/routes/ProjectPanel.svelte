@@ -90,6 +90,7 @@
         getBug: (id) => api.getProjectBug(project.id, id),
         triageBug: (id, input) => api.triageProjectBug(project.id, id, input),
         dispatchFix: (id, mode) => api.dispatchProjectBugFix(project.id, id, mode),
+        updateSettings: (nextSettings) => api.updateProjectBugSettings(project.id, nextSettings),
         openRun: (runId) => router.go(runHref(runId)),
       }}
     />

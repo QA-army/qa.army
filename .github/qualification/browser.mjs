@@ -32,7 +32,9 @@ try {
   await page.getByRole('heading', { name: 'Local workspace' }).waitFor();
   const pages = page.getByRole('navigation', { name: 'Project pages' });
   await pages.waitFor();
-  assert.deepEqual(await pages.getByRole('link').allTextContents(), ['Overview', 'Test Accounts', 'Memory']);
+  assert.deepEqual(await pages.getByRole('link').allTextContents(), ['Overview', 'Bugs', 'Test Accounts', 'Memory']);
+  await pages.getByRole('link', { name: 'Bugs' }).click();
+  await page.getByRole('region', { name: 'Project Bugs' }).waitFor();
   await pages.getByRole('link', { name: 'Test Accounts' }).click();
   await page.getByRole('heading', { name: 'Test Accounts', exact: true }).waitFor();
   await pages.getByRole('link', { name: 'Memory' }).click();
