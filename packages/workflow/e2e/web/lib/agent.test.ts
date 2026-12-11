@@ -29,6 +29,7 @@ test('selects anthropic with normalized model ID and omits bedrock providerOptio
   });
   assert.deepEqual(selection, { provider: 'anthropic', modelId: 'claude-sonnet-5-5', apiKey: 'test-anthropic-key' });
   assert.equal(normalizeAnthropicModelId('global.anthropic.claude-sonnet-5-5'), 'claude-sonnet-5-5');
+  assert.equal(normalizeAnthropicModelId('us.anthropic.claude-haiku-4-5-20251001-v1:0'), 'claude-haiku-4-5-20251001');
   const agent = qaArmyAgent({ ANTHROPIC_API_KEY: 'test-anthropic-key' }, { key: 'run_1', context: null, steps: [] });
   assert.equal('providerOptions' in agent, false);
 });
@@ -82,6 +83,17 @@ test('resolveJudgeSelection & resolveFastSelection keep primary by default and r
     QAARMY_STEP_ROUTING: 'on',
   });
   assert.deepEqual(anthropicHaiku, { provider: 'anthropic', modelId: DEFAULT_ANTHROPIC_JUDGE_MODEL, apiKey: 'a-key' });
+
+  const anthropicBedrockJudgeId = resolveJudgeSelection({
+    QAARMY_AGENT_PROVIDER: 'anthropic',
+    ANTHROPIC_API_KEY: 'a-key',
+    QAARMY_JUDGE_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.deepEqual(anthropicBedrockJudgeId, {
+    provider: 'anthropic',
+    modelId: 'claude-haiku-4-5-20251001',
+    apiKey: 'a-key',
+  });
 
   const geminiFlash = resolveJudgeSelection({
     QAARMY_AGENT_PROVIDER: 'gemini',

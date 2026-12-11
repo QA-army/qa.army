@@ -184,9 +184,9 @@ export interface AgentSelection {
   apiKey?: string;
 }
 
-/** Strips Bedrock region prefixes (`us.anthropic.`, `global.anthropic.`) when routing to direct Anthropic API. */
+/** Strips Bedrock region prefixes (`us.anthropic.`, `global.anthropic.`) and Bedrock version suffixes (`-v1:0`) when routing to direct Anthropic API. */
 export function normalizeAnthropicModelId(modelId: string): string {
-  return modelId.replace(/^(?:us|global)\.anthropic\./, '');
+  return modelId.replace(/^(?:us|global)\.anthropic\./, '').replace(/-v\d+:\d+$/, '');
 }
 
 export function isPromptCachingEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
