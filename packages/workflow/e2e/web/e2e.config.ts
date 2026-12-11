@@ -62,8 +62,11 @@ export default {
   // The leased Test Account's password (and passcode) and any origin-scoped preview bypass secret:
   // declared here so e2e redacts them from reports, traces, console, and observations.
   ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
-  // The worker sets QAARMY_VIDEO=on so every run keeps its replay for the run page, as on e2e/mobile.
-  ...(process.env.QAARMY_VIDEO ? { video: process.env.QAARMY_VIDEO as NonNullable<E2EConfig['video']> } : {}),
+  // The worker sets QAARMY_VIDEO=on so local Chromium runs keep their replay for the run page.
+  // Skip Playwright's recordVideo when connecting to a remote ODR CDP browser (QAARMY_CDP_ENDPOINT):
+  // downloading WebM frames over the remote CDP WebSocket during context.close() can hit CLEANUP_TIMEOUT,
+  // while the cloud browser provider records its own session video independently.
+  ...(!cdpEndpoint && process.env.QAARMY_VIDEO ? { video: process.env.QAARMY_VIDEO as NonNullable<E2EConfig['video']> } : {}),
   // When QAARMY_LIVE_SUBSTEPS=1, stream live `#39` substep payloads over stderr alongside the default list reporter.
   ...(process.env.QAARMY_LIVE_SUBSTEPS === '1' ? { reporters: ['list', qaArmyLiveSubstepReporter()] } : {}),
 } satisfies E2EConfig;

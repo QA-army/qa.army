@@ -32,12 +32,13 @@ export interface PlainStep {
 }
 
 /**
- * What a step's judge sees: the screenshot alone ('only') unless the step asked for the DOM too. A
- * screen the judge can't see makes e2e throw POLICY_DENIED, which the run reports as ERROR (Grey),
- * "couldn't see the screen", never as a failed claim.
+ * What a step's judge sees: the screenshot alone ('only') unless the step asked for the DOM too
+ * or asserts URL/origin/domain/address-bar state (which requires observation.address from vision: true).
  */
+const ADDRESS_ASSERT_RE = /\b(?:same\s+(?:target\s+)?origin|target\s+origin|url|domain|address\s+bar)\b/i;
+
 export function visionFor(step: PlainStep): VisionMode {
-  return step.evidence?.dom ? true : 'only';
+  return step.evidence?.dom || ADDRESS_ASSERT_RE.test(step.title) ? true : 'only';
 }
 
 /** Where the generic test notes that a setup step failed, so the worker reports it as setup, not a product failure. */
@@ -361,7 +362,7 @@ export function classifyStepComplexity(step: Pick<PlainStep, 'type' | 'title' | 
   if (step.type === 'assert' || step.type === 'screenshot') return 'simple';
   const title = step.title.trim();
   if (title.length > 120) return 'complex';
-  if (/\b(?:and\s+then|then|after\s+that|complete|checkout|sign\s*up|register|create\s+an?\s+|fill\s+(?:out|in)|enter\s+.*and\s+|upload|drag)\b|[;\n]/i.test(title)) {
+  if (/\b(?:and\s+then|then|after\s+that|complete|checkout|sign\s*up|register|create\s+an?\s+|fill\s+(?:out|in)|enter\s+.*and\s+|upload|drag|scroll|until)\b|[;\n]/i.test(title)) {
     return 'complex';
   }
   return 'simple';
