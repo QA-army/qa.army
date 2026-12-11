@@ -12,6 +12,7 @@ import {
   resolveAgentSelection,
   resolveFastSelection,
   resolveJudgeSelection,
+  visionFor,
 } from './agent.ts';
 
 test('defaults to bedrock when no direct API keys or provider are configured', () => {
@@ -131,6 +132,19 @@ test('classifyStepComplexity routes simple clicks/asserts to fast tier and multi
   assert.equal(classifyStepComplexity({ type: 'act', title: 'Open menu and then click Billing' }), 'complex');
   assert.equal(classifyStepComplexity({ type: 'act', title: 'Fill out the checkout form and submit order' }), 'complex');
   assert.equal(classifyStepComplexity({ type: 'act', title: 'Click the card', evidence: { dom: true, explore: true } }), 'complex');
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Scroll down until Pricing appears' }), 'complex');
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Scroll to the footer' }), 'complex');
+  assert.equal(classifyStepComplexity({ type: 'act', title: 'Wait until the modal closes' }), 'complex');
+});
+
+test('visionFor includes observation.address (true) for DOM evidence and URL/origin/domain/address-bar assertions', () => {
+  assert.equal(visionFor({ type: 'assert', title: 'Pricing heading is visible' }), 'only');
+  assert.equal(visionFor({ type: 'assert', title: 'Pricing heading is visible', evidence: { dom: true } }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The page remains on the same target origin' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The URL path is /pricing' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The domain matches qa.army' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The address bar shows /login' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'Matches target origin after redirect' }), true);
 });
 
 test('applyBedrockPromptCachePoints injects cachePoint on system and marked turns up to Bedrock 4-point limit', () => {

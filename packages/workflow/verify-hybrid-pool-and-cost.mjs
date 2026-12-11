@@ -698,38 +698,62 @@ test('E2eDeviceEngine wires .e2e/cache/ for 0-LLM replay and writes updated delt
   }
 });
 
-test('e2e.config.ts wires connect.cdpEndpoint alongside Vercel bypass headers and registers fast agent + secrets', () => {
+test('e2e.config.ts wires connect.cdpEndpoint alongside Vercel bypass headers and omits remote CDP video while keeping local video', () => {
   const configUrl = pathToFileURL(join(here, 'e2e/web/e2e.config.ts')).href;
-  const out = execFileSync(
+  const loadCfg = (extraEnv) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import cfg from ${JSON.stringify(configUrl)};
+         console.log(JSON.stringify({
+           secrets: cfg.secrets ?? null,
+           video: cfg.video ?? null,
+           agents: Object.keys(cfg.agents ?? {}),
+           targetEngineName: cfg.targets[0]?.engine?.name ?? null,
+           configuredHeaders: cfg.targets[0]?.engine?.configuredHeaders?.('https://preview.vercel.app') ?? null,
+         }));`,
+      ],
+      {
+        cwd: join(here, 'e2e/web'),
+        env: {
+          ...process.env,
+          QAARMY_TARGET_URL: 'https://preview.vercel.app',
+          QAARMY_VERCEL_BYPASS_SECRET: VALID_BYPASS,
+          QAARMY_JUDGE_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+          QAARMY_VIDEO: 'on',
+          ...extraEnv,
+        },
+        encoding: 'utf8',
+      },
+    );
+    return JSON.parse(out.trim());
+  };
+
+  const remote = loadCfg({ QAARMY_CDP_ENDPOINT: 'wss://hb.example/cdp/123?token=secret_cdp_tok' });
+  assert.equal(remote.targetEngineName, 'web');
+  assert.deepEqual(remote.agents, ['default', 'fast']);
+  assert.equal(remote.secrets['qaarmy-cdp-endpoint'], 'wss://hb.example/cdp/123?token=secret_cdp_tok');
+  assert.equal(remote.secrets['qaarmy-vercel-bypass'], VALID_BYPASS);
+  assert.equal(remote.video, null, 'Remote CDP sessions must skip Playwright recordVideo to avoid CLEANUP_TIMEOUT');
+
+  const localEnv = { ...process.env };
+  delete localEnv.QAARMY_CDP_ENDPOINT;
+  const localOut = execFileSync(
     process.execPath,
     [
       '--input-type=module',
       '-e',
-      `import cfg from ${JSON.stringify(configUrl)};
-       console.log(JSON.stringify({
-         secrets: cfg.secrets ?? null,
-         agents: Object.keys(cfg.agents ?? {}),
-         targetEngineName: cfg.targets[0]?.engine?.name ?? null,
-         configuredHeaders: cfg.targets[0]?.engine?.configuredHeaders?.('https://preview.vercel.app') ?? null,
-       }));`,
+      `import cfg from ${JSON.stringify(configUrl)}; console.log(JSON.stringify({ video: cfg.video ?? null }));`,
     ],
     {
       cwd: join(here, 'e2e/web'),
-      env: {
-        ...process.env,
-        QAARMY_TARGET_URL: 'https://preview.vercel.app',
-        QAARMY_CDP_ENDPOINT: 'wss://hb.example/cdp/123?token=secret_cdp_tok',
-        QAARMY_VERCEL_BYPASS_SECRET: VALID_BYPASS,
-        QAARMY_JUDGE_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
-      },
+      env: { ...localEnv, QAARMY_TARGET_URL: 'https://preview.vercel.app', QAARMY_VIDEO: 'on' },
       encoding: 'utf8',
     },
   );
-  const parsed = JSON.parse(out.trim());
-  assert.equal(parsed.targetEngineName, 'web');
-  assert.deepEqual(parsed.agents, ['default', 'fast']);
-  assert.equal(parsed.secrets['qaarmy-cdp-endpoint'], 'wss://hb.example/cdp/123?token=secret_cdp_tok');
-  assert.equal(parsed.secrets['qaarmy-vercel-bypass'], VALID_BYPASS);
+  assert.equal(JSON.parse(localOut.trim()).video, 'on', 'Local Chromium sessions must preserve QAARMY_VIDEO=on');
 });
 
 test('pr-check-worker-factory clamps deviceSlots up to 50 across DEVICE_QUEUE and SOLDIER_QUEUE', async () => {
