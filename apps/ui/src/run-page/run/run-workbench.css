@@ -122,9 +122,10 @@
 .run-shell .attempt-divider > span:first-child { text-transform: uppercase; letter-spacing: .05em; }
 .run-shell .transcript-attempt ul { border: 0; padding: 0; }
 .run-shell .transcript-attempt li { position: relative; }
-.run-shell .transcript-attempt li > button, .run-shell .substep-lines { position: relative; }
-/* The tree line: each row's button draws its stretch, and the last row's ends at its branch; a log check's lines open under a row carry it on. */
+.run-shell .transcript-attempt li > button, .run-shell .substep-thinking, .run-shell .substep-lines { position: relative; }
+/* The tree line: each row's button draws its stretch, and the last row's ends at its branch; thinking and log-check disclosures open under a row carry it on. */
 .run-shell .transcript-attempt li > button::before,
+.run-shell .transcript-attempt li:not(:last-child) > .substep-thinking::before,
 .run-shell .transcript-attempt li:not(:last-child) > .substep-lines::before,
 .run-shell .transcript-waiting::before { content: ''; position: absolute; left: 8px; top: 0; bottom: 0; border-left: 1px solid var(--line-soft); }
 .run-shell .transcript-attempt li:last-child > button::before, .run-shell .transcript-waiting::before { bottom: 50%; }
@@ -132,15 +133,19 @@
 .run-shell .activity-branch { width: 9px; margin-left: 8px; align-self: center; border-top: 1px solid var(--line-soft); }
 .run-shell .transcript-attempt li small { font: 10px var(--font-mono); }
 .run-shell .verification-detail { margin-top: 4px; padding: 6px 8px; background: var(--surface-raised); border-left: 2px solid var(--line-soft); font: 11px/1.6 var(--font-mono); }
-/* A sub-step's own mark and kind lead its label, its time, tokens and code sit under it, and a log check's lines open under the row. */
+/* A sub-step's own mark and kind lead its label, its time, tokens and code sit under it, and thinking/log disclosures open under the row. */
 .run-shell .substep-mark { display: inline-flex; justify-content: center; min-width: 1.4em; margin-right: 4px; vertical-align: middle; }
 .run-shell .substep-mark--decision { color: var(--muted); font-weight: 700; }
 .run-shell .substep-tag { display: inline-block; margin-right: 6px; padding: 0 4px; border: 1px solid var(--line-soft); color: var(--muted); font: 9px/1.4 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
 .run-shell .substep-meta { display: block; color: var(--muted); font: 10px/1.5 var(--font-mono); }
-.run-shell .substep-lines { padding: 0 0 5px 22px; font: 10px/1.6 var(--font-mono); }
+.run-shell .substep-thinking,
+.run-shell .substep-lines { padding: 0 0 5px 22px; border-radius: 0; font: 10px/1.6 var(--font-mono); }
+.run-shell .substep-thinking summary,
 .run-shell .substep-lines summary { color: var(--muted); cursor: pointer; }
-.run-shell .substep-lines pre { max-height: 16em; margin: 4px 0 0; padding: 6px 8px; overflow: auto; background: var(--surface-raised); border-left: 2px solid var(--line-soft); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-shell .substep-thinking p,
+.run-shell .substep-lines pre { max-height: 16em; margin: 4px 0 0; padding: 6px 8px; overflow: auto; background: var(--surface-raised); border-left: 2px solid var(--line-soft); border-radius: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
+  .run-shell .substep-thinking summary,
   .run-shell .substep-lines summary { min-height: 44px; align-content: center; }
 }
 .run-shell .transcript-waiting { font: 11px/1.6 var(--font-mono); padding-left: 22px; }

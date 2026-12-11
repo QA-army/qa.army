@@ -13,6 +13,8 @@ export type SubstepFacts = { readonly [K in Exclude<keyof SubstepRecord, "source
   readonly tag: SubstepTag | null;
 };
 
+export type LiveActivityKind = NonNullable<SubstepRecord["liveActivity"]>;
+
 /** The parts a row shows before and under its label: the outcome is drawn with OutcomeIcon, a decision as its word. */
 export interface SubstepRow {
   readonly tag: string | null;
@@ -33,31 +35,50 @@ function tokensOf(value: unknown): SubstepFacts["tokens"] {
   return amount(input) && amount(output) ? { input, output } : null;
 }
 
+const isLiveActivity = (value: unknown): value is LiveActivityKind =>
+  value === "observe" || value === "model" || value === "action" || value === "replay";
+
 /** A row's facts from its event's safePayload, each read only in the shape the API sends it. */
 export function substepFactsOf(payload: Readonly<Record<string, unknown>>): SubstepFacts {
-  const { source, tag, code, took_ms: tookMs, tokens, reasoning, decision } = payload;
+  const {
+    source, tag, code, took_ms: tookMs, tokens,
+    cache_read_tokens: cacheReadTokens, cache_write_tokens: cacheWriteTokens,
+    screen_diff: screenDiff, live_activity: liveActivity,
+    reasoning, decision,
+  } = payload;
   return {
     source: isSource(source) ? source : null,
     tag: isTag(tag) ? tag : null,
     code: text(code),
     tookMs: amount(tookMs) ? tookMs : null,
     tokens: tokensOf(tokens),
-    cacheReadTokens: null,
-    cacheWriteTokens: null,
-    screenDiff: null,
-    liveActivity: null,
+    cacheReadTokens: amount(cacheReadTokens) ? cacheReadTokens : null,
+    cacheWriteTokens: amount(cacheWriteTokens) ? cacheWriteTokens : null,
+    screenDiff: text(screenDiff),
+    liveActivity: isLiveActivity(liveActivity) ? liveActivity : null,
     reasoning: text(reasoning),
     decision: decision === "allowed" || decision === "denied" ? decision : null,
   };
 }
 
-/** '1.4 s · 8,757 in / 59 out tokens · MODEL_OUTPUT_INVALID'; a time of 0, as a policy's decision takes, is left out. */
-function metaOf({ tookMs, tokens, code }: SubstepFacts): string | null {
+/** '1.4 s · 8,757 in (6,120 cached) / 59 out tokens · MODEL_OUTPUT_INVALID'; a time of 0 is left out. */
+function metaOf({ tookMs, tokens, cacheReadTokens, code }: SubstepFacts): string | null {
   const parts: string[] = [];
   if (tookMs) parts.push(tookMs < 1000 ? `${tookMs} ms` : `${(tookMs / 1000).toFixed(1)} s`);
-  if (tokens) parts.push(`${tokens.input.toLocaleString("en-US")} in / ${tokens.output.toLocaleString("en-US")} out tokens`);
+  if (tokens) {
+    const cached = cacheReadTokens && cacheReadTokens > 0 ? ` (${cacheReadTokens.toLocaleString("en-US")} cached)` : "";
+    parts.push(`${tokens.input.toLocaleString("en-US")} in${cached} / ${tokens.output.toLocaleString("en-US")} out tokens`);
+  }
   if (code) parts.push(code);
   return parts.length ? parts.join(" · ") : null;
+}
+
+export function liveActivityLabel(phase: LiveActivityKind | null | undefined): string | null {
+  if (phase === "observe") return "Reading screen…";
+  if (phase === "model") return "Thinking…";
+  if (phase === "action") return "Running action…";
+  if (phase === "replay") return "Replaying cached step…";
+  return null;
 }
 
 /** A row's tag, outcome and facts line: the outcome the API sent. A policy that decided shows its decision: a withheld screenshot is e2e's rule, not a failure. */
