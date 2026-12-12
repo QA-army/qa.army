@@ -23,6 +23,7 @@ import type { DeviceFarm } from './devices/farm.ts';
 import { HybridBrowserFarm } from './devices/hybrid-browser/farm.ts';
 import { pgidRecordingSpawn, previewBuild, type PreviewHeaderResolver } from './devices/local-chromium/farm.ts';
 import { createFileE2eCachePort, E2eDeviceEngine, type E2eCachePort, type TestUser } from './runs/e2e/device-engine.ts';
+import { MidsceneDeviceEngine } from './runs/midscene/engine.ts';
 import { createExploreActivities } from './runs/e2e/explore-engine.ts';
 import { spawnRunner } from './runs/e2e/suite-engine.ts';
 import { type EvidenceStore, LocalEvidenceStore } from './runs/evidence.ts';
@@ -33,7 +34,7 @@ import { createActivities, type UserPool } from './temporal/activities.ts';
 import type { FirecrawlContextCrawlActivities } from './temporal/firecrawl-context-crawl.ts';
 import type { OnboardingProjectActivities } from './temporal/onboarding-project.ts';
 import { createPrCheckActivities, type PrCheckPorts } from './temporal/pr-check-activities.ts';
-import { CONTROL_QUEUE, DEVICE_QUEUE, RUNS_QUEUE, SOLDIER_QUEUE } from './temporal/shared.ts';
+import { CONTROL_QUEUE, DEVICE_QUEUE, MIDSCENE_QUEUE, RUNS_QUEUE, SOLDIER_QUEUE } from './temporal/shared.ts';
 import type { TestGenerationActivities } from './temporal/test-generation.ts';
 
 export const WORKFLOWS_PATH = fileURLToPath(new URL('./temporal/workflows.ts', import.meta.url));
@@ -161,6 +162,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
   const workers: Worker[] = [];
   const queues: string[] = [];
   let engineName = 'none (control-only)';
+  let midsceneEngineName = 'none (control-only)';
   const workflows = options.workflowBundlePath
     ? { workflowBundle: { code: await readFile(options.workflowBundlePath, 'utf8') } }
     : { workflowsPath: WORKFLOWS_PATH };
@@ -221,7 +223,21 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       // The reference runner, with its process group recorded so the farm can stop one a lost worker left running.
       spawn: pgidRecordingSpawn(spawnRunner),
     });
+    const midsceneEngine = new MidsceneDeviceEngine({
+      farm,
+      evidence,
+      workDir,
+      backend: 'PR preview',
+      env: options.env,
+      ...(users
+        ? {
+            user: (ref: string) => users.credentials(ref),
+            needsUser: (job) => Boolean(job.e2e) || [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login'),
+          }
+        : { user: () => undefined, needsUser: false }),
+    });
     engineName = engine.name;
+    midsceneEngineName = midsceneEngine.name;
     const { runFlow, ...control } = createActivities({
       store,
       engines: { real: engine },
@@ -231,6 +247,12 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...(users ? { users } : {}),
       // previewRecording, screengraph and appMap stay unset: the OSS package carries only their outcome types,
       // and each is best-effort evidence beside the verdict (activities.ts answers 'off').
+    });
+    const { runFlow: midsceneRunFlow } = createActivities({
+      store,
+      engines: { real: midsceneEngine },
+      evidence,
+      ...(users ? { users } : {}),
     });
     const explore = createExploreActivities({
       e2eRoot,
@@ -243,6 +265,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     workers.push(
       await Worker.create({ connection, namespace, taskQueue: RUNS_QUEUE, ...workflows, activities: { ...control, ...prCheck } }),
       await Worker.create({ connection, namespace, taskQueue: DEVICE_QUEUE, activities: { runFlow }, maxConcurrentActivityTaskExecutions: deviceSlots }),
+      await Worker.create({ connection, namespace, taskQueue: MIDSCENE_QUEUE, activities: { runFlow: midsceneRunFlow }, maxConcurrentActivityTaskExecutions: deviceSlots }),
       await Worker.create({
         connection,
         namespace,
@@ -255,13 +278,13 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         maxConcurrentActivityTaskExecutions: deviceSlots,
       }),
     );
-    queues.push(RUNS_QUEUE, DEVICE_QUEUE, SOLDIER_QUEUE);
+    queues.push(RUNS_QUEUE, DEVICE_QUEUE, MIDSCENE_QUEUE, SOLDIER_QUEUE);
   }
 
   const given = (name: keyof PrCheckPorts) => (options.ports[name] ? 'injected' : options.hosted ? 'missing' : name === 'admitPrCheckRun' ? 'local admission' : 'port stub');
   const describe = [
     `qa-army pr-check worker (${options.hosted ? 'hosted' : 'local'}, role ${role}): queues ${queues.join(', ')} on ${options.temporal.address}/${namespace}`,
-    `lane real = ${engineName}; device slots ${deviceSlots}; e2e project ${WEB_PROJECT}; workflows ${options.workflowBundlePath ? 'prebuilt bundle' : 'bundled at start'}`,
+    `lane real = ${engineName}; midscene (${MIDSCENE_QUEUE}) = ${midsceneEngineName}; device slots ${deviceSlots}; e2e project ${WEB_PROJECT}; workflows ${options.workflowBundlePath ? 'prebuilt bundle' : 'bundled at start'}`,
     `ports: store ${options.ports.store ? 'injected' : 'local SQLite'}, evidence ${options.ports.evidence ? 'injected' : 'local dir'}, admitPrCheckRun ${given('admitPrCheckRun')}, resolvePrTarget ${given('resolvePrTarget')}, publishPrCheck ${given('publishPrCheck')}, users ${users ? (users.describe?.() ?? 'injected') : 'none'}`,
   ].join('; ');
   return {

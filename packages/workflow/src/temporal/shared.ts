@@ -30,6 +30,9 @@ export const DEVICE_QUEUE = 'qaarmy-device';
  */
 export const DEVICE_FARM_QUEUE = 'qaarmy-device-farm';
 
+/** Stateless specialist Midscene vision runner queue (no Bedrock AgentCore, no Nova Act). */
+export const MIDSCENE_QUEUE = 'qaarmy-midscene';
+
 /**
  * The loops (ADR-010 §5's orchestration role): the workflows that hold a ticket or a thread for days, and the
  * activities they read and write the API's store with (temporal/loop-activities.ts). Never a device.
@@ -145,3 +148,8 @@ export const APP_MAP_PATCH = 'app-map';
  * nonCancellable cleanup reconciliation (reconcileHandoffCleanup).
  */
 export const STEP_HANDOFF_PATCH = 'step-handoff-v1';
+
+/**
+ * The workflow's patch id for routing specialist `job.runner === 'midscene'` Runs to `MIDSCENE_QUEUE`.
+ */
+export const MIDSCENE_RUNNER_PATCH = 'midscene-specialist-runner-v1';

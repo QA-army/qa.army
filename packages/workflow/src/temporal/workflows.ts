@@ -27,6 +27,8 @@ import {
   ENGINE_FAILURE,
   INFRA_ATTEMPTS_PER_LANE,
   type Lane,
+  MIDSCENE_QUEUE,
+  MIDSCENE_RUNNER_PATCH,
   RECORDING_PREVIEW_PATCH,
   type RunRef,
   RUNS_QUEUE,
@@ -72,6 +74,15 @@ const device = proxyActivities<Pick<RunActivities, 'runFlow'>>({
  */
 const farmDevice = proxyActivities<Pick<RunActivities, 'runFlow'>>({
   taskQueue: DEVICE_FARM_QUEUE,
+  startToCloseTimeout: '20 minutes',
+  heartbeatTimeout: '30 seconds',
+  scheduleToStartTimeout: '30 minutes',
+  retry: { maximumAttempts: 1 },
+});
+
+/** Stateless Midscene vision specialist runner queue (`qaarmy-midscene`). */
+const midsceneDevice = proxyActivities<Pick<RunActivities, 'runFlow'>>({
+  taskQueue: MIDSCENE_QUEUE,
   startToCloseTimeout: '20 minutes',
   heartbeatTimeout: '30 seconds',
   scheduleToStartTimeout: '30 minutes',
@@ -270,7 +281,13 @@ async function runLanes(
       };
       try {
         await preflight.acquireDevice(attemptInput);
-        const verdict = await (lane === 'devicefarm' ? farmDevice : device).runFlow(attemptInput);
+        const runnerProxy =
+          lane !== 'devicefarm' && input.job.runner === 'midscene' && patched(MIDSCENE_RUNNER_PATCH)
+            ? midsceneDevice
+            : lane === 'devicefarm'
+              ? farmDevice
+              : device;
+        const verdict = await runnerProxy.runFlow(attemptInput);
         return { kind: 'verdict', ...verdict };
       } catch (error) {
         if (isCancellation(error)) throw error;
