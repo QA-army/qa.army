@@ -166,6 +166,25 @@ export const api = {
   requestCancellation: (location: RunLocation) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs/{runId}/cancel", "post">>(
       `${runPath(location.workspaceId, location.projectId, location.runId)}/cancel`, { method: "POST" }),
+  listProjectBugs: (projectId: string, filters?: { stateGroup?: Schemas["BugStateGroup"]; category?: Schemas["BugCategory"]; severity?: Schemas["BugSeverity"] }) => {
+    const params = new URLSearchParams();
+    if (filters?.stateGroup) params.set("stateGroup", filters.stateGroup);
+    if (filters?.category) params.set("category", filters.category);
+    if (filters?.severity) params.set("severity", filters.severity);
+    const qs = params.toString();
+    return request<Schemas["ProjectBugList"]>(`/v1/projects/${seg(projectId)}/bugs${qs ? `?${qs}` : ""}`);
+  },
+  getProjectBug: (projectId: string, bugId: string) =>
+    request<Schemas["ProjectBugDetail"]>(`/v1/projects/${seg(projectId)}/bugs/${seg(bugId)}`),
+  triageProjectBug: (projectId: string, bugId: string, input: Schemas["ProjectBugTriageInput"]) =>
+    request<Schemas["ProjectBug"]>(`/v1/projects/${seg(projectId)}/bugs/${seg(bugId)}`, { method: "PATCH", body: JSON.stringify(input) }),
+  dispatchProjectBugFix: (projectId: string, bugId: string, targetMode?: "PR_HEAD" | "DEFAULT_BRANCH") =>
+    request<Schemas["ProjectBugFixResponse"]>(`/v1/projects/${seg(projectId)}/bugs/${seg(bugId)}/fix`, {
+      method: "POST",
+      body: JSON.stringify(targetMode ? { targetMode } : {}),
+    }),
+  updateProjectBugSettings: (projectId: string, settings: Schemas["ProjectBugSettings"]) =>
+    request<Schemas["ProjectBugSettings"]>(`/v1/projects/${seg(projectId)}/settings/bugs`, { method: "PATCH", body: JSON.stringify(settings) }),
   /** Raw evidence bytes. Scope is enforced by the server; the page only reads what it is served. */
   async getEvidenceBytes(run: Pick<Run, "workspaceId" | "projectId" | "runId">, evidenceId: string, signal?: AbortSignal) {
     let response: Response;

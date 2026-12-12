@@ -6,13 +6,24 @@
 //     workflow, ID fix/{jobId}/{testId}/verify (REJECT_DUPLICATE), admitted and read back by the PR
 //     check's own activities on qaarmy-runs; observeFixVerification hands the read-back Run to the Cloud,
 //     which alone decides VERIFIED or UNVERIFIED.
-import { ApplicationFailure, proxyActivities, sleep, continueAsNew, workflowInfo, ParentClosePolicy, startChild, WorkflowIdReusePolicy } from "@temporalio/workflow";
+import { ApplicationFailure, condition, continueAsNew, defineQuery, defineSignal, ParentClosePolicy, proxyActivities, setHandler, sleep, startChild, WorkflowIdReusePolicy, workflowInfo } from "@temporalio/workflow";
 import type { AdmitPrCheckRunInput, PrCheckItem } from "./pr-check.ts";
 import type { PrCheckActivities } from "./pr-check-activities.ts";
 import { PRIORITY, RUNS_QUEUE, WORKFLOW_TYPE } from "./shared.ts";
 import type { testRunWorkflow } from "./workflows.ts";
 
-export interface VerifiedFixRef { jobId: string; actorId: string }
+export const DRAFT_FIX_PR_WORKFLOW = "DraftFixPrWorkflow";
+export const previewDeployedSignal = defineSignal<[{ sha: string; previewUrl: string }]>("previewDeployed");
+export const cancelFixSignal = defineSignal<[{ reason?: string }]>("cancelFix");
+export const prMergedSignal = defineSignal<[{ prNumber: number }]>("prMerged");
+export const fixStatusQuery = defineQuery<{ jobId: string; lastState: string; previewReady: boolean; cancelled: boolean; mergedPrNumber: number | null }>("fixStatus");
+
+export interface VerifiedFixRef {
+  jobId: string;
+  actorId: string;
+  bugId?: string | null;
+  targetMode?: "PR_HEAD" | "DEFAULT_BRANCH";
+}
 export type VerifiedFixCheckpoint =
   | { state: "PATCH"; claim: { jobId: string; claimId: string; issuedAt: string } }
   | { state: "WAIT" }
@@ -26,16 +37,17 @@ export interface VerifiedFixSoldierActivities {
   answerFixClaim(input: VerifiedFixRef & { claimId: string }): Promise<{ jobId: string; accepted: boolean; state: string }>;
 }
 
-// verifiedFixWorkflow: the Cloud (PR worker Lambda, SQL) owns every transition of a Verified Fix job.
-// This workflow only drives checkpoints and hands a patch claim to the Hermes fix Soldier queue.
-// History carries job and claim references only: no source, patch, credential or preview URL.
+// verifiedFixWorkflow (and DraftFixPrWorkflow): the Cloud (PR worker Lambda, SQL) owns every transition
+// of a Verified Fix job. This workflow drives checkpoints, handles signals (previewDeployed/cancelFix/prMerged),
+// and hands a patch claim to the Hermes fix Soldier queue.
+// History carries job, bug, and claim references only: no source, patch, credential or preview URL.
 const { checkpointVerifiedFix, observeFixVerification } = proxyActivities<VerifiedFixActivities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", maximumInterval: "1 minute" },
 });
 const { answerFixClaim } = proxyActivities<VerifiedFixSoldierActivities>({
   taskQueue: "qa-fix-hermes",
-  startToCloseTimeout: "6 minutes",
+  startToCloseTimeout: "8 minutes",
   scheduleToStartTimeout: "10 minutes",
   heartbeatTimeout: "60 seconds",
   // A failed answer leaves no patch. The next checkpoint issues a fresh claim within the job's claim limit.
@@ -52,14 +64,29 @@ const REF = /^fix_[a-f0-9]{32}$/, CLAIM = /^vfc_[a-f0-9]{32}$/;
 
 export async function verifiedFixWorkflow(ref: VerifiedFixRef): Promise<VerifiedFixCheckpoint> {
   if (!REF.test(ref?.jobId ?? "")) throw ApplicationFailure.nonRetryable("Invalid fix job", "INVALID_FIX_REF");
+  let previewReady = false;
+  let cancelled = false;
+  let mergedPrNumber: number | null = null;
+  let lastState = "STARTED";
+
+  setHandler(previewDeployedSignal, () => { previewReady = true; });
+  setHandler(cancelFixSignal, () => { cancelled = true; });
+  setHandler(prMergedSignal, ({ prNumber }) => { mergedPrNumber = prNumber; });
+  setHandler(fixStatusQuery, () => ({ jobId: ref.jobId, lastState, previewReady, cancelled, mergedPrNumber }));
+
   for (let step = 0; ; step++) {
+    if (cancelled) {
+      lastState = "CANCELLED";
+      return { state: "DONE", job: ref.jobId, outcome: "CANCELLED" };
+    }
     const result = await checkpointVerifiedFix(ref);
+    lastState = result?.state ?? "UNKNOWN";
     if (result?.state === "DONE") return result;
     if (result?.state === "PATCH") {
       const claim = result.claim;
       if (!claim || claim.jobId !== ref.jobId || !CLAIM.test(claim.claimId ?? ""))
         throw ApplicationFailure.nonRetryable("Controller returned an invalid fix claim", "INVALID_FIX_CLAIM");
-      try { await answerFixClaim({ jobId: ref.jobId, actorId: ref.actorId, claimId: claim.claimId }); }
+      try { await answerFixClaim({ jobId: ref.jobId, actorId: ref.actorId, claimId: claim.claimId, ...(ref.bugId ? { bugId: ref.bugId } : {}), ...(ref.targetMode ? { targetMode: ref.targetMode } : {}) }); }
       catch { await sleep("10 seconds"); }
       continue;
     }
@@ -89,7 +116,10 @@ export async function verifiedFixWorkflow(ref: VerifiedFixRef): Promise<Verified
       continue;
     }
     if (result?.state !== "WAIT") throw ApplicationFailure.nonRetryable("Controller returned an invalid checkpoint", "INVALID_FIX_CHECKPOINT");
-    await sleep("15 seconds");
+    previewReady = false;
+    await condition(() => previewReady || cancelled, "15 seconds");
     if (step > 200 || workflowInfo().continueAsNewSuggested) return continueAsNew<typeof verifiedFixWorkflow>(ref);
   }
 }
+
+export const DraftFixPrWorkflow = verifiedFixWorkflow;

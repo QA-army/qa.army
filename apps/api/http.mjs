@@ -54,9 +54,15 @@ async function readJson(req) {
   catch { throw new Problem(400, "invalid_json", "Malformed JSON request body."); }
 }
 
+function resolveSchema(schema) {
+  if (!schema?.$ref) return schema;
+  const name = contractName(schema);
+  return spec.components.schemas[name] ?? schema;
+}
+
 function readParams(route, match, op, search) {
   const params = {};
-  for (const p of op.parameters) {
+  for (const p of op.parameters ?? []) {
     if (p.in !== "query" && p.in !== "path") continue;
     let value;
     if (p.in === "path") {
@@ -68,13 +74,17 @@ function readParams(route, match, op, search) {
       if (values.length !== 1) throw new Problem(400, "invalid_parameter", "Supply one value per parameter.");
       value = values[0];
     }
-    if (p.schema.type === "integer") {
-      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < p.schema.minimum) {
+    const schema = resolveSchema(p.schema);
+    if (schema.type === "integer") {
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < schema.minimum) {
         throw new Problem(400, "invalid_parameter", "Invalid integer parameter.");
       }
       params[p.name] = Number(value);
+    } else if (Array.isArray(schema.enum)) {
+      if (!schema.enum.includes(value)) throw new Problem(400, "invalid_parameter", "Invalid enum parameter.");
+      params[p.name] = value;
     } else {
-      if (!new RegExp(p.schema.pattern).test(value)) throw new Problem(400, "invalid_parameter", "Invalid resource ID.");
+      if (!new RegExp(schema.pattern).test(value)) throw new Problem(400, "invalid_parameter", "Invalid resource ID.");
       params[p.name] = value;
     }
   }

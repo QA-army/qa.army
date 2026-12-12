@@ -8,6 +8,7 @@ import { resolveStepHandoff } from "@qa-army/workflow/plan-step-handoff";
 
 import { readPrContext } from "./pr-context.mjs";
 import { admitPrCoverage } from "./pr-coverage.mjs";
+import { ensureProjectBugSettings, getBugDetail, listBugs, triageBug } from "./bugs.mjs";
 
 export class Problem extends Error {
   constructor(status, code, message) {
@@ -684,6 +685,77 @@ export function operations(store, workspaceId, env) {
       if (row?.mapping) return { items: [row.mapping] };
       const preview = await actions.previewTestStepHandoff(p, {});
       return { items: preview.mapping ? [preview.mapping] : [] };
+    },
+    async listProjectBugs(p) {
+      const proj = await first(
+        store,
+        "SELECT workspace_id,id,document FROM qa_projects WHERE id=$1" + (workspaceId ? " AND workspace_id=$2" : "") + " LIMIT 1",
+        workspaceId ? [p.projectId, workspaceId] : [p.projectId],
+      );
+      if (!proj) throw notFound();
+      return listBugs(store, proj.workspace_id, proj.id, proj.document?.name, {
+        stateGroup: p.stateGroup,
+        category: p.category,
+        severity: p.severity,
+      });
+    },
+    async getProjectBug(p) {
+      const proj = await first(
+        store,
+        "SELECT workspace_id,id FROM qa_projects WHERE id=$1" + (workspaceId ? " AND workspace_id=$2" : "") + " LIMIT 1",
+        workspaceId ? [p.projectId, workspaceId] : [p.projectId],
+      );
+      if (!proj) throw notFound();
+      const detail = await getBugDetail(store, proj.id, p.bugId);
+      if (!detail) throw notFound();
+      return detail;
+    },
+    async triageProjectBug(p, body) {
+      const proj = await first(
+        store,
+        "SELECT workspace_id,id FROM qa_projects WHERE id=$1" + (workspaceId ? " AND workspace_id=$2" : "") + " LIMIT 1",
+        workspaceId ? [p.projectId, workspaceId] : [p.projectId],
+      );
+      if (!proj) throw notFound();
+      const updated = await triageBug(store, proj.id, p.bugId, body);
+      if (!updated) throw notFound();
+      return updated;
+    },
+    async dispatchProjectBugFix(p, _body = {}) {
+      const proj = await first(
+        store,
+        "SELECT workspace_id,id FROM qa_projects WHERE id=$1" + (workspaceId ? " AND workspace_id=$2" : "") + " LIMIT 1",
+        workspaceId ? [p.projectId, workspaceId] : [p.projectId],
+      );
+      if (!proj) throw notFound();
+      const detail = await getBugDetail(store, proj.id, p.bugId);
+      if (!detail) throw notFound();
+      // Rung 0 local mode prepares an agent-ready BugEvidencePacket handoff; Cloud Temporal DraftFixPrWorkflow runs on platform.
+      return {
+        bug: detail.bug,
+        fixJobId: null,
+        workflowId: `local-handoff-${detail.bug.id}`,
+        status: "LOCAL_HANDOFF_READY",
+      };
+    },
+    async updateProjectBugSettings(p, body) {
+      const proj = await first(
+        store,
+        "SELECT workspace_id,id,document FROM qa_projects WHERE id=$1" + (workspaceId ? " AND workspace_id=$2" : "") + " LIMIT 1",
+        workspaceId ? [p.projectId, workspaceId] : [p.projectId],
+      );
+      if (!proj) throw notFound();
+      await ensureProjectBugSettings(store, proj.workspace_id, proj.id, proj.document?.name);
+      await store.query(
+        `UPDATE qa_project_bug_counters
+         SET continue_on_assertion_failure=$3, auto_fix_p0_p1_pr_regressions=$4
+         WHERE workspace_id=$1 AND project_id=$2`,
+        [proj.workspace_id, proj.id, Boolean(body.continueOnAssertionFailure), Boolean(body.autoFixP0P1PrRegressions)],
+      );
+      return {
+        continueOnAssertionFailure: Boolean(body.continueOnAssertionFailure),
+        autoFixP0P1PrRegressions: Boolean(body.autoFixP0P1PrRegressions),
+      };
     },
   };
   return actions;

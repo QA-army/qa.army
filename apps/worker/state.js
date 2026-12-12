@@ -7,6 +7,7 @@ import { evidenceMediaType } from "@qa-army/api/media";
 import { validateContract } from "@qa-army/contracts";
 import { localBrowserEvidence } from "@qa-army/runner";
 import { createReceipt, verifyReceiptBytes } from "@qa-army/receipt";
+import { ingestBugCandidates } from "../api/bugs.mjs";
 
 const open = (run) => run.state === "running" || run.state === "queued";
 
@@ -215,6 +216,18 @@ async function checkpoint(store, ref, test, result, detail) {
       for (const step of run.steps) if (step.status === "pending" || step.status === "running") step.status = "unknown";
     }
     await verifiedReceipt(tx, terminalSnapshot(run, state, result.cleanupState));
+    if (Array.isArray(result.bugCandidates) && result.bugCandidates.length > 0) {
+      await ingestBugCandidates(tx, {
+        workspaceId: run.workspaceId,
+        projectId: run.projectId,
+        runId: run.runId,
+        attempt: 1,
+        commitSha: run.admission?.candidate?.revision ?? null,
+        testId: run.admission?.testId ?? null,
+        source: "MAIN_RUN",
+        candidates: result.bugCandidates,
+      });
+    }
     await tx.query("UPDATE qa_runs SET outcome=$3 WHERE run_id=$1 AND attempt_id=$2",
       [ref.runId, ref.attemptId, JSON.stringify({ state, cleanupState: result.cleanupState, detail })]);
     await save(tx, run);

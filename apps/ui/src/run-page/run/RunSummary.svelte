@@ -3,8 +3,11 @@
   import type { Run } from './model';
   import { formatDuration } from './run-detail-model';
 
-  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, awaitingFinalResult = false, children, footer }: {
-    status: Run['status']; passedSteps: number | null; failedSteps: number | null; errorSteps: number | null; elapsedMs: number | null; awaitingFinalResult?: boolean; children?: Snippet; footer?: Snippet;
+  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, awaitingFinalResult = false, caughtBugs = [], onOpenBug, children, footer }: {
+    status: Run['status']; passedSteps: number | null; failedSteps: number | null; errorSteps: number | null; elapsedMs: number | null; awaitingFinalResult?: boolean;
+    caughtBugs?: readonly { id: string; projectKey: string; stepSequence: number; severity: string; title: string }[];
+    onOpenBug?: (bugId: string) => void;
+    children?: Snippet; footer?: Snippet;
   } = $props();
   const headings: Record<Run['status'], string> = {
     READY: 'Test ready', QUEUED: 'Test queued', PROVISIONING: 'Preparing test',
@@ -44,6 +47,16 @@
     <div class="run-summary__stat {(errorSteps ?? 0) > 0 ? 'has-issues' : ''}"><dt>Errors</dt><dd>{errorSteps ?? 'Not reported'}</dd></div>
     <div class="run-summary__stat"><dt>Duration</dt><dd>{formatDuration(elapsedMs)}</dd></div>
   </dl>
+  {#if caughtBugs.length > 0}
+    <div class="run-summary__bugs" aria-label="Bugs caught in this Run">
+      <span class="run-summary__bugs-label">{caughtBugs.length} {caughtBugs.length === 1 ? 'Bug' : 'Bugs'} Caught:</span>
+      {#each caughtBugs as bug (bug.id)}
+        <button type="button" class="run-summary__bug-chip" onclick={() => onOpenBug?.(bug.id)} title={bug.title}>
+          {bug.projectKey} · Step {bug.stepSequence}
+        </button>
+      {/each}
+    </div>
+  {/if}
   {#if children}<div class="run-summary__evidence">{@render children()}</div>{/if}
   {#if footer}<footer class="run-summary__footer">{@render footer()}</footer>{/if}
 </section>
@@ -87,6 +100,9 @@
   .run-summary__stat dd { margin: 0; font: 600 22px / 1.2 var(--font-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .run-summary__stat--passed dd { color: var(--success); }
   .run-summary__stat.has-issues dd { color: var(--danger); }
+  .run-summary__bugs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+  .run-summary__bugs-label { font: 600 11px / 1.2 var(--font-mono); text-transform: uppercase; color: var(--muted); }
+  .run-summary__bug-chip { border: 1px solid var(--line-soft); background: var(--surface); padding: 4px 8px; font: 600 11px / 1.2 var(--font-mono); border-radius: 0; cursor: pointer; }
   @container run-summary (max-width: 360px) {
     .run-summary__stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }

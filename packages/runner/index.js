@@ -50,16 +50,20 @@ function evidenceFile(run, step, sequence, kind, bytes) {
   }), bytes };
 }
 
-async function execute({ run, test, project, signal, onStep, localModel, recordReplay = true, testAccount, resolveCredentials, providerPools, spend, onLiveView, onReceipt }) {
+async function execute({ run, test, project, signal, onStep, localModel, recordReplay = true, testAccount, resolveCredentials, providerPools, spend, onLiveView, onReceipt, perfThresholds }) {
   validateContract("Run", run);
   validateContract("TestVersion", test);
   validateContract("Project", project);
+  const continueOnAssertionFailure = test.continueOnAssertionFailure === true;
   const cleanup = [];
   const steps = [];
   const evidence = [];
   let state = "passed";
+  let hadAssertionFailure = false;
   let cleanupState = "complete";
   let browser, lifecycle;
+  let bugCandidates = [];
+  let stepTelemetry = [];
   try {
     for (const [index, instruction] of test.steps.entries()) {
       const sequence = index + 1;
@@ -77,11 +81,11 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
             browser = await openBrowserAttempt({ ...selection, signal, localModel, test, testAccount, resolveCredentials, onLeaseClosed: receipt => { lifecycle = receipt; },
               providerPools, spend, onLiveView, onReceipt, tenant: run.workspaceId,
               recordReplay: recordReplay && run.admission.engine.adapter.capabilities.includes("replay"),
-              adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId }, cleanup);
+              adapter: run.admission.engine.adapter.name, runId: run.runId, attemptId: run.attemptId, perfThresholds }, cleanup);
           }
           const offset = browser.replayOffsetMs?.();
           if (Number.isSafeInteger(offset)) replayOffsetMs = offset;
-          const result = await browser.observe(instruction);
+          const result = await browser.observe({ ...instruction, sequence });
           signal?.throwIfAborted();
           observedUrl = new URL(result.observedUrl);
           approvedDocumentSha256 = result.approvedDocumentSha256;
@@ -89,7 +93,10 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           if (result.screenshot) files.push(evidenceFile(run, instruction, sequence, "screenshot", result.screenshot));
           status = result.matches ? "passed" : "failed";
           observed = result.matches ? "Expected text was visible." : "Expected text was not visible.";
-          state = status;
+          if (status === "failed") {
+            hadAssertionFailure = true;
+            if (!continueOnAssertionFailure) state = "failed";
+          }
         } catch (error) {
           status = "error";
           state = signal?.aborted ? "cancelled" : "error";
@@ -117,6 +124,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
       evidence.push(...files);
       await onStep?.({ step, evidence: files });
     }
+    if (state === "passed" && hadAssertionFailure) state = "failed";
     if (browser && !testAccount && browser.debuggerLogs) {
       const logs = browser.debuggerLogs();
       for (const [id, records] of [["console", logs.console], ["network", logs.network]]) {
@@ -130,6 +138,11 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
           bytes: body,
         });
       }
+    }
+    if (browser && browser.perfMemorySummary) {
+      const perfSummary = browser.perfMemorySummary();
+      bugCandidates = perfSummary.bugCandidates.map(packet => validateContract("BugEvidencePacket", packet));
+      stepTelemetry = perfSummary.stepTelemetry;
     }
     if (browser && ["passed", "failed"].includes(state)) {
       const bytes = await browser.finishReplay(true);
@@ -152,7 +165,7 @@ async function execute({ run, test, project, signal, onStep, localModel, recordR
   if (lifecycle) evidence.push(localBrowserEvidence(run, lifecycle));
   if (state === "passed" && cleanupState === "error") state = "error";
   if (signal?.aborted) state = "cancelled";
-  return { state, steps, evidence, cleanupState, replayState: evidence.some(file => file.descriptor.kind === "video") ? "ready" : "unavailable" };
+  return { state, steps, evidence, bugCandidates, stepTelemetry, cleanupState, replayState: evidence.some(file => file.descriptor.kind === "video") ? "ready" : "unavailable" };
 }
 
 // openHost allows one active session per process. Parallel workers each have

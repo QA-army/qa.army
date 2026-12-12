@@ -31,6 +31,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { createE2ePerfMemorySensor } from '../../lib/perf-memory-sensor.ts';
 import {
   continuationTokenFor,
   intentIdFor,
@@ -129,6 +130,69 @@ async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 
       );
       return;
     }
+  }
+}
+
+async function executePlanSteps(
+  steps: PlainStep[],
+  { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>,
+  planInfo: { projectId?: string; continueOnAssertionFailure?: boolean },
+): Promise<void> {
+  const sensor = await createE2ePerfMemorySensor(browser.context(), browser, planInfo.projectId);
+  const continueOnAssert = planInfo.continueOnAssertionFailure === true;
+  const softFailures: string[] = [];
+  try {
+    for (const [i, step] of steps.entries()) {
+      // The screenshot after the step is named after it: "3-open-pricing".
+      const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
+      const label = `${i + 1}-${words}`;
+      const begin = await sensor.beginStep();
+      let stepStatus: 'passed' | 'failed' | 'error' = 'passed';
+      let stepObserved = 'Completed';
+      try {
+        await runStep(step, { app, agent, browser }, label);
+        const last = i === steps.length - 1;
+        if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) {
+          await settledOnWeb(agent, outcome(step), true);
+        }
+      } catch (err) {
+        const message = (err as Error).message;
+        if (step.setup && process.env.E2E_OUTPUT) {
+          writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message }));
+        }
+        const isAssertion = step.type === 'assert' && !step.setup;
+        stepStatus = isAssertion ? 'failed' : 'error';
+        stepObserved = message;
+        await sensor.endStep(begin, {
+          stepSequence: i + 1,
+          stepLabel: step.title,
+          status: stepStatus,
+          observed: stepObserved,
+          observedUrl: browser.url(),
+          screenshotEvidenceId: label,
+        });
+        if (isAssertion && continueOnAssert) {
+          softFailures.push(`Step ${i + 1} (${step.title}): ${message}`);
+          await app.screenshot(label);
+          continue;
+        }
+        throw err;
+      }
+      await sensor.endStep(begin, {
+        stepSequence: i + 1,
+        stepLabel: step.title,
+        status: stepStatus,
+        observed: stepObserved,
+        observedUrl: browser.url(),
+        screenshotEvidenceId: label,
+      });
+      if (step.type !== 'screenshot') await app.screenshot(label);
+    }
+    if (softFailures.length > 0) {
+      throw new Error(`Soft assertion failures (${softFailures.length}): ${softFailures.join('; ')}`);
+    }
+  } finally {
+    sensor.flushToOutputDir();
   }
 }
 
@@ -317,44 +381,13 @@ if (plan && plan.stepHandoff) {
     `plain-language ${plan.key}`,
     { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) },
     async ({ app, agent, browser, handoff }) => {
-      for (const [i, rawStep] of plan.steps.entries()) {
-        const step: PlainStep = { ...rawStep, title: resolveHandoffText(rawStep.title, handoff.outputs) };
-        const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
-        const label = `${i + 1}-${words}`;
-        try {
-          await runStep(step, { app, agent, browser }, label);
-          const last = i === plan.steps.length - 1;
-          if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) {
-            await settledOnWeb(agent, outcome(step), true);
-          }
-        } catch (err) {
-          if (step.setup && process.env.E2E_OUTPUT) {
-            writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message: (err as Error).message }));
-          }
-          throw err;
-        }
-        if (step.type !== 'screenshot') await app.screenshot(label);
-      }
+      const steps = plan.steps.map((rawStep) => ({ ...rawStep, title: resolveHandoffText(rawStep.title, handoff.outputs) }));
+      await executePlanSteps(steps, { app, agent, browser }, plan);
     },
   );
 } else if (plan) {
   test(`plain-language ${plan.key}`, { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) }, async ({ app, agent, browser }) => {
     await app.open();
-    for (const [i, step] of plan.steps.entries()) {
-      // The screenshot after the step is named after it: "3-open-pricing".
-      const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
-      const label = `${i + 1}-${words}`;
-      try {
-        await runStep(step, { app, agent, browser }, label);
-        const last = i === plan.steps.length - 1;
-        if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) await settledOnWeb(agent, outcome(step), true);
-      } catch (err) {
-        if (step.setup && process.env.E2E_OUTPUT) {
-          writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message: (err as Error).message }));
-        }
-        throw err;
-      }
-      if (step.type !== 'screenshot') await app.screenshot(label);
-    }
+    await executePlanSteps(plan.steps, { app, agent, browser }, plan);
   });
 }

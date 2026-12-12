@@ -21,9 +21,12 @@ export const verifiedFixPolicy = {
   claimTtlMs: 5 * 60_000,
   maxClaimsPerJob: 2,
   maxFiles: 5,
-  maxFileBytes: 200_000,
+  maxExtraMonorepoFiles: 2,
+  maxFileBytes: 2_000_000,
   maxChangedLines: 200,
 } as const;
+
+export type VerifiedFixTargetMode = "PR_HEAD" | "DEFAULT_BRANCH";
 
 export interface VerifiedFixJob {
   readonly id: string;
@@ -31,6 +34,11 @@ export interface VerifiedFixJob {
   readonly project_id: string;
   readonly integration_id: string;
   readonly actor_id: string;
+  readonly bug_id?: string | null;
+  readonly target_mode?: VerifiedFixTargetMode;
+  readonly base_branch?: string | null;
+  readonly base_sha?: string | null;
+  readonly workflow_id?: string | null;
   readonly state: VerifiedFixState;
   readonly failure_code: string | null;
   readonly failed_run_id: string;
@@ -41,8 +49,8 @@ export interface VerifiedFixJob {
   readonly test_hash: string;
   readonly repository_id: string;
   readonly repository_full_name: string;
-  readonly pr_number: number;
-  readonly pr_head_sha: string;
+  readonly pr_number: number | null;
+  readonly pr_head_sha: string | null;
   readonly pr_head_ref: string | null;
   readonly fix_branch: string | null;
   readonly fix_head_sha: string | null;
@@ -64,6 +72,20 @@ export interface VerifiedFixJob {
 
 export interface VerifiedFixPatch {
   readonly files: readonly { readonly path: string; readonly content: string }[];
+}
+
+export interface VerifiedFixHunk {
+  readonly oldText: string;
+  readonly newText: string;
+}
+
+export interface VerifiedFixHunkPatch {
+  readonly format: "hunks";
+  readonly files: readonly {
+    readonly path: string;
+    readonly baseSha256: string;
+    readonly hunks: readonly VerifiedFixHunk[];
+  }[];
 }
 
 /**
@@ -126,24 +148,72 @@ export function isAllowedFixBranch(branch: string): boolean {
 
 const workflowsPathPattern = /(^|\/)\.github\/workflows(\/|$)/i;
 const forbiddenPath = /(^|\/)(\.github|\.git|\.vercel|node_modules)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|vercel\.json)$/i;
+const testFilePathPattern = /(^|\/)(?:__tests__|tests?|e2e)(\/|$)|\.(?:test|spec|e2e)\.[A-Za-z0-9]+$/i;
 
 export function isForbiddenFixPath(rawPath: string): boolean {
   if (typeof rawPath !== "string") return true;
   const normalized = rawPath.replaceAll("\\", "/").replace(/^\.\//, "");
   if (!/^[A-Za-z0-9._\-/]{1,300}$/.test(normalized)) return true;
   if (normalized.startsWith("/") || normalized.split("/").some((part) => part === "" || part === "." || part === "..")) return true;
-  return workflowsPathPattern.test(normalized) || forbiddenPath.test(normalized);
+  return workflowsPathPattern.test(normalized) || forbiddenPath.test(normalized) || testFilePathPattern.test(normalized);
 }
 
 /**
- * Accept only full replacements of files already changed by the PR, bounded in count, size and diff.
- * Rejects any path under .github/workflows/* (or other forbidden paths).
+ * Accept full-file replacements or surgical hunks across PR-changed files (plus up to 2 related
+ * monorepo source files) or DEFAULT_BRANCH source files, bounded in file count, 2 MB max size, and 200 diff lines.
+ */
+export function applyAndValidateHunkPatch(
+  raw: unknown,
+  current: ReadonlyMap<string, string>,
+  options: { readonly targetMode?: VerifiedFixTargetMode; readonly prChangedPaths?: ReadonlySet<string> } = {},
+): { patch: VerifiedFixPatch; changedLines: number; hash: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ValidationError("Patch must be an object");
+  const candidate = raw as { format?: unknown; files?: unknown };
+  if (candidate.format !== "hunks") {
+    return validatePatch(raw, options.prChangedPaths ?? new Set(current.keys()), current, options.targetMode ?? "PR_HEAD");
+  }
+  const files = candidate.files;
+  if (!Array.isArray(files) || files.length < 1 || files.length > verifiedFixPolicy.maxFiles)
+    throw new ValidationError("Patch must change between 1 and 5 files");
+  const materialized: { path: string; content: string }[] = [];
+  for (const entry of files) {
+    if (!entry || typeof entry !== "object") throw new ValidationError("Invalid hunk file entry");
+    const { path, baseSha256, hunks } = entry as { path?: unknown; baseSha256?: unknown; hunks?: unknown };
+    if (typeof path !== "string" || typeof baseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(baseSha256))
+      throw new ValidationError("Hunk entry requires path and baseSha256");
+    if (!Array.isArray(hunks) || hunks.length < 1 || hunks.length > 20)
+      throw new ValidationError("Each file must carry between 1 and 20 hunks");
+    const before = current.get(path);
+    if (before === undefined) throw new ValidationError("Patch target file not found at base revision");
+    const actualSha = createHash("sha256").update(before, "utf8").digest("hex");
+    if (actualSha !== baseSha256) throw new ValidationError("Hunk baseSha256 mismatch");
+    let content = before;
+    for (const hunk of hunks) {
+      if (!hunk || typeof hunk !== "object") throw new ValidationError("Invalid hunk");
+      const { oldText, newText } = hunk as { oldText?: unknown; newText?: unknown };
+      if (typeof oldText !== "string" || typeof newText !== "string" || oldText.length === 0 || oldText === newText)
+        throw new ValidationError("Hunk must replace non-empty oldText with distinct newText");
+      const firstIdx = content.indexOf(oldText);
+      if (firstIdx === -1) throw new ValidationError(`Hunk target text not found in ${path}`);
+      if (content.indexOf(oldText, firstIdx + oldText.length) !== -1)
+        throw new ValidationError(`Hunk target text is ambiguous in ${path}`);
+      content = `${content.slice(0, firstIdx)}${newText}${content.slice(firstIdx + oldText.length)}`;
+    }
+    materialized.push({ path, content });
+  }
+  return validatePatch({ files: materialized }, options.prChangedPaths ?? new Set(current.keys()), current, options.targetMode ?? "PR_HEAD");
+}
+
+/**
+ * Accept only bounded replacements of eligible source files, enforcing file count, 2 MB cap, and 200-line limit.
+ * Rejects any path under .github/workflows/*, secrets/lockfiles, or test files.
  * The Soldier never writes to the repository; the Cloud publishes the accepted bytes.
  */
 export function validatePatch(
   raw: unknown,
   prChangedPaths: ReadonlySet<string>,
   current: ReadonlyMap<string, string>,
+  targetMode: VerifiedFixTargetMode = "PR_HEAD",
 ): { patch: VerifiedFixPatch; changedLines: number; hash: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ValidationError("Patch must be an object");
   const files = (raw as { files?: unknown }).files;
@@ -151,6 +221,7 @@ export function validatePatch(
     throw new ValidationError("Patch must change between 1 and 5 files");
   const seen = new Set<string>();
   let changedLines = 0;
+  let extraMonorepoFiles = 0;
   const out: { path: string; content: string }[] = [];
   for (const file of files) {
     if (!file || typeof file !== "object" || Object.keys(file).sort().join(",") !== "content,path")
@@ -161,13 +232,18 @@ export function validatePatch(
       throw new ValidationError("Patch path is invalid");
     if (workflowsPathPattern.test(path)) throw new ValidationError("Patch may not create, modify, or delete .github/workflows/*");
     if (isForbiddenFixPath(path)) throw new ValidationError("Patch path is not eligible for a fix");
-    if (!prChangedPaths.has(path)) throw new ValidationError("Patch may change only files changed by the pull request");
+    if (targetMode === "PR_HEAD" && !prChangedPaths.has(path)) {
+      extraMonorepoFiles += 1;
+      if (extraMonorepoFiles > verifiedFixPolicy.maxExtraMonorepoFiles) {
+        throw new ValidationError("Patch may touch at most 2 related monorepo files outside PR diff");
+      }
+    }
     if (seen.has(path)) throw new ValidationError("Patch repeats a file");
     seen.add(path);
     if (Buffer.byteLength(content, "utf8") > verifiedFixPolicy.maxFileBytes || content.includes("\u0000"))
       throw new ValidationError("Patch file is too large or binary");
     const before = current.get(path);
-    if (before === undefined) throw new ValidationError("Patch file is absent at the pull request head");
+    if (before === undefined) throw new ValidationError("Patch file is absent at the target revision");
     if (before === content) throw new ValidationError("Patch file is unchanged");
     changedLines += changedLineCount(before, content);
     out.push({ path, content });
@@ -206,17 +282,19 @@ export function draftPrBody(input: {
   const { job, appOrigin, workspaceSlug } = input;
   const run = (id: string) => `${appOrigin}/dashboard/${workspaceSlug}/runs/${id}`;
   const safe = input.rationale.replace(/[\u0000-\u0008\u000b-\u001f]/g, "").slice(0, 1200);
+  const headRef = (job.pr_head_sha ?? job.base_sha ?? "").slice(0, 12);
+  const targetLabel = job.pr_number ? `pull request #${job.pr_number}` : `default branch \`${job.base_branch ?? "main"}\``;
   return [
-    `QA.army Verified Fix Draft PR for #${job.pr_number}.`,
+    `QA.army Verified Fix Draft PR for ${targetLabel}.`,
     "",
     "| | Run | Commit |",
     "| :-- | :-- | :-- |",
-    `| Failed on the pull request preview | [${job.failed_run_id}](${run(job.failed_run_id)}) | \`${job.pr_head_sha.slice(0, 12)}\` |`,
+    `| Failed on the target preview | [${job.failed_run_id}](${run(job.failed_run_id)}) | \`${headRef}\` |`,
     `| Passed on this fix's own preview | [${job.verification_run_id}](${run(job.verification_run_id!)}) | \`${job.fix_head_sha!.slice(0, 12)}\` |`,
     "",
     `Both Runs executed the same frozen Test assertion (Test \`${job.test_id}\`, steps hash \`${job.test_hash.slice(0, 12)}\`). Screenshots, recording and logs are on each Run page.`,
     "",
-    `Change: ${input.changedFiles} file(s), all already changed by this pull request, within the ${verifiedFixPolicy.maxChangedLines}-line minimal-fix limit.`,
+    `Change: ${input.changedFiles} file(s), within the ${verifiedFixPolicy.maxChangedLines}-line minimal-fix limit.`,
     "",
     "Why this fix:",
     "",
