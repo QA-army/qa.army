@@ -133,12 +133,23 @@ async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 
   }
 }
 
+function maybePlaywrightContext(browser: unknown): Parameters<typeof createE2ePerfMemorySensor>[0] {
+  const fn = (browser as { context?: unknown } | null | undefined)?.context;
+  return typeof fn === 'function' ? (fn.call(browser) as Parameters<typeof createE2ePerfMemorySensor>[0]) : undefined;
+}
+
+function safeObservedUrl(browser: unknown): string | undefined {
+  const fn = (browser as { url?: unknown } | null | undefined)?.url;
+  if (typeof fn !== 'function') return undefined;
+  try { return String(fn.call(browser)); } catch { return undefined; }
+}
+
 async function executePlanSteps(
   steps: PlainStep[],
   { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>,
   planInfo: { projectId?: string; continueOnAssertionFailure?: boolean },
 ): Promise<void> {
-  const sensor = await createE2ePerfMemorySensor(browser.context(), browser, planInfo.projectId);
+  const sensor = await createE2ePerfMemorySensor(maybePlaywrightContext(browser), browser, planInfo.projectId);
   const continueOnAssert = planInfo.continueOnAssertionFailure === true;
   const softFailures: string[] = [];
   try {
@@ -168,7 +179,7 @@ async function executePlanSteps(
           stepLabel: step.title,
           status: stepStatus,
           observed: stepObserved,
-          observedUrl: browser.url(),
+          observedUrl: safeObservedUrl(browser),
           screenshotEvidenceId: label,
         });
         if (isAssertion && continueOnAssert) {
@@ -183,7 +194,7 @@ async function executePlanSteps(
         stepLabel: step.title,
         status: stepStatus,
         observed: stepObserved,
-        observedUrl: browser.url(),
+        observedUrl: safeObservedUrl(browser),
         screenshotEvidenceId: label,
       });
       if (step.type !== 'screenshot') await app.screenshot(label);
