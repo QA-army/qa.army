@@ -1,0 +1,553 @@
+// Stateless specialist Midscene vision runner (`qaarmy-midscene`): executes web Tests using
+// `@midscene/web` (`PlaywrightAgent`) over local Chromium or ODR cloud browsers without Bedrock
+// AgentCore or Nova Act. Writes the same `steps.json`, step PNGs, and `video.mp4` contract as `E2eDeviceEngine`.
+import { execFile } from 'node:child_process';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import type { StepResult, TestOutput, TestStep } from '@qa-army-platform/contracts';
+import { chromium, PlaywrightAgent, type Browser, type BrowserContext, type Page } from '@qa-army/runner/midscene';
+import type { DeviceFarm, FarmSession } from '../../devices/farm.ts';
+import { previewBuild } from '../../devices/local-chromium/farm.ts';
+import type { EvidenceFacts } from '../../status/run-status.ts';
+import { type Engine, type EngineContext, EngineError, type EngineResult, type RunJob } from '../engine.ts';
+import type { EvidenceStore } from '../evidence.ts';
+import { VIDEO_FILE } from '../e2e/evidence.ts';
+import { scrubSecrets } from '../e2e/substeps.ts';
+import {
+  STEPS_FILE,
+  toOutputSteps,
+  toStepResults,
+  type StepActivity,
+  type StepStatus,
+  type StepType,
+  type StoredStep,
+  type StoredSteps,
+} from '../steps.ts';
+
+const execFileAsync = promisify(execFile);
+
+export interface MidsceneAgentLike {
+  aiAct(prompt: string, opt?: { abortSignal?: AbortSignal }): Promise<unknown>;
+  aiAssert(assertion: string, msg?: string, opt?: unknown): Promise<unknown>;
+  aiBoolean?(prompt: string, opt?: { abortSignal?: AbortSignal }): Promise<boolean>;
+  destroy(): Promise<void> | void;
+}
+
+export interface MidsceneDeviceEngineOptions {
+  readonly farm: DeviceFarm;
+  readonly evidence: EvidenceStore;
+  readonly workDir: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly backend?: string;
+  readonly ffmpeg?: string;
+  readonly user?: (ref: string) => { email: string; password: string; otp?: string } | undefined;
+  readonly needsUser?: ((job: RunJob) => boolean) | boolean;
+  readonly createAgent?: (page: Page, modelConfig: Record<string, string>) => MidsceneAgentLike;
+  readonly launcher?: Pick<typeof chromium, 'launch' | 'connectOverCDP'>;
+}
+
+export function resolveMidsceneModelConfig(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const apiKey = env.MIDSCENE_MODEL_API_KEY?.trim();
+  const modelName = env.MIDSCENE_MODEL_NAME?.trim();
+  const baseUrl = env.MIDSCENE_MODEL_BASE_URL?.trim();
+  const modelFamily = env.MIDSCENE_MODEL_FAMILY?.trim();
+  if (apiKey && modelName) {
+    return {
+      MIDSCENE_MODEL_API_KEY: apiKey,
+      MIDSCENE_MODEL_NAME: modelName,
+      ...(baseUrl ? { MIDSCENE_MODEL_BASE_URL: baseUrl } : {}),
+      ...(modelFamily ? { MIDSCENE_MODEL_FAMILY: modelFamily } : {}),
+    };
+  }
+
+  const localUrl = env.QA_ARMY_LOCAL_MODEL_URL?.trim();
+  const localName = env.QA_ARMY_LOCAL_MODEL_NAME?.trim();
+  const localFamily = env.QA_ARMY_LOCAL_MODEL_FAMILY?.trim();
+  if (localUrl && localName) {
+    return {
+      MIDSCENE_MODEL_API_KEY: 'local',
+      MIDSCENE_MODEL_BASE_URL: localUrl,
+      MIDSCENE_MODEL_NAME: localName,
+      ...(localFamily ? { MIDSCENE_MODEL_FAMILY: localFamily } : {}),
+    };
+  }
+
+  const geminiKey = env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim();
+  if (geminiKey) {
+    return {
+      MIDSCENE_MODEL_API_KEY: geminiKey,
+      MIDSCENE_MODEL_BASE_URL: baseUrl || 'https://generativelanguage.googleapis.com/v1beta/openai',
+      MIDSCENE_MODEL_NAME: env.MIDSCENE_GEMINI_MODEL?.trim() || modelName || 'gemini-2.5-flash',
+      MIDSCENE_MODEL_FAMILY: modelFamily || 'gemini',
+    };
+  }
+
+  const openaiKey = env.OPENAI_API_KEY?.trim();
+  if (openaiKey && modelName) {
+    return {
+      MIDSCENE_MODEL_API_KEY: openaiKey,
+      ...(env.OPENAI_BASE_URL?.trim() ? { MIDSCENE_MODEL_BASE_URL: env.OPENAI_BASE_URL.trim() } : {}),
+      MIDSCENE_MODEL_NAME: modelName,
+      ...(modelFamily ? { MIDSCENE_MODEL_FAMILY: modelFamily } : {}),
+    };
+  }
+
+  throw new EngineError(
+    'MIDSCENE_MODEL_UNCONFIGURED',
+    'Midscene vision runner requires MIDSCENE_MODEL_API_KEY+MIDSCENE_MODEL_NAME, QA_ARMY_LOCAL_MODEL_*, or GEMINI_API_KEY.',
+    { stage: 'setup', retryable: false },
+  );
+}
+
+function scrubText(value: string, secrets: readonly (string | undefined)[]): string {
+  let out = value;
+  for (const secret of secrets) {
+    if (secret && secret.length > 0) out = out.replaceAll(secret, '[REDACTED]');
+  }
+  return out.slice(0, 1000);
+}
+
+function stepTypeOfPlan(step: TestStep): StepType {
+  if (step.type === 'assert') return 'ASSERT';
+  if (step.type === 'screenshot') return 'SCREENSHOT';
+  return 'ACT';
+}
+
+function parseDirectOpenUrl(title: string, baseTargetUrl: string | null): string | null {
+  const match = /^\s*open\s+(https?:\/\/\S+)\s*\.?$/i.exec(title);
+  if (!match?.[1] || !baseTargetUrl) return null;
+  try {
+    const dest = new URL(match[1]);
+    const allowed = new URL(baseTargetUrl);
+    return dest.origin === allowed.origin ? dest.href : null;
+  } catch {
+    return null;
+  }
+}
+
+async function waitAfterNav(page: Page): Promise<void> {
+  await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
+}
+
+export function isMidsceneInfraError(reason: string): boolean {
+  return /target (page|context|browser).*closed|browser.*closed|cdp|econnrefused|etimedout|enotfound|fetch failed|rate limit|quota|\b(401|403|429|500|502|503|504)\b|api key|unauthorized/i.test(
+    reason,
+  );
+}
+
+export class MidsceneDeviceEngine implements Engine {
+  readonly name = 'midscene-playwright';
+  readonly #o: MidsceneDeviceEngineOptions;
+
+  constructor(options: MidsceneDeviceEngineOptions) {
+    this.#o = options;
+  }
+
+  async preflight(): Promise<void> {
+    resolveMidsceneModelConfig(this.#o.env ?? process.env);
+    await this.#o.farm.preflight?.();
+  }
+
+  async sweep(runId: string): Promise<void> {
+    await this.#o.farm.sweep(runId);
+  }
+
+  async execute(job: RunJob, context: EngineContext): Promise<EngineResult> {
+    if (job.platform !== 'web') {
+      throw new EngineError('PLATFORM_UNSUPPORTED', `Midscene runner supports web runs only (got ${job.platform})`, {
+        stage: 'dispatch',
+      });
+    }
+    const env = this.#o.env ?? process.env;
+    const modelConfig = resolveMidsceneModelConfig(env);
+    const needUser =
+      typeof this.#o.needsUser === 'function'
+        ? this.#o.needsUser(job)
+        : this.#o.needsUser !== false &&
+          (Boolean(job.e2e) || [...(job.setup ?? []), ...job.steps].some((s) => !s.disabled && s.type === 'login'));
+    const user = needUser && context.userRef && this.#o.user ? this.#o.user(context.userRef) : undefined;
+    if (needUser && !user) {
+      throw new EngineError('TEST_USER_UNAVAILABLE', 'No Test Account credentials were provisioned for this Midscene run', {
+        stage: 'setup',
+      });
+    }
+
+    const session: FarmSession = await this.#o.farm.prepare(job, previewBuild(job));
+    const device = session.device;
+    const backend = this.#o.backend ?? 'PR preview';
+    const attemptStartedMs = Date.now();
+    const attemptDir = join(this.#o.workDir, 'midscene', job.runId, `attempt-${context.attempt ?? 1}-${attemptStartedMs}`);
+    const videoDir = join(attemptDir, 'video');
+    await mkdir(videoDir, { recursive: true });
+
+    const secrets = [
+      user?.password,
+      user?.otp,
+      user?.email,
+      session.env.QAARMY_VERCEL_BYPASS_SECRET,
+      session.env.QAARMY_CDP_ENDPOINT,
+    ];
+
+    const buildFacts = { app: 'web', appId: 'web', displayVersion: 'preview', buildVersion: '0', createTime: new Date(0).toISOString() };
+    const facts = (modelCalls: number): EvidenceFacts => ({
+      mocked: { backend: session.network ? null : false, device: device.kind !== 'real', data: false },
+      mockedDetail: device.kind !== 'real' ? [`device: ${device.provider} ${device.kind}`] : [],
+      retries: 0,
+      modelCalls,
+    });
+
+    await context.record?.({
+      facts: facts(0),
+      input: {
+        plainLanguage: true,
+        ...(job.setup?.length ? { setup: job.setup } : {}),
+        device: { provider: device.provider, name: device.name, os: device.os, kind: device.kind },
+        ...(session.network ? { network: session.network } : {}),
+        build: { ...buildFacts, appUrl: session.appRef },
+        backend,
+      },
+    });
+
+    const launcher = this.#o.launcher ?? chromium;
+    const bypassSecret = session.env.QAARMY_VERCEL_BYPASS_SECRET;
+    const cdpEndpoint = session.env.QAARMY_CDP_ENDPOINT;
+    const extraHTTPHeaders = bypassSecret ? { 'x-vercel-protection-bypass': bypassSecret } : undefined;
+
+    let browser: Browser | undefined;
+    let browserContext: BrowserContext | undefined;
+    let agent: MidsceneAgentLike | undefined;
+    let modelCalls = 0;
+    const stepPngBuffers: Buffer[] = [];
+    const storedSteps: StoredStep[] = [];
+    let haltedFailure: string | null = null;
+
+    try {
+      context.signal.throwIfAborted();
+      if (cdpEndpoint) {
+        browser = await launcher.connectOverCDP(cdpEndpoint);
+        browserContext = await browser.newContext({
+          viewport: { width: 1440, height: 900 },
+          ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
+        });
+      } else {
+        browser = await launcher.launch({ headless: true });
+        browserContext = await browser.newContext({
+          viewport: { width: 1440, height: 900 },
+          recordVideo: { dir: videoDir, size: { width: 800, height: 450 } },
+          ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
+        });
+      }
+      const page = await browserContext.newPage();
+      agent = this.#o.createAgent
+        ? this.#o.createAgent(page, modelConfig)
+        : (new PlaywrightAgent(page, {
+            modelConfig: modelConfig as never,
+            generateReport: false,
+            autoPrintReportMsg: false,
+            cache: false,
+            replanningCycleLimit: 12,
+          }) as unknown as MidsceneAgentLike);
+
+      const plannedSteps: readonly TestStep[] = [...(job.setup ?? []), ...job.steps];
+      let stoppedExecution = false;
+
+      for (const [index, step] of plannedSteps.entries()) {
+        const position = index + 1;
+        const type = stepTypeOfPlan(step);
+        const title = step.title?.trim() || `Step ${position}`;
+
+        if (step.disabled) {
+          storedSteps.push({
+            position,
+            type,
+            command: step.type,
+            title,
+            summary: 'Disabled saved Test step was skipped.',
+            status: 'SKIPPED',
+            startedAtMs: null,
+            durationMs: 0,
+            activities: [],
+            screenshot: null,
+            failureScreenshot: null,
+            evidence: [],
+          });
+          continue;
+        }
+
+        if (stoppedExecution) {
+          storedSteps.push({
+            position,
+            type,
+            command: step.type,
+            title,
+            summary: 'Skipped after an earlier step stopped the Run.',
+            status: 'SKIPPED',
+            startedAtMs: null,
+            durationMs: 0,
+            activities: [],
+            screenshot: null,
+            failureScreenshot: null,
+            evidence: [],
+          });
+          continue;
+        }
+
+        context.signal.throwIfAborted();
+        context.onProgress?.(`Midscene step ${position}/${plannedSteps.length}: ${title.slice(0, 80)}`);
+        const startedAtMs = Date.now();
+        let status: StepStatus = 'PASSED';
+        let summary = title;
+        const activities: StepActivity[] = [];
+        const evidenceNames: string[] = [];
+        let screenshotName: string | null = null;
+        let failureScreenshotName: string | null = null;
+
+        try {
+          if (step.type === 'login') {
+            if (page.url() === 'about:blank' && job.targetUrl) {
+              await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+              await waitAfterNav(page);
+            }
+            if (!user) throw new EngineError('TEST_USER_UNAVAILABLE', 'Missing credentials for login step', { stage: 'execute' });
+            modelCalls++;
+            await agent.aiAct(
+              `Sign in using email "${user.email}" and password "${user.password}". Click Sign in / Log in / Continue when filled.`,
+              { abortSignal: context.signal },
+            );
+            await waitAfterNav(page);
+            const rawShot = await page.screenshot({ type: 'png' });
+            stepPngBuffers.push(rawShot);
+            screenshotName = `step-${position}-1.png`;
+            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            evidenceNames.push(screenshotName);
+            summary = 'Signed in with managed Test Account.';
+          } else if (step.type === 'screenshot') {
+            if (page.url() === 'about:blank' && job.targetUrl) {
+              await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+              await waitAfterNav(page);
+            }
+            const rawShot = await page.screenshot({ type: 'png' });
+            stepPngBuffers.push(rawShot);
+            screenshotName = `step-${position}-1.png`;
+            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            evidenceNames.push(screenshotName);
+            summary = title || 'Captured screenshot.';
+          } else if (step.type === 'assert') {
+            if (page.url() === 'about:blank' && job.targetUrl) {
+              await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+              await waitAfterNav(page);
+            }
+            const rawShot = await page.screenshot({ type: 'png' });
+            stepPngBuffers.push(rawShot);
+            screenshotName = `step-${position}-judged.png`;
+            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            evidenceNames.push(screenshotName);
+
+            modelCalls++;
+            let matched = false;
+            let judgeReason = '';
+            try {
+              if (agent.aiBoolean) {
+                matched = await agent.aiBoolean(title, { abortSignal: context.signal });
+                judgeReason = matched ? 'Assertion verified visually by Midscene.' : `Assertion failed visually: ${title}`;
+              } else {
+                await agent.aiAssert(title, undefined, { abortSignal: context.signal });
+                matched = true;
+                judgeReason = 'Assertion verified visually by Midscene.';
+              }
+            } catch (assertErr) {
+              if (context.signal.aborted) throw assertErr;
+              const rawMsg = assertErr instanceof Error ? assertErr.message : String(assertErr);
+              if (isMidsceneInfraError(rawMsg)) throw assertErr;
+              matched = false;
+              judgeReason = scrubText(rawMsg, secrets);
+            }
+
+            status = matched ? 'PASSED' : 'FAILED';
+            if (!matched) {
+              failureScreenshotName = screenshotName;
+              stoppedExecution = true;
+              haltedFailure = judgeReason || title;
+            }
+            summary = matched ? title : haltedFailure!;
+            activities.push({
+              kind: 'assertion',
+              type: 'ASSERT',
+              command: 'midscene.aiAssert',
+              summary: scrubText(title, secrets),
+              expectation: scrubText(title, secrets),
+              reason: scrubText(judgeReason, secrets),
+              status,
+              startedAtMs,
+              durationMs: Math.max(0, Date.now() - startedAtMs),
+            });
+          } else {
+            const directUrl = parseDirectOpenUrl(title, job.targetUrl);
+            if (directUrl) {
+              await page.goto(directUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+              await waitAfterNav(page);
+            } else {
+              if (page.url() === 'about:blank' && job.targetUrl) {
+                await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+                await waitAfterNav(page);
+              }
+              modelCalls++;
+              await agent.aiAct(title, { abortSignal: context.signal });
+              await waitAfterNav(page);
+            }
+            const rawShot = await page.screenshot({ type: 'png' });
+            stepPngBuffers.push(rawShot);
+            screenshotName = `step-${position}-1.png`;
+            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            evidenceNames.push(screenshotName);
+            activities.push({
+              kind: 'action',
+              type: directUrl ? 'NAVIGATE' : 'CLICK',
+              command: directUrl ? 'page.goto' : 'midscene.aiAct',
+              summary: scrubText(title, secrets),
+              status: 'PASSED',
+              startedAtMs,
+              durationMs: Math.max(0, Date.now() - startedAtMs),
+            });
+          }
+        } catch (stepErr) {
+          if (context.signal.aborted) {
+            throw new EngineError('CANCELLED', 'The run was cancelled', { stage: 'execute' });
+          }
+          const reason = scrubText(stepErr instanceof Error ? stepErr.message : String(stepErr), secrets);
+          const failShot = await page.screenshot({ type: 'png' }).catch(() => null);
+          if (failShot) {
+            stepPngBuffers.push(failShot);
+            failureScreenshotName = `step-${position}-error-1.png`;
+            await this.#o.evidence.put(job.teamId, job.runId, failureScreenshotName, failShot, { mediaType: 'image/png' });
+            evidenceNames.push(failureScreenshotName);
+            screenshotName ??= failureScreenshotName;
+          }
+          if (isMidsceneInfraError(reason)) {
+            throw new EngineError('MIDSCENE_INFRA_ERROR', `Step ${position} infra error: ${reason}`, {
+              stage: 'execute',
+              retryable: true,
+            });
+          }
+          status = 'FAILED';
+          stoppedExecution = true;
+          haltedFailure = reason;
+          summary = reason;
+        }
+
+        const durationMs = Math.max(0, Date.now() - startedAtMs);
+        storedSteps.push({
+          position,
+          type,
+          command: step.type,
+          title: scrubText(title, secrets),
+          summary: scrubText(summary, secrets),
+          status,
+          startedAtMs,
+          durationMs,
+          activities: scrubSecrets(activities, secrets),
+          screenshot: screenshotName,
+          failureScreenshot: failureScreenshotName,
+          evidence: evidenceNames,
+        });
+      }
+
+      // Close Playwright resources before transcoding WebM -> video.mp4 so the recording flushes completely.
+      await Promise.resolve(agent?.destroy()).catch(() => {});
+      agent = undefined;
+      await browserContext.close().catch(() => {});
+      browserContext = undefined;
+      await browser.close().catch(() => {});
+      browser = undefined;
+
+      await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
+      const stepsDoc: StoredSteps = {
+        version: 1,
+        flow: `midscene:${job.testId ?? job.runId}`,
+        steps: storedSteps,
+        ...(context.attempt ? { attempt: context.attempt } : {}),
+        verdict: true,
+      };
+      await this.#o.evidence.put(
+        job.teamId,
+        job.runId,
+        STEPS_FILE,
+        new TextEncoder().encode(JSON.stringify(stepsDoc)),
+        { mediaType: 'application/json' },
+      );
+
+      await context.record?.({ facts: facts(modelCalls) });
+      const verdict = haltedFailure ? 'FAILED' : 'PASS';
+      const stepResults: StepResult[] = toStepResults(storedSteps, haltedFailure);
+      for (const stepResult of stepResults) await context.onStepResult(stepResult);
+
+      const where = `on ${backend} (Midscene PlaywrightAgent, ${device.name}, ${device.os})`;
+      const output: TestOutput = {
+        featureName: job.testTitle,
+        result: verdict,
+        description: verdict === 'PASS' ? `Passed ${where}` : `${haltedFailure ?? verdict} ${where}`,
+        screenshots: [],
+        issues: [],
+        steps: toOutputSteps(storedSteps, haltedFailure),
+      };
+      return { output, stepResults };
+    } finally {
+      await Promise.resolve(agent?.destroy()).catch(() => {});
+      await browserContext?.close().catch(() => {});
+      await browser?.close().catch(() => {});
+      await rm(attemptDir, { recursive: true, force: true }).catch(() => {});
+      await this.#o.farm.sweep(job.runId).catch(() => {});
+    }
+  }
+
+  async #persistReplay(
+    job: RunJob,
+    attemptDir: string,
+    videoDir: string,
+    stepPngs: readonly Buffer[],
+    context: EngineContext,
+  ): Promise<void> {
+    const ffmpeg = this.#o.ffmpeg ?? 'ffmpeg';
+    const mp4Path = join(attemptDir, 'replay.mp4');
+    const videoFiles = (await readdir(videoDir).catch(() => [] as string[])).filter((f) => f.endsWith('.webm'));
+    const webmPath = videoFiles[0] ? join(videoDir, videoFiles[0]) : null;
+    const webmSize = webmPath ? await stat(webmPath).then((s) => s.size, () => 0) : 0;
+
+    if (webmPath && webmSize > 0) {
+      await execFileAsync(
+        ffmpeg,
+        ['-y', '-loglevel', 'error', '-i', webmPath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4Path],
+        { timeout: 120_000, signal: context.signal },
+      ).catch(() => {});
+    } else if (stepPngs.length > 0) {
+      const framesDir = join(attemptDir, 'frames');
+      await mkdir(framesDir, { recursive: true });
+      const lines: string[] = [];
+      for (const [idx, buf] of stepPngs.entries()) {
+        const frame = join(framesDir, `frame-${idx}.png`);
+        await writeFile(frame, buf);
+        lines.push(`file '${frame.replace(/'/g, "'\\''")}'`, 'duration 1.5');
+      }
+      const last = join(framesDir, `frame-${stepPngs.length - 1}.png`);
+      lines.push(`file '${last.replace(/'/g, "'\\''")}'`);
+      const concat = join(attemptDir, 'concat.txt');
+      await writeFile(concat, `${lines.join('\n')}\n`, 'utf8');
+      await execFileAsync(
+        ffmpeg,
+        ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', concat, '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4Path],
+        { timeout: 120_000, signal: context.signal },
+      ).catch(() => {});
+    }
+
+    const mp4Bytes = await readFile(mp4Path).catch(() => null);
+    if (mp4Bytes && mp4Bytes.byteLength > 0) {
+      await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
+      const items = await this.#o.evidence.list(job.teamId, job.runId);
+      const saved = items.find((i) => i.name === VIDEO_FILE);
+      if (saved?.sha256 && context.attempt) {
+        await context.record?.({ externalRef: { recording: { attempt: context.attempt, sha256: saved.sha256 } } });
+      }
+    }
+  }
+}

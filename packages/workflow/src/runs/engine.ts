@@ -35,6 +35,8 @@ export interface RunJob {
   targetUrl: string | null;
   appId?: string;
   projectEnvironmentId?: string;
+  /** Optional specialist runner selection ('e2e' default, or 'midscene' stateless vision runner). */
+  runner?: 'e2e' | 'midscene';
   /** The test's settings.e2e, shape-checked only. The e2e engine validates it; other engines ignore it. */
   e2e?: E2eBinding;
   /**

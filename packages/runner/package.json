@@ -10,7 +10,8 @@
     "./registry": "./registry.js",
     "./odr-cloud-pool": "./odr-cloud-pool.js",
     "./e2e-cache": "./e2e-cache.js",
-    "./perf-memory-sensor": "./perf-memory-sensor.js"
+    "./perf-memory-sensor": "./perf-memory-sensor.js",
+    "./midscene": "./midscene.js"
   },
   "scripts": { "verify:runner": "node verify.mjs" },
   "dependencies": {

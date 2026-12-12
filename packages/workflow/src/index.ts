@@ -177,3 +177,11 @@ export {
   substepsOf,
   toSubstepPayload,
 } from './runs/e2e/substeps.ts';
+export {
+  MidsceneDeviceEngine,
+  resolveMidsceneModelConfig,
+} from './runs/midscene/engine.ts';
+export type {
+  MidsceneAgentLike,
+  MidsceneDeviceEngineOptions,
+} from './runs/midscene/engine.ts';
