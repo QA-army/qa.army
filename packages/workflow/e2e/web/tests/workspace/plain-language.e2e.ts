@@ -31,7 +31,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
-import { createE2ePerfMemorySensor } from '../../lib/perf-memory-sensor.ts';
+import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import {
   continuationTokenFor,
   intentIdFor,
@@ -138,10 +138,15 @@ function maybePlaywrightContext(browser: unknown): Parameters<typeof createE2ePe
   return typeof fn === 'function' ? (fn.call(browser) as Parameters<typeof createE2ePerfMemorySensor>[0]) : undefined;
 }
 
-function safeObservedUrl(browser: unknown): string | undefined {
+async function safeObservedUrl(browser: unknown): Promise<string | undefined> {
   const fn = (browser as { url?: unknown } | null | undefined)?.url;
   if (typeof fn !== 'function') return undefined;
-  try { return String(fn.call(browser)); } catch { return undefined; }
+  try {
+    const value = await fn.call(browser);
+    return value === undefined || value === null ? undefined : String(value);
+  } catch {
+    return undefined;
+  }
 }
 
 async function executePlanSteps(
@@ -179,7 +184,7 @@ async function executePlanSteps(
           stepLabel: step.title,
           status: stepStatus,
           observed: stepObserved,
-          observedUrl: safeObservedUrl(browser),
+          observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(browser),
           screenshotEvidenceId: label,
         });
         if (isAssertion && continueOnAssert) {
@@ -194,7 +199,7 @@ async function executePlanSteps(
         stepLabel: step.title,
         status: stepStatus,
         observed: stepObserved,
-        observedUrl: safeObservedUrl(browser),
+        observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(browser),
         screenshotEvidenceId: label,
       });
       if (step.type !== 'screenshot') await app.screenshot(label);
