@@ -24,9 +24,9 @@
     allowCloudFix = true,
   }: {
     adapter: BugsWorkbenchAdapter;
-    initialBugId?: string | null;
-    initialSelectedBugId?: string | null;
-    allowCloudFix?: boolean;
+    initialBugId?: string | null | undefined;
+    initialSelectedBugId?: string | null | undefined;
+    allowCloudFix?: boolean | undefined;
   } = $props();
 
   let activeTab = $state<BugTabFilter>("triage");

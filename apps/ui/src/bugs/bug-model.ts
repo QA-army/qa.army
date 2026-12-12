@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
-import type { Schemas } from "../lib/api";
+import type { components } from "@qa-army/contracts";
+
+type Schemas = components["schemas"];
 
 export type BugKind = Schemas["BugKind"];
 export type BugCategory = Schemas["BugCategory"];
@@ -18,12 +20,12 @@ export type ProjectBugSettings = Schemas["ProjectBugSettings"];
 export type BugTabFilter = "triage" | "open" | "draft_pr" | "resolved";
 
 export interface BugsWorkbenchAdapter {
-  listBugs(filters?: { stateGroup?: BugStateGroup; category?: BugCategory; severity?: BugSeverity }): Promise<ProjectBugList & { readonly settings?: ProjectBugSettings }>;
-  getBug(bugId: string): Promise<ProjectBugDetail & { readonly settings?: ProjectBugSettings }>;
+  listBugs(filters?: { stateGroup?: BugStateGroup | undefined; category?: BugCategory | undefined; severity?: BugSeverity | undefined }): Promise<ProjectBugList & { readonly settings?: ProjectBugSettings | undefined }>;
+  getBug(bugId: string): Promise<ProjectBugDetail & { readonly settings?: ProjectBugSettings | undefined }>;
   triageBug(bugId: string, input: ProjectBugTriageInput): Promise<ProjectBug>;
-  dispatchFix(bugId: string, targetMode?: "PR_HEAD" | "DEFAULT_BRANCH"): Promise<ProjectBugFixResponse>;
-  updateSettings?: (settings: ProjectBugSettings) => Promise<ProjectBugSettings>;
-  openRun?: (runId: string, replayOffsetMs?: number) => void;
+  dispatchFix(bugId: string, targetMode?: "PR_HEAD" | "DEFAULT_BRANCH" | undefined): Promise<ProjectBugFixResponse>;
+  updateSettings?: ((settings: ProjectBugSettings) => Promise<ProjectBugSettings>) | undefined;
+  openRun?: ((runId: string, replayOffsetMs?: number | undefined) => void) | undefined;
 }
 
 export function formatOffset(ms?: number | null): string {
