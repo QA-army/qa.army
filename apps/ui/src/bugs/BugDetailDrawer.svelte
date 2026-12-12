@@ -13,13 +13,13 @@
     onOpenRun,
   }: {
     detail: ProjectBugDetail;
-    busy?: boolean;
-    allowCloudFix?: boolean;
-    statusMessage?: string;
+    busy?: boolean | undefined;
+    allowCloudFix?: boolean | undefined;
+    statusMessage?: string | undefined;
     onClose: () => void;
     onTriage: (bugId: string, input: ProjectBugTriageInput) => Promise<void>;
     onDispatchFix: (bug: ProjectBug) => Promise<void>;
-    onOpenRun?: (runId: string, replayOffsetMs?: number) => void;
+    onOpenRun?: ((runId: string, replayOffsetMs?: number | undefined) => void) | undefined;
   } = $props();
 
   let bug = $derived(detail.bug);
