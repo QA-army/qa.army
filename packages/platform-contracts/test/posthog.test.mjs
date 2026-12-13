@@ -13,11 +13,14 @@ import {
 
 test('scrubPostHogExcerpt strips emails, bearer tokens, JWTs, PostHog keys, and secret assignments within 4000 chars', () => {
   const fakeStripe = ['sk', 'live', 'sampleValue987654'].join('_');
+  const fakeAnthropic = ['sk', 'ant', 'api03', 'sampleSecret123456'].join('-');
+  const fakeOpenAi = ['sk', 'proj', 'sampleSecret123456'].join('-');
   const fakeJwt = ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'signature123'].join('.');
   const fakePhKey = ['phc', 'abc123def456ghi789'].join('_');
   const secretHeavy = [
     'User alice.smith@acme.example failed checkout',
     `Authorization: Bearer ${fakeStripe}`,
+    `LLM keys ${fakeAnthropic} and ${fakeOpenAi}`,
     `JWT ${fakeJwt}`,
     `Project key ${fakePhKey} and ${['api_key', 'supersecret999'].join('=')}`,
     ['password', '"MyPassword123!"'].join('='),
@@ -28,12 +31,15 @@ test('scrubPostHogExcerpt strips emails, bearer tokens, JWTs, PostHog keys, and 
   assert.ok(scrubbed.length <= POSTHOG_MAX_EXCERPT_CHARS);
   assert.ok(!scrubbed.includes('alice.smith@acme.example'));
   assert.ok(!scrubbed.includes(fakeStripe));
+  assert.ok(!scrubbed.includes(fakeAnthropic));
+  assert.ok(!scrubbed.includes(fakeOpenAi));
   assert.ok(!scrubbed.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'));
   assert.ok(!scrubbed.includes(fakePhKey));
   assert.ok(!scrubbed.includes('supersecret999'));
   assert.ok(!scrubbed.includes('MyPassword123!'));
   assert.match(scrubbed, /\[redacted-email\]/);
   assert.match(scrubbed, /\[redacted-jwt\]/);
+  assert.match(scrubbed, /\[REDACTED_KEY\]/);
 });
 
 test('normalizePostHogErrorIssue handles Error Tracking issues and $exception events deterministically', () => {

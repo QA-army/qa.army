@@ -15,6 +15,7 @@ export interface ScoutSignalItem {
   readonly surface: 'web' | 'android' | 'ios';
   readonly message: string;
   readonly startRoute?: string;
+  readonly routePath?: string;
   readonly signalKind?: string;
   readonly fingerprint?: string;
   readonly metadata?: Readonly<Record<string, unknown>>;
@@ -55,7 +56,7 @@ export async function RunScoutWorkflow(signal: ScoutSignalItem): Promise<Discove
     targetUrl: signal.targetUrl,
     surface: signal.surface,
     goal: `Reproduce and investigate live signal: ${signal.message.slice(0, 1000)}`,
-    ...(signal.startRoute ? { startRoute: signal.startRoute } : {}),
+    ...(signal.startRoute || signal.routePath ? { startRoute: signal.startRoute ?? signal.routePath } : {}),
     mode: 'read-only',
     maxSteps: 6,
     timeoutMs: 300_000,

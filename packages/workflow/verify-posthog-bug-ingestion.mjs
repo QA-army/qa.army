@@ -389,6 +389,17 @@ test('CONTROL_QUEUE registers scoutActivities, bugHuntActivities, and onBugCandi
                   signalKind: 'ERROR_TRACKING',
                   fingerprint: bugPacket.fingerprint,
                 },
+                {
+                  signalId: 'sig_ph_2',
+                  workspaceId: input.workspaceId,
+                  projectId: 'prj-1',
+                  targetUrl: 'https://app.example.com',
+                  surface: 'web',
+                  message: 'Rage click on billing invoices',
+                  routePath: '/billing/invoices',
+                  signalKind: 'RAGE_CLICK',
+                  fingerprint: bugPacket.fingerprint,
+                },
               ],
             };
           },
@@ -542,11 +553,14 @@ test('CONTROL_QUEUE registers scoutActivities, bugHuntActivities, and onBugCandi
         },
       ],
     });
-    assert.deepEqual(scoutRes, { dispatched: 1, succeeded: 1 });
+    assert.deepEqual(scoutRes, { dispatched: 2, succeeded: 2 });
     assert.ok(trace.includes('soldier_acquire:scout-sig_ph_1:/checkout?step=2'));
+    assert.ok(trace.includes('soldier_acquire:scout-sig_ph_2:/billing/invoices'));
     assert.ok(trace.includes('discovery_complete:scout-sig_ph_1'));
+    assert.ok(trace.includes('discovery_complete:scout-sig_ph_2'));
     assert.ok(trace.includes('bug_candidates:DISCOVERY:scout-sig_ph_1:1'));
     assert.ok(trace.includes('scout_outcome:sig_ph_1:1:1'));
+    assert.ok(trace.includes('scout_outcome:sig_ph_2:1:1'));
 
     const huntRes = await client.execute(BUG_HUNT_WORKFLOW_TYPE, {
       taskQueue: CONTROL_QUEUE,

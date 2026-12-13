@@ -92,6 +92,7 @@ const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g;
 const POSTHOG_TOKEN_PATTERN = /\bph[cxs]_[A-Za-z0-9_-]{8,}\b/gi;
 const VENDOR_KEY_PATTERN = /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16})\b/g;
+const DASH_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
 const SENSITIVE_QUERY_PARAM_PATTERN =
   /([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|pwd|auth|code|session|session_id|signature|sig|email)=)[^&\s"'<>]+/gi;
 const SECRET_ASSIGNMENT_PATTERN =
@@ -141,6 +142,7 @@ export function scrubPostHogExcerpt(raw: string, maxLen = POSTHOG_MAX_EXCERPT_CH
     .replace(JWT_PATTERN, '[redacted-jwt]')
     .replace(POSTHOG_TOKEN_PATTERN, '[redacted-token]')
     .replace(VENDOR_KEY_PATTERN, '[redacted-token]')
+    .replace(DASH_KEY_PATTERN, '[REDACTED_KEY]')
     .replace(SENSITIVE_QUERY_PARAM_PATTERN, '$1[redacted]')
     .replace(SECRET_ASSIGNMENT_PATTERN, (match, quote: string, name: string, sep: string, value: string) => {
       if (NOT_SECRET_LITERAL.test(value)) return match;
