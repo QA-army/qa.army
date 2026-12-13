@@ -39,7 +39,8 @@ test('scrubPostHogExcerpt strips emails, bearer tokens, JWTs, PostHog keys, and 
   assert.ok(!scrubbed.includes('MyPassword123!'));
   assert.match(scrubbed, /\[redacted-email\]/);
   assert.match(scrubbed, /\[redacted-jwt\]/);
-  assert.match(scrubbed, /\[REDACTED_KEY\]/);
+  assert.match(scrubbed, /\[redacted-token\]/);
+  assert.ok(!scrubbed.includes('[REDACTED_KEY]'));
 });
 
 test('normalizePostHogErrorIssue handles Error Tracking issues and $exception events deterministically', () => {

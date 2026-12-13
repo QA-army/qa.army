@@ -142,7 +142,7 @@ export function scrubPostHogExcerpt(raw: string, maxLen = POSTHOG_MAX_EXCERPT_CH
     .replace(JWT_PATTERN, '[redacted-jwt]')
     .replace(POSTHOG_TOKEN_PATTERN, '[redacted-token]')
     .replace(VENDOR_KEY_PATTERN, '[redacted-token]')
-    .replace(DASH_KEY_PATTERN, '[REDACTED_KEY]')
+    .replace(DASH_KEY_PATTERN, '[redacted-token]')
     .replace(SENSITIVE_QUERY_PARAM_PATTERN, '$1[redacted]')
     .replace(SECRET_ASSIGNMENT_PATTERN, (match, quote: string, name: string, sep: string, value: string) => {
       if (NOT_SECRET_LITERAL.test(value)) return match;
