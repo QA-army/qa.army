@@ -3,8 +3,18 @@
 // streams live `#39`-compatible substeps over stderr (`@@QAARMY_SUBSTEP@@ `),
 // parses `report.json` (`run.explore` + `run.results[].attempts[].steps`), stores evidence,
 // and sweeps child processes on release.
+import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type {
+  BugCategory,
+  BugEvidencePacket,
+  BugKind,
+  BugMemoryMetrics,
+  BugPerformanceMetrics,
+  BugSeverity,
+} from '@qa-army-platform/contracts/posthog';
+import { normalizePostHogRoutePath } from '@qa-army-platform/contracts/posthog';
 import { Context } from '@temporalio/activity';
 import type { DeviceFarm, FarmSession } from '../../devices/farm.ts';
 import {
@@ -25,10 +35,10 @@ import type {
   ObservedExploreStep,
 } from '../../temporal/discovery-run.ts';
 import { EngineError } from '../engine.ts';
-import type { EvidenceStore } from '../evidence.ts';
-import { AI_TRACE_FILE } from './evidence.ts';
+import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, STEP_TELEMETRY_FILE } from './evidence.ts';
 import type { ReportStep } from './report.ts';
-import { scrubSecrets, substepsOf, toSubstepPayload } from './substeps.ts';
+import { emailPatterns, scrubSecrets, scrubText, secretPatterns, substepsOf, toSubstepPayload } from './substeps.ts';
 import { DEFAULT_GRACE_MS, type SpawnRunner, spawnRunner } from './suite-engine.ts';
 
 export const LIVE_SUBSTEP_PREFIX = '@@QAARMY_SUBSTEP@@ ';
@@ -79,6 +89,19 @@ export interface ExploreEngineDeps {
   graceMs?: number;
   onSubstep?: (event: ExploreSubstepEvent) => void | Promise<void>;
   resolvePreviewHeaders?: PreviewHeaderResolver;
+  onDiscoveryComplete?: (input: {
+    exploreRunId: string;
+    workspaceId: string;
+    projectId: string;
+    result: DiscoveryExecutionResult;
+  }) => Promise<void>;
+  onBugCandidates?: (input: {
+    workspaceId: string;
+    projectId: string;
+    source: 'HUNT' | 'DISCOVERY';
+    runId?: string;
+    bugCandidates: readonly BugEvidencePacket[];
+  }) => Promise<void>;
 }
 
 interface RawExploreReport {
@@ -234,14 +257,14 @@ export function resolveExploreStartUrl(targetUrl: string, startRoute?: string): 
   if (base.protocol !== 'http:' && base.protocol !== 'https:') {
     throw new EngineError('TARGET_URL_INVALID', 'Explore targetUrl must use http or https', { stage: 'dispatch' });
   }
-  if (!startRoute) return base.href;
+  if (!startRoute || !startRoute.trim()) return base.href;
   const trimmed = startRoute.trim();
   if (!trimmed.startsWith('/')) {
-    throw new EngineError('EXPLORE_ROUTE_INVALID', `startRoute must be relative to targetUrl (got ${trimmed})`, { stage: 'dispatch' });
+    throw new EngineError('ORIGIN_POLICY_BLOCKED', `startRoute must be relative to targetUrl (got ${trimmed})`, { stage: 'dispatch' });
   }
   const resolved = new URL(trimmed, base);
   if (resolved.origin !== base.origin) {
-    throw new EngineError('EXPLORE_ROUTE_INVALID', 'startRoute must stay on the target origin', { stage: 'dispatch' });
+    throw new EngineError('ORIGIN_POLICY_BLOCKED', 'startRoute must stay on the target origin', { stage: 'dispatch' });
   }
   return resolved.href;
 }
@@ -371,10 +394,238 @@ function matchReportStep(
   return undefined;
 }
 
+const VALID_BUG_KINDS: ReadonlySet<string> = new Set([
+  'ASSERTION_FAILED',
+  'HTTP_5XX',
+  'UNCAUGHT_EXCEPTION',
+  'LATENCY_REGRESSION',
+  'MEMORY_REGRESSION',
+  'LAYOUT_INSTABILITY',
+  'EXPLORE_FINDING',
+  'PERSONA_AUDIT',
+]);
+const VALID_BUG_CATEGORIES: ReadonlySet<string> = new Set(['FUNCTIONAL', 'LATENCY_CPU', 'MEMORY', 'CONSOLE_5XX']);
+const VALID_BUG_SEVERITIES: ReadonlySet<string> = new Set(['P0', 'P1', 'P2', 'P3']);
+const EVIDENCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
+
+function scrubBugText(text: string, secrets: readonly (string | undefined)[]): string {
+  const patterns = [...secretPatterns(secrets), ...emailPatterns(secrets[2])];
+  const redacted = redactLogLine(text);
+  return patterns.length > 0 ? scrubText(redacted, patterns) : redacted;
+}
+
+function severityForExploreFinding(severity: 1 | 2 | 3 | 4 | 5): BugSeverity {
+  if (severity <= 1) return 'P0';
+  if (severity === 2) return 'P1';
+  if (severity === 3) return 'P2';
+  return 'P3';
+}
+
+function deterministicBugFingerprint(projectId: string | undefined, kind: BugKind, observedUrlPath: string, signature: string): string {
+  return createHash('sha256')
+    .update(`${projectId || 'default'}::${kind}::${observedUrlPath}::${signature.slice(0, 240)}`)
+    .digest('hex');
+}
+
+function pickPerformance(raw: unknown): BugPerformanceMetrics | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: BugPerformanceMetrics = {};
+  if (typeof r.inpMs === 'number' && Number.isFinite(r.inpMs) && r.inpMs >= 0) out.inpMs = r.inpMs;
+  if (typeof r.totalBlockingTimeMs === 'number' && Number.isFinite(r.totalBlockingTimeMs) && r.totalBlockingTimeMs >= 0) out.totalBlockingTimeMs = r.totalBlockingTimeMs;
+  if (typeof r.stepSettleMs === 'number' && Number.isFinite(r.stepSettleMs) && r.stepSettleMs >= 0) out.stepSettleMs = r.stepSettleMs;
+  if (typeof r.apiTtfbMs === 'number' && Number.isFinite(r.apiTtfbMs) && r.apiTtfbMs >= 0) out.apiTtfbMs = r.apiTtfbMs;
+  if (typeof r.loafCulpritScript === 'string' && r.loafCulpritScript.trim()) out.loafCulpritScript = r.loafCulpritScript.trim().slice(0, 512);
+  if (typeof r.clsScore === 'number' && Number.isFinite(r.clsScore) && r.clsScore >= 0) out.clsScore = r.clsScore;
+  if (typeof r.layoutThrashMs === 'number' && Number.isFinite(r.layoutThrashMs) && r.layoutThrashMs >= 0) out.layoutThrashMs = r.layoutThrashMs;
+  if (typeof r.slowestRequest === 'object' && r.slowestRequest !== null && !Array.isArray(r.slowestRequest)) {
+    const s = r.slowestRequest as Record<string, unknown>;
+    if (
+      typeof s.method === 'string' && s.method.trim() &&
+      typeof s.path === 'string' && s.path.trim() &&
+      typeof s.status === 'number' && Number.isInteger(s.status) && s.status >= 0 && s.status <= 999 &&
+      typeof s.durationMs === 'number' && Number.isFinite(s.durationMs) && s.durationMs >= 0
+    ) {
+      out.slowestRequest = {
+        method: s.method.trim().slice(0, 16),
+        path: s.path.trim().slice(0, 512),
+        status: s.status,
+        durationMs: s.durationMs,
+      };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function pickMemory(raw: unknown): BugMemoryMetrics | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: BugMemoryMetrics = {};
+  if (typeof r.jsHeapUsedMb === 'number' && Number.isFinite(r.jsHeapUsedMb) && r.jsHeapUsedMb >= 0) out.jsHeapUsedMb = r.jsHeapUsedMb;
+  if (typeof r.peakHeapMb === 'number' && Number.isFinite(r.peakHeapMb) && r.peakHeapMb >= 0) out.peakHeapMb = r.peakHeapMb;
+  if (typeof r.retainedHeapDeltaMb === 'number' && Number.isFinite(r.retainedHeapDeltaMb)) out.retainedHeapDeltaMb = r.retainedHeapDeltaMb;
+  if (typeof r.domNodes === 'number' && Number.isInteger(r.domNodes) && r.domNodes >= 0) out.domNodes = r.domNodes;
+  if (typeof r.domNodesDelta === 'number' && Number.isInteger(r.domNodesDelta)) out.domNodesDelta = r.domNodesDelta;
+  if (typeof r.jsEventListeners === 'number' && Number.isInteger(r.jsEventListeners) && r.jsEventListeners >= 0) out.jsEventListeners = r.jsEventListeners;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function exploreFindingToBugPacket(
+  finding: ExploreFindingRecord,
+  options: { projectId?: string; stepSequence?: number; secrets?: readonly (string | undefined)[] } = {},
+): BugEvidencePacket {
+  const secrets = options.secrets ?? [];
+  const observedUrlPath = normalizePostHogRoutePath(finding.path ?? '/');
+  const cleanTitle = scrubBugText(finding.title || 'Explore finding', secrets).trim().slice(0, 240) || 'Explore finding';
+  const summaryParts = [
+    finding.expected?.trim() ? `Expected: ${scrubBugText(finding.expected.trim(), secrets)}` : '',
+    finding.actual?.trim() ? `Observed: ${scrubBugText(finding.actual.trim(), secrets)}` : '',
+    finding.reproduction.length > 0
+      ? `Steps: ${finding.reproduction.map((s) => scrubBugText(s.trim(), secrets)).filter(Boolean).join(' -> ')}`
+      : '',
+  ].filter(Boolean);
+  const summary = summaryParts.join('\n').slice(0, 2000);
+  const stepLabel =
+    scrubBugText(finding.reproduction[0]?.trim() || cleanTitle, secrets).slice(0, 300) || 'Explore step';
+  const stepSequence = typeof options.stepSequence === 'number' && Number.isInteger(options.stepSequence) && options.stepSequence >= 1
+    ? options.stepSequence
+    : 1;
+  const screenshotEvidenceId =
+    finding.screenshotEvidenceId && EVIDENCE_ID_PATTERN.test(finding.screenshotEvidenceId)
+      ? finding.screenshotEvidenceId
+      : undefined;
+  return {
+    schemaVersion: 'bug-evidence-packet.v1',
+    kind: 'EXPLORE_FINDING',
+    category: 'FUNCTIONAL',
+    severity: severityForExploreFinding(finding.severity),
+    title: cleanTitle,
+    ...(summary ? { summary } : {}),
+    fingerprint: deterministicBugFingerprint(
+      options.projectId,
+      'EXPLORE_FINDING',
+      observedUrlPath,
+      cleanTitle.toLowerCase().slice(0, 180),
+    ),
+    stepSequence,
+    stepLabel,
+    observedUrlPath,
+    consoleLines: [],
+    networkLines: [],
+    ...(screenshotEvidenceId ? { screenshotEvidenceId } : {}),
+  };
+}
+
+export function normalizeBugEvidencePacket(
+  raw: unknown,
+  options: { projectId?: string; secrets?: readonly (string | undefined)[] } = {},
+): BugEvidencePacket | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const secrets = options.secrets ?? [];
+  const kind: BugKind = typeof r.kind === 'string' && VALID_BUG_KINDS.has(r.kind) ? (r.kind as BugKind) : 'EXPLORE_FINDING';
+  const category: BugCategory = typeof r.category === 'string' && VALID_BUG_CATEGORIES.has(r.category)
+    ? (r.category as BugCategory)
+    : kind === 'HTTP_5XX' || kind === 'UNCAUGHT_EXCEPTION'
+      ? 'CONSOLE_5XX'
+      : kind === 'MEMORY_REGRESSION'
+        ? 'MEMORY'
+        : kind === 'LATENCY_REGRESSION' || kind === 'LAYOUT_INSTABILITY'
+          ? 'LATENCY_CPU'
+          : 'FUNCTIONAL';
+  const severity: BugSeverity = typeof r.severity === 'string' && VALID_BUG_SEVERITIES.has(r.severity) ? (r.severity as BugSeverity) : 'P2';
+  const rawTitle = typeof r.title === 'string' ? scrubBugText(r.title, secrets).trim() : '';
+  if (!rawTitle) return null;
+  const title = rawTitle.slice(0, 240);
+  const summary = typeof r.summary === 'string' && r.summary.trim()
+    ? scrubBugText(r.summary.trim(), secrets).slice(0, 2000)
+    : undefined;
+  const observedUrlPath = typeof r.observedUrlPath === 'string' && r.observedUrlPath.trim()
+    ? normalizePostHogRoutePath(r.observedUrlPath)
+    : '/';
+  const stepSequence = typeof r.stepSequence === 'number' && Number.isInteger(r.stepSequence) && r.stepSequence >= 1
+    ? r.stepSequence
+    : 1;
+  const stepLabel = (typeof r.stepLabel === 'string' && r.stepLabel.trim()
+    ? scrubBugText(r.stepLabel.trim(), secrets)
+    : title).slice(0, 300);
+  const fingerprint = typeof r.fingerprint === 'string' && FINGERPRINT_PATTERN.test(r.fingerprint)
+    ? r.fingerprint
+    : deterministicBugFingerprint(options.projectId, kind, observedUrlPath, title.toLowerCase());
+  const stepId = typeof r.stepId === 'string' && EVIDENCE_ID_PATTERN.test(r.stepId) ? r.stepId : undefined;
+  const replayOffsetMs = typeof r.replayOffsetMs === 'number' && Number.isInteger(r.replayOffsetMs) && r.replayOffsetMs >= 0
+    ? r.replayOffsetMs
+    : undefined;
+  const replayWindowMs =
+    Array.isArray(r.replayWindowMs) &&
+    r.replayWindowMs.length === 2 &&
+    r.replayWindowMs.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
+      ? [r.replayWindowMs[0] as number, r.replayWindowMs[1] as number]
+      : undefined;
+  const performance = pickPerformance(r.performance);
+  const memory = pickMemory(r.memory);
+  const consoleLines = Array.isArray(r.consoleLines)
+    ? r.consoleLines
+        .filter((l): l is string => typeof l === 'string')
+        .slice(0, 12)
+        .map((l) => scrubBugText(l, secrets).slice(0, 512))
+    : [];
+  const networkLines = Array.isArray(r.networkLines)
+    ? r.networkLines
+        .filter((l): l is string => typeof l === 'string')
+        .slice(0, 10)
+        .map((l) => scrubBugText(l, secrets).slice(0, 512))
+    : [];
+  const screenshotEvidenceId = typeof r.screenshotEvidenceId === 'string' && EVIDENCE_ID_PATTERN.test(r.screenshotEvidenceId)
+    ? r.screenshotEvidenceId
+    : undefined;
+  const videoEvidenceId = typeof r.videoEvidenceId === 'string' && EVIDENCE_ID_PATTERN.test(r.videoEvidenceId)
+    ? r.videoEvidenceId
+    : undefined;
+
+  return {
+    schemaVersion: 'bug-evidence-packet.v1',
+    kind,
+    category,
+    severity,
+    title,
+    ...(summary ? { summary } : {}),
+    fingerprint,
+    ...(stepId ? { stepId } : {}),
+    stepSequence,
+    stepLabel,
+    observedUrlPath,
+    ...(replayOffsetMs !== undefined ? { replayOffsetMs } : {}),
+    ...(replayWindowMs ? { replayWindowMs } : {}),
+    ...(performance ? { performance } : {}),
+    ...(memory ? { memory } : {}),
+    consoleLines,
+    networkLines,
+    ...(screenshotEvidenceId ? { screenshotEvidenceId } : {}),
+    ...(videoEvidenceId ? { videoEvidenceId } : {}),
+  };
+}
+
+export function parseBugCandidatesJson(raw: string): unknown[] {
+  if (!raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) return parsed;
+    if (typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as { bugs?: unknown }).bugs)) {
+      return (parsed as { bugs: unknown[] }).bugs;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
 export function toDiscoveryResult(
   explore: NonNullable<NonNullable<RawExploreReport['run']>['explore']>,
   reportSteps: readonly ReportStep[] = [],
   secrets: readonly (string | undefined)[] = [],
+  options: { projectId?: string; rawBugCandidates?: readonly unknown[] } = {},
 ): DiscoveryExecutionResult {
   const findings: ExploreFindingRecord[] = (explore.findings ?? []).map((f) => ({
     id: f.id,
@@ -387,6 +638,21 @@ export function toDiscoveryResult(
     ...(f.path ? { path: f.path } : {}),
     ...(f.artifactId ? { screenshotEvidenceId: f.artifactId } : {}),
   }));
+
+  const bugCandidates: BugEvidencePacket[] = [];
+  const seenFingerprints = new Set<string>();
+  const addPacket = (packet: BugEvidencePacket | null) => {
+    if (!packet || seenFingerprints.has(packet.fingerprint)) return;
+    seenFingerprints.add(packet.fingerprint);
+    bugCandidates.push(packet);
+  };
+  for (const [idx, finding] of findings.entries()) {
+    addPacket(exploreFindingToBugPacket(finding, { projectId: options.projectId, stepSequence: idx + 1, secrets }));
+  }
+  for (const rawCandidate of options.rawBugCandidates ?? []) {
+    addPacket(normalizeBugEvidencePacket(rawCandidate, { projectId: options.projectId, secrets }));
+  }
+
   const agentSteps = reportSteps.filter((s) => s.kind === 'agent' || s.api === 'agent.act');
   const candidateSteps = agentSteps.length > 0 ? agentSteps : reportSteps;
   const used = new Set<number>();
@@ -423,6 +689,7 @@ export function toDiscoveryResult(
     summary: explore.summary?.trim() || `Explored ${observedSteps.length} step(s)`,
     stepsCompleted: observedSteps.length,
     findings,
+    ...(bugCandidates.length > 0 ? { bugCandidates } : {}),
     screensPlaced: observedSteps.length,
     newScreens: 0,
     ...(observedSteps.length > 0 ? { observedSteps } : {}),
@@ -572,22 +839,59 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
             retryable: exit !== 2,
           });
         }
+        const secrets = [baseEnv.QAARMY_USER_PASSWORD, baseEnv.QAARMY_USER_OTP, baseEnv.QAARMY_USER_EMAIL, effectiveBypassSecret, cdpEndpoint];
+        const rawBugCandidatesText = await readFile(join(outDir, BUG_CANDIDATES_FILE), 'utf8').catch(() => '');
+        const rawBugCandidates = parseBugCandidatesJson(rawBugCandidatesText);
+        const result = toDiscoveryResult(full.explore, full.reportSteps, secrets, {
+          projectId: run.projectId,
+          rawBugCandidates,
+        });
         if (deps.evidence) {
           await deps.evidence.put(run.workspaceId, run.exploreRunId, 'report.json', Buffer.from(rawReport, 'utf8')).catch(() => {});
           const trace = await readFile(join(outDir, AI_TRACE_FILE)).catch(() => null);
           if (trace) await deps.evidence.put(run.workspaceId, run.exploreRunId, AI_TRACE_FILE, trace).catch(() => {});
+          if (result.bugCandidates && result.bugCandidates.length > 0) {
+            const bugBytes = Buffer.from(JSON.stringify({ schemaVersion: 'bug-candidates.v1', bugs: result.bugCandidates }, null, 2), 'utf8');
+            await deps.evidence.put(run.workspaceId, run.exploreRunId, BUG_CANDIDATES_FILE, bugBytes, { mediaType: 'application/json' }).catch(() => {});
+          }
+          const rawTelemetry = await readFile(join(outDir, STEP_TELEMETRY_FILE), 'utf8').catch(() => '');
+          if (rawTelemetry.trim()) {
+            const scrubbedTelemetry = rawTelemetry
+              .split('\n')
+              .filter((line) => line.trim() !== '')
+              .map((line) => scrubBugText(line, secrets))
+              .join('\n');
+            await deps.evidence.put(run.workspaceId, run.exploreRunId, STEP_TELEMETRY_FILE, Buffer.from(`${scrubbedTelemetry}\n`, 'utf8'), { mediaType: 'application/x-ndjson' }).catch(() => {});
+          }
         }
-        const secrets = [baseEnv.QAARMY_USER_PASSWORD, baseEnv.QAARMY_USER_OTP, baseEnv.QAARMY_USER_EMAIL, effectiveBypassSecret, cdpEndpoint];
-        return toDiscoveryResult(full.explore, full.reportSteps, secrets);
+        return result;
       } finally {
         await deps.farm?.sweep(run.exploreRunId);
       }
     },
 
     async persistDiscoveryArtifacts({ exploreRunId, workspaceId, projectId, result }): Promise<void> {
-      if (!deps.evidence) return;
-      const body = Buffer.from(JSON.stringify({ exploreRunId, workspaceId, projectId, ...result }, null, 2), 'utf8');
-      await deps.evidence.put(workspaceId, exploreRunId, 'discovery-summary.json', body).catch(() => {});
+      if (deps.evidence) {
+        const body = Buffer.from(JSON.stringify({ exploreRunId, workspaceId, projectId, ...result }, null, 2), 'utf8');
+        await deps.evidence.put(workspaceId, exploreRunId, 'discovery-summary.json', body, { mediaType: 'application/json' }).catch(() => {});
+        if (result.bugCandidates && result.bugCandidates.length > 0) {
+          const bugBody = Buffer.from(JSON.stringify({ schemaVersion: 'bug-candidates.v1', bugs: result.bugCandidates }, null, 2), 'utf8');
+          await deps.evidence.put(workspaceId, exploreRunId, BUG_CANDIDATES_FILE, bugBody, { mediaType: 'application/json' }).catch(() => {});
+        }
+      }
+      if (deps.onDiscoveryComplete) {
+        await deps.onDiscoveryComplete({ exploreRunId, workspaceId, projectId, result });
+      }
+      if (deps.onBugCandidates && result.bugCandidates && result.bugCandidates.length > 0) {
+        const source = exploreRunId.startsWith('hunt') || /-exp-\d+$/.test(exploreRunId) ? 'HUNT' : 'DISCOVERY';
+        await deps.onBugCandidates({
+          workspaceId,
+          projectId,
+          source,
+          runId: exploreRunId,
+          bugCandidates: result.bugCandidates,
+        });
+      }
     },
 
     async releaseExploreSession({ exploreRunId }): Promise<void> {

@@ -1,6 +1,7 @@
 // DiscoveryRunWorkflow: executes one bounded `e2e explore` (and/or `@testerarmy/scout` API sweep)
 // under the strict 4-activity contract (acquireOdrSession -> executeExploreOrScout ->
 // persistDiscoveryArtifacts + keepScreengraph + placeOnAppMap -> releaseOdrSession in non-cancellable finally).
+import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
 import { CancellationScope, isCancellation, proxyActivities } from '@temporalio/workflow';
 import { CONTROL_QUEUE, SOLDIER_QUEUE, dedicatedSoldierQueue } from './shared.ts';
 
@@ -123,6 +124,7 @@ export interface DiscoveryExecutionResult {
   readonly summary: string;
   readonly stepsCompleted: number;
   readonly findings: readonly ExploreFindingRecord[];
+  readonly bugCandidates?: readonly BugEvidencePacket[];
   readonly scoutCoveragePercent?: number;
   readonly screensPlaced: number;
   readonly newScreens: number;

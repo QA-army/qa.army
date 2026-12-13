@@ -15,6 +15,7 @@
 // and the env Test Account pool.
 // Workers, queues, bundles: https://docs.temporal.io/develop/typescript/core-application#run-a-dev-worker ,
 // https://docs.temporal.io/develop/typescript/core-application#workflow-bundle (prebuilt bundles for images).
+import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
 import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,9 +32,12 @@ import { accountsFromEnv, TestUserPool } from './qa-army/users.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import type { Store } from './store/store.ts';
 import { createActivities, type UserPool } from './temporal/activities.ts';
+import type { BugHuntActivities } from './temporal/bug-hunt.ts';
+import type { DiscoveryExecutionResult } from './temporal/discovery-run.ts';
 import type { FirecrawlContextCrawlActivities } from './temporal/firecrawl-context-crawl.ts';
 import type { OnboardingProjectActivities } from './temporal/onboarding-project.ts';
 import { createPrCheckActivities, type PrCheckPorts } from './temporal/pr-check-activities.ts';
+import type { ScoutCoordinatorActivities } from './temporal/scout-coordinator.ts';
 import { CONTROL_QUEUE, DEVICE_QUEUE, MIDSCENE_QUEUE, RUNS_QUEUE, SOLDIER_QUEUE } from './temporal/shared.ts';
 import type { TestGenerationActivities } from './temporal/test-generation.ts';
 
@@ -54,6 +58,25 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   generationActivities?: Partial<TestGenerationActivities & OnboardingProjectActivities>;
   /** Optional control-queue activities for FirecrawlContextCrawlWorkflow. */
   siteContextActivities?: Partial<FirecrawlContextCrawlActivities>;
+  /** Optional control-queue activities for ScoutCoordinatorWorkflow. */
+  scoutActivities?: Partial<ScoutCoordinatorActivities>;
+  /** Optional control-queue activities for BugHuntWorkflow. */
+  bugHuntActivities?: Partial<BugHuntActivities>;
+  /** Optional callback invoked when DiscoveryRunWorkflow finishes persisting artifacts. */
+  onDiscoveryComplete?: (input: {
+    exploreRunId: string;
+    workspaceId: string;
+    projectId: string;
+    result: DiscoveryExecutionResult;
+  }) => Promise<void>;
+  /** Optional callback invoked when DiscoveryRunWorkflow or BugHuntWorkflow emits bug candidates. */
+  onBugCandidates?: (input: {
+    workspaceId: string;
+    projectId: string;
+    source: 'HUNT' | 'DISCOVERY';
+    runId?: string;
+    bugCandidates: readonly BugEvidencePacket[];
+  }) => Promise<void>;
   /** Optional `.e2e/cache/` bundle store (S3-backed in Cloud, local file store in OSS). */
   e2eCache?: E2eCachePort;
 }
@@ -173,6 +196,8 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       workDir,
       evidence,
       env: options.env,
+      ...(ports.onDiscoveryComplete ? { onDiscoveryComplete: ports.onDiscoveryComplete } : {}),
+      ...(ports.onBugCandidates ? { onBugCandidates: ports.onBugCandidates } : {}),
     });
     workers.push(
       await Worker.create({
@@ -185,6 +210,8 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           persistDiscoveryArtifacts: controlOnlyExplore.persistDiscoveryArtifacts,
           ...(ports.generationActivities ?? {}),
           ...(ports.siteContextActivities ?? {}),
+          ...(ports.scoutActivities ?? {}),
+          ...(ports.bugHuntActivities ?? {}),
         },
       }),
     );

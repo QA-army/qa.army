@@ -14,11 +14,16 @@ import { CONSOLE_FILE, logcatRecords, planTitles, STEPS_FILE, stepTypeOf, type S
 import type { ParsedStep } from './report.ts';
 import { scrubAiTrace } from './ai-trace.ts';
 import { screenTreeOf } from './screen-tree.ts';
+import { emailPatterns, scrubText, secretPatterns } from './substeps.ts';
 
 export const VIDEO_FILE = 'video.mp4';
 export const SCREENS_FILE = 'screens.json';
 /** e2e --ai-trace's file, <output>/ai-trace.json: one entry per model round trip. */
 export const AI_TRACE_FILE = 'ai-trace.json';
+/** Runner perf/memory/error sensor bug candidates (<output>/bug-candidates.json). */
+export const BUG_CANDIDATES_FILE = 'bug-candidates.json';
+/** Runner perf/memory step telemetry (<output>/step-telemetry.ndjson). */
+export const STEP_TELEMETRY_FILE = 'step-telemetry.ndjson';
 /** A trace over this is not kept: it is a record beside the verdict, not worth a run's storage. */
 export const AI_TRACE_MAX_BYTES = 20 * 1024 * 1024;
 /** screens.json is cut to this by dropping trees from the end. */
@@ -58,6 +63,10 @@ export interface AttemptEvidence {
   screensDir?: string;
   /** The attempt's model trace (--ai-trace), absolute: <output>/ai-trace.json, not under results/. */
   aiTraceFile?: string;
+  /** Runner perf/memory bug candidates (<output>/bug-candidates.json), absolute. */
+  bugCandidatesFile?: string;
+  /** Runner perf/memory step telemetry (<output>/step-telemetry.ndjson), absolute. */
+  stepTelemetryFile?: string;
   /** The test user's password, OTP and email: scrubbed from the screen trees and the model trace before they are stored. */
   secrets?: readonly (string | undefined)[];
 }
@@ -97,7 +106,113 @@ export async function keepAttemptFiles(evidence: EvidenceStore, job: RunJob, out
   };
   await walk(join(outDir, 'results'));
   if (!stepsKept && (await keepAiTrace(evidence, job, join(outDir, AI_TRACE_FILE), secrets ?? []))) kept.push(AI_TRACE_FILE);
+  if (!stepsKept && (await keepBugCandidates(evidence, job, join(outDir, BUG_CANDIDATES_FILE), secrets ?? []))) kept.push(BUG_CANDIDATES_FILE);
+  if (!stepsKept && (await keepStepTelemetry(evidence, job, join(outDir, STEP_TELEMETRY_FILE), secrets ?? []))) kept.push(STEP_TELEMETRY_FILE);
   return kept;
+}
+
+function scrubPatternsFor(secrets: readonly (string | undefined)[]): RegExp[] {
+  return [...secretPatterns(secrets), ...emailPatterns(secrets[2])];
+}
+
+function scrubTelemetryString(text: string, patterns: readonly RegExp[]): string {
+  const redacted = redactLogLine(text);
+  return patterns.length > 0 ? scrubText(redacted, patterns) : redacted;
+}
+
+const SENSITIVE_TELEMETRY_KEY =
+  /^(?:.*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|set-cookie|session[_-]?id)|passcode|otp|pin|verification[_-]?code)$/i;
+
+function scrubTelemetryValue(value: unknown, patterns: readonly RegExp[], depth = 0): unknown {
+  if (depth > 32) return '[truncated]';
+  if (typeof value === 'string') return scrubTelemetryString(value, patterns);
+  if (Array.isArray(value)) return value.map((item) => scrubTelemetryValue(item, patterns, depth + 1));
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (typeof v === 'string' && SENSITIVE_TELEMETRY_KEY.test(k) && !/^(?:true|false|null|undefined|none|nil|\[redacted\])$/i.test(v.trim())) {
+        out[k] = '[redacted]';
+      } else {
+        out[k] = scrubTelemetryValue(v, patterns, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+async function readBoundedText(file: string): Promise<string | null> {
+  const size = await stat(file).then(
+    (s) => s.size,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    },
+  );
+  if (size === null || size === 0 || size > AI_TRACE_MAX_BYTES) return null;
+  return readFile(file, 'utf8');
+}
+
+async function keepBugCandidates(
+  evidence: EvidenceStore,
+  job: RunJob,
+  file: string,
+  secrets: readonly (string | undefined)[],
+): Promise<boolean> {
+  try {
+    const raw = await readBoundedText(file);
+    if (raw === null) return false;
+    const patterns = scrubPatternsFor(secrets);
+    let scrubbed: string;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      scrubbed = JSON.stringify(scrubTelemetryValue(parsed, patterns), null, 2);
+    } catch {
+      scrubbed = raw
+        .split('\n')
+        .map((line) => scrubTelemetryString(line, patterns))
+        .join('\n');
+    }
+    await evidence.put(job.teamId, job.runId, BUG_CANDIDATES_FILE, new TextEncoder().encode(scrubbed), {
+      mediaType: 'application/json',
+    });
+    return true;
+  } catch (error) {
+    console.warn(`qa-army-platform worker: run ${job.runId}: ${BUG_CANDIDATES_FILE} was not kept:`, error);
+    return false;
+  }
+}
+
+async function keepStepTelemetry(
+  evidence: EvidenceStore,
+  job: RunJob,
+  file: string,
+  secrets: readonly (string | undefined)[],
+): Promise<boolean> {
+  try {
+    const raw = await readBoundedText(file);
+    if (raw === null) return false;
+    const patterns = scrubPatternsFor(secrets);
+    const lines = raw
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => {
+        try {
+          const parsed: unknown = JSON.parse(line);
+          return JSON.stringify(scrubTelemetryValue(parsed, patterns));
+        } catch {
+          return scrubTelemetryString(line, patterns);
+        }
+      });
+    const body = lines.length > 0 ? `${lines.join('\n')}\n` : '';
+    await evidence.put(job.teamId, job.runId, STEP_TELEMETRY_FILE, new TextEncoder().encode(body), {
+      mediaType: 'application/x-ndjson',
+    });
+    return true;
+  } catch (error) {
+    console.warn(`qa-army-platform worker: run ${job.runId}: ${STEP_TELEMETRY_FILE} was not kept:`, error);
+    return false;
+  }
 }
 
 /**
@@ -222,6 +337,8 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
     if (bytes) await put('report.json', bytes, 'application/json');
   }
   if (a.aiTraceFile) await keepAiTrace(evidence, job, a.aiTraceFile, a.secrets ?? []);
+  await keepBugCandidates(evidence, job, a.bugCandidatesFile ?? join(a.reportDir, BUG_CANDIDATES_FILE), a.secrets ?? []);
+  await keepStepTelemetry(evidence, job, a.stepTelemetryFile ?? join(a.reportDir, STEP_TELEMETRY_FILE), a.secrets ?? []);
   const screens = await keepScreens(evidence, job, a, shots);
   const videoStartedAtMs = Date.parse(a.videoStartedAt ?? '');
   const steps: StoredSteps = {
