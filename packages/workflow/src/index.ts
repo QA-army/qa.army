@@ -1,4 +1,5 @@
 // Public package entry for @qa-army/workflow (used by apps/worker and QA-army/platform Bridge).
+export * from '@qa-army-platform/contracts/posthog';
 export * from './temporal/shared.ts';
 export * from './temporal/activities.ts';
 export * from './temporal/workflows.ts';
@@ -134,13 +135,25 @@ export {
   LIVE_SUBSTEP_PREFIX,
   LIVE_ACTIVITY_LABELS,
   createExploreActivities,
+  exploreFindingToBugPacket,
   formatExploreGoalWithRecon,
+  normalizeBugEvidencePacket,
+  parseBugCandidatesJson,
   parseExploreReport,
   parseFullExploreReport,
   parseLiveSubstepLine,
   resolveExploreStartUrl,
   toDiscoveryResult,
 } from './runs/e2e/explore-engine.ts';
+export {
+  AI_TRACE_FILE,
+  BUG_CANDIDATES_FILE,
+  SCREENS_FILE,
+  STEP_TELEMETRY_FILE,
+  VIDEO_FILE,
+  keepAttemptFiles,
+  keepE2eEvidence,
+} from './runs/e2e/evidence.ts';
 export type {
   ExploreEngineDeps,
   ExploreGoalContext,

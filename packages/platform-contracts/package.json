@@ -9,6 +9,10 @@
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
     },
+    "./posthog": {
+      "types": "./dist/posthog.d.ts",
+      "default": "./dist/posthog.js"
+    },
     "./tester-army-v1": {
       "types": "./src/tester-army-v1.d.ts"
     },

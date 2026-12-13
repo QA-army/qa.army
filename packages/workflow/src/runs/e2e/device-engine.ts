@@ -19,7 +19,7 @@ import { type Engine, type EngineContext, EngineError, type EngineResult, type R
 import type { EvidenceStore } from '../evidence.ts';
 import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
 import { DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
-import { AI_TRACE_FILE, keepAttemptFiles, keepE2eEvidence, VIDEO_FILE } from './evidence.ts';
+import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, keepAttemptFiles, keepE2eEvidence, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
 import { readJudgedFrames, withJudgedFrames } from './judged.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
@@ -524,6 +524,8 @@ export class E2eDeviceEngine implements Engine {
         reportFile: join(outDir, 'report.json'),
         // The model trace of any test, and the generic test's element-tree reads, scrubbed of the same three values.
         aiTraceFile: join(outDir, AI_TRACE_FILE),
+        bugCandidatesFile: join(outDir, BUG_CANDIDATES_FILE),
+        stepTelemetryFile: join(outDir, STEP_TELEMETRY_FILE),
         secrets,
         ...(plan ? { screensDir: join(outDir, SCREENS_DIR) } : {}),
         ...(noVerdict ? { noVerdict } : {}),

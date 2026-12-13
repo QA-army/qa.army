@@ -1,6 +1,7 @@
 // ScoutCoordinatorWorkflow & RunScoutWorkflow (ADR-003 / ADR-005 / ADR-007).
 // Governs 24/7 live signal & persona schedule scouts with per-workspace `maxRunsPerTick`,
 // `maxRunsPerDay`, and consecutive-failure circuit breakers so background scouts never starve CI/PR gates.
+import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
 import { ParentClosePolicy, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
 import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, RUN_SCOUT_WORKFLOW_TYPE } from './shared.ts';
 import type { DiscoveryExecutionResult, DiscoveryRunInput } from './discovery-run.ts';
@@ -13,6 +14,11 @@ export interface ScoutSignalItem {
   readonly targetUrl: string;
   readonly surface: 'web' | 'android' | 'ios';
   readonly message: string;
+  readonly startRoute?: string;
+  readonly routePath?: string;
+  readonly signalKind?: string;
+  readonly fingerprint?: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly personaId?: string;
   readonly personaPrompt?: string;
   readonly dedicatedSoldier?: boolean;
@@ -37,6 +43,8 @@ export interface ScoutCoordinatorActivities {
     signalId: string;
     succeeded: boolean;
     findingsCount: number;
+    exploreRunId?: string;
+    bugCandidates?: readonly BugEvidencePacket[];
   }): Promise<void>;
 }
 
@@ -48,6 +56,7 @@ export async function RunScoutWorkflow(signal: ScoutSignalItem): Promise<Discove
     targetUrl: signal.targetUrl,
     surface: signal.surface,
     goal: `Reproduce and investigate live signal: ${signal.message.slice(0, 1000)}`,
+    ...(signal.startRoute || signal.routePath ? { startRoute: signal.startRoute ?? signal.routePath } : {}),
     mode: 'read-only',
     maxSteps: 6,
     timeoutMs: 300_000,
@@ -93,11 +102,14 @@ export async function ScoutCoordinatorWorkflow(
       });
       const res = await handle.result();
       succeeded += 1;
+      const bugCandidates = res.bugCandidates ?? [];
       await acts.recordScoutOutcome({
         workspaceId: input.workspaceId,
         signalId: sig.signalId,
         succeeded: true,
-        findingsCount: res.findings.length,
+        findingsCount: Math.max(res.findings.length, bugCandidates.length),
+        exploreRunId: `scout-${sig.signalId}`,
+        ...(bugCandidates.length > 0 ? { bugCandidates } : {}),
       });
     } catch {
       await acts.recordScoutOutcome({

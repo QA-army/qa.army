@@ -55,6 +55,10 @@ async function main(): Promise<void> {
     const module = (await import(pathToFileURL(resolve(env.QA_ARMY_PORTS_MODULE!)).href)) as { createPorts?: (env: NodeJS.ProcessEnv) => Promise<Partial<PrCheckWorkerPorts>> | Partial<PrCheckWorkerPorts> };
     if (typeof module.createPorts !== 'function') throw new Error('HOSTED=1: QA_ARMY_PORTS_MODULE must export createPorts(env)');
     ports = await module.createPorts(env);
+  } else if (env.QA_ARMY_PORTS_MODULE?.trim()) {
+    const module = (await import(pathToFileURL(resolve(env.QA_ARMY_PORTS_MODULE.trim())).href)) as { createPorts?: (env: NodeJS.ProcessEnv) => Promise<Partial<PrCheckWorkerPorts>> | Partial<PrCheckWorkerPorts> };
+    if (typeof module.createPorts !== 'function') throw new Error('QA_ARMY_PORTS_MODULE must export createPorts(env)');
+    ports = await module.createPorts(env);
   }
   const apiKey = env.TEMPORAL_API_KEY?.trim();
   const worker = await createPrCheckWorker({

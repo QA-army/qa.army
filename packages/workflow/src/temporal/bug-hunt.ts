@@ -14,9 +14,8 @@ import {
 import {
   CONTROL_QUEUE,
   DISCOVERY_RUN_WORKFLOW_TYPE,
-  SOLDIER_QUEUE,
+  RUNS_QUEUE,
   WORKFLOW_TYPE,
-  dedicatedSoldierQueue,
   type TestRunInput,
 } from './shared.ts';
 import type { DiscoveryExecutionResult, DiscoveryRunInput, ExploreFindingRecord } from './discovery-run.ts';
@@ -102,7 +101,6 @@ export interface BugHuntActivities {
 export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSummary> {
   const count = Math.max(1, Math.min(MAX_HUNT_HUNTERS, Math.floor(input.count)));
   const maxConcurrent = Math.max(1, Math.min(MAX_HUNT_HUNTERS, Math.floor(input.maxConcurrent)));
-  const soldierQueue = input.dedicatedSoldier ? dedicatedSoldierQueue(input.workspaceId) : SOLDIER_QUEUE;
 
   const acts = proxyActivities<BugHuntActivities>({
     taskQueue: CONTROL_QUEUE,
@@ -174,7 +172,7 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
         const candidate = triaged.reproCandidates[idx]!;
         const handle = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
           workflowId: `hunt:${input.huntId}:repro:${candidate.reproRunInput.runId}`,
-          taskQueue: soldierQueue,
+          taskQueue: RUNS_QUEUE,
           args: [candidate.reproRunInput],
           parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
           workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
