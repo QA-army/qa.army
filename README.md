@@ -4,7 +4,7 @@
 
 Run plain-language tests across web, mobile, desktop, and macOS with a web UI, testing memory, a test management guide, and Screengraph analysis — while claiming thousands of free device minutes across web browsers and mobile devices through [OpenDeviceRouter](https://github.com/QA-army/open-device-router).
 
-Built by [Perirun](https://perirun.com) · Cloud platform: [www.qa.army](https://www.qa.army/) · Device router: [opendevicerouter.com](https://opendevicerouter.com) · Docs: [docs.qa.army](https://docs.qa.army)
+Cloud platform: [www.qa.army](https://www.qa.army/) · Device router: [opendevicerouter.com](https://opendevicerouter.com) · Docs: [docs.qa.army](https://docs.qa.army)
 
 > **Status (`v0.1` pre-release):** The local API, durable Temporal worker, OpenAPI contracts, `e2e` and `Midscene` Web adapters, testing memory, Workspace & Run UI, and offline receipt verifier run together today with Docker Compose. See [Capability status](#capability-status) and [Verified at this revision](#verified-at-this-revision) for what is proven vs. host-side or planned. Want hosted cloud Runs instead? Install [`QA-army/cli`](https://github.com/QA-army/cli) and [`QA-army/skills`](https://github.com/QA-army/skills).
 
