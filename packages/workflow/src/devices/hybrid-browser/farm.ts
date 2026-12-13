@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Option B (Hybrid) browser farm:
-//   - Slots 1..QA_ARMY_LOCAL_BROWSER_SLOTS per host acquire local Chromium immediately (< 500ms, $0 browser cost)
+//   - Slots 1..LOCAL_CHROMIUM_CONCURRENCY (or QA_ARMY_LOCAL_BROWSER_SLOTS) per host acquire local Chromium immediately (< 500ms, $0 browser cost)
 //     via a non-blocking semaphore (`tryAcquireLocal`).
-//   - Slots localSlots+1..50 spill instantly (< 1ms decision, < 2s acquire) to `createOdrCloudBrowserPool`
+//   - Slots localSlots+1..localSlots+ODR_REMOTE_CDP_CONCURRENCY spill instantly (< 1ms decision, < 2s acquire) to `createOdrCloudBrowserPool`
 //     (Hyperbrowser + BYOK Browserbase/Steel/Kernel pools ordered by `priority`, bounded by `maxConcurrent`,
 //     with `odr.receipt/v1` closure verification and `sweep()` leak protection).
 //
@@ -55,8 +55,12 @@ export interface HybridBrowserFarmOptions {
   readonly workDir: string;
   readonly resolvePreviewHeaders?: PreviewHeaderResolver;
   readonly env?: NodeJS.ProcessEnv;
-  /** Per-host local Chromium semaphore capacity (defaults to QA_ARMY_LOCAL_BROWSER_SLOTS). */
+  /** Per-host local Chromium semaphore capacity (defaults to LOCAL_CHROMIUM_CONCURRENCY or QA_ARMY_LOCAL_BROWSER_SLOTS). */
   readonly localSlots?: number;
+  /** Remote ODR CDP spillover concurrency cap (0..50; defaults to ODR_REMOTE_CDP_CONCURRENCY when set). */
+  readonly odrRemoteSlots?: number;
+  /** Alias for odrRemoteSlots (0..50). */
+  readonly maxRemoteConcurrent?: number;
   /** Total worker concurrency ceiling (used as local fallback when ODR spillover is unconfigured). */
   readonly deviceSlots?: number;
   /** Enables instant spillover when local slots are busy (default true when ODR pools exist). */
@@ -243,6 +247,14 @@ export function resolveLocalBrowserSlots(
   if (typeof options.localSlots === 'number' && Number.isFinite(options.localSlots)) {
     return Math.max(0, Math.floor(options.localSlots));
   }
+  const rawLocal = env.LOCAL_CHROMIUM_CONCURRENCY?.trim();
+  if (rawLocal !== undefined && rawLocal !== '') {
+    const parsed = Number(rawLocal);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new Error(`Invalid LOCAL_CHROMIUM_CONCURRENCY: ${rawLocal}`);
+    }
+    return Math.max(0, Math.min(50, Math.floor(parsed)));
+  }
   const raw = env.QA_ARMY_LOCAL_BROWSER_SLOTS?.trim();
   if (raw !== undefined && raw !== '') {
     const parsed = Number(raw);
@@ -257,9 +269,29 @@ export function resolveLocalBrowserSlots(
   return Math.max(1, Math.floor(options.deviceSlots ?? 6));
 }
 
+export function resolveOdrRemoteBrowserSlots(
+  options: Pick<HybridBrowserFarmOptions, 'odrRemoteSlots' | 'maxRemoteConcurrent'>,
+  env: NodeJS.ProcessEnv,
+): number | undefined {
+  const explicit = options.maxRemoteConcurrent ?? options.odrRemoteSlots;
+  if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+    return Math.max(0, Math.min(50, Math.floor(explicit)));
+  }
+  const raw = env.ODR_REMOTE_CDP_CONCURRENCY?.trim();
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new Error(`Invalid ODR_REMOTE_CDP_CONCURRENCY: ${raw}`);
+    }
+    return Math.max(0, Math.min(50, Math.floor(parsed)));
+  }
+  return undefined;
+}
+
 export class HybridBrowserFarm implements DeviceFarm {
   readonly name = 'hybrid-browser';
   readonly localCapacity: number;
+  readonly odrRemoteCapacity: number | undefined;
   readonly spilloverEnabled: boolean;
 
   readonly #local: LocalChromiumFarm;
@@ -285,7 +317,16 @@ export class HybridBrowserFarm implements DeviceFarm {
     });
     this.#poolsConfig = options.providerPools ?? resolveOdrPoolsFromEnv(this.#env, this.#log);
     const envSpillover = this.#env.QA_ARMY_ODR_SPILLOVER_ENABLED?.trim().toLowerCase();
-    const wantsSpillover = options.spilloverEnabled ?? (envSpillover !== 'false' && envSpillover !== '0');
+    const explicitSpillover = options.spilloverEnabled !== undefined
+      ? options.spilloverEnabled
+      : envSpillover === 'true' || envSpillover === '1'
+        ? true
+        : envSpillover === 'false' || envSpillover === '0'
+          ? false
+          : undefined;
+    const remoteSlots = resolveOdrRemoteBrowserSlots(options, this.#env);
+    this.odrRemoteCapacity = remoteSlots;
+    const wantsSpillover = explicitSpillover ?? (remoteSlots === 0 ? false : true);
     this.spilloverEnabled = wantsSpillover && this.#poolsConfig.length > 0;
     this.localCapacity = resolveLocalBrowserSlots(options, this.#env, this.spilloverEnabled);
   }
@@ -303,7 +344,11 @@ export class HybridBrowserFarm implements DeviceFarm {
     if (!this.#poolPromise) {
       const factory = this.#options.createOdrPool ?? createOdrCloudBrowserPool;
       const minutes = Math.max(1, Math.round(this.#options.minutes ?? positiveNum(this.#env.QA_ARMY_ODR_MINUTES, DEFAULT_ODR_MINUTES)));
+      const configuredRemoteCap = this.odrRemoteCapacity !== undefined && this.odrRemoteCapacity > 0
+        ? this.odrRemoteCapacity
+        : undefined;
       const maxTotalConcurrent = this.#options.maxTotalConcurrent
+        ?? configuredRemoteCap
         ?? (this.#options.deviceSlots ? Math.max(1, this.#options.deviceSlots) : 50);
       this.#poolPromise = factory({
         providerPools: this.#poolsConfig,
@@ -486,7 +531,7 @@ export class HybridBrowserFarm implements DeviceFarm {
       localActive: this.#localActive.size,
       localCapacity: this.localCapacity,
       odrActive: poolStats?.totalActive ?? 0,
-      odrMaxConcurrent: poolStats?.maxTotalConcurrent ?? 0,
+      odrMaxConcurrent: poolStats?.maxTotalConcurrent ?? (this.spilloverEnabled ? (this.odrRemoteCapacity ?? 0) : 0),
       pools: poolStats?.pools ?? [],
     };
   }

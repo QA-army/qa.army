@@ -17,7 +17,7 @@ export type ProjectBugTriageInput = Schemas["ProjectBugTriageInput"];
 export type ProjectBugFixResponse = Schemas["ProjectBugFixResponse"];
 export type ProjectBugSettings = Schemas["ProjectBugSettings"];
 
-export type BugTabFilter = "triage" | "open" | "draft_pr" | "resolved";
+export type BugTabFilter = "all" | "triage" | "open" | "draft_pr" | "resolved";
 
 export interface BugsWorkbenchAdapter {
   listBugs(filters?: { stateGroup?: BugStateGroup | undefined; category?: BugCategory | undefined; severity?: BugSeverity | undefined }): Promise<ProjectBugList & { readonly settings?: ProjectBugSettings | undefined }>;
@@ -25,7 +25,68 @@ export interface BugsWorkbenchAdapter {
   triageBug(bugId: string, input: ProjectBugTriageInput): Promise<ProjectBug>;
   dispatchFix(bugId: string, targetMode?: "PR_HEAD" | "DEFAULT_BRANCH" | undefined): Promise<ProjectBugFixResponse>;
   updateSettings?: ((settings: ProjectBugSettings) => Promise<ProjectBugSettings>) | undefined;
-  openRun?: ((runId: string, replayOffsetMs?: number | undefined) => void) | undefined;
+  openRun?: ((runId: string, replayOffsetMs?: number | undefined, testId?: string | null | undefined) => void) | undefined;
+}
+
+export function bugStateGroupToTab(stateGroup?: BugStateGroup | "ALL" | null): BugTabFilter {
+  if (stateGroup === "ALL") return "all";
+  if (stateGroup === "OPEN" || stateGroup === "FIXING") return "open";
+  if (stateGroup === "DRAFT_PR") return "draft_pr";
+  if (stateGroup === "RESOLVED" || stateGroup === "IGNORED") return "resolved";
+  return "triage";
+}
+
+export function bugTabToStateGroup(tab: BugTabFilter): BugStateGroup | "ALL" {
+  if (tab === "all") return "ALL";
+  if (tab === "open") return "OPEN";
+  if (tab === "draft_pr") return "DRAFT_PR";
+  if (tab === "resolved") return "RESOLVED";
+  return "TRIAGE";
+}
+
+export function normalizeCategoryFilter(category?: BugCategory | "ALL" | null): "" | BugCategory {
+  if (!category || category === "ALL") return "";
+  return category;
+}
+
+export function isEditableKeyboardTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as {
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    getAttribute?: ((name: string) => string | null) | undefined;
+    closest?: ((selector: string) => unknown) | undefined;
+  };
+  const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable === true) return true;
+  if (typeof el.getAttribute === "function") {
+    const ce = el.getAttribute("contenteditable");
+    if (ce === "" || ce === "true" || ce === "plaintext-only") return true;
+  }
+  if (typeof el.closest === "function" && el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveBugTriageShortcut(
+  key: string,
+  stateGroup: BugStateGroup,
+): "accept" | "resolve" | "reopen" | "ignore" | "snooze" | null {
+  const normalized = key.toLowerCase();
+  if (normalized === "a") return stateGroup === "TRIAGE" ? "accept" : null;
+  if (normalized === "r") return stateGroup === "RESOLVED" ? "reopen" : "resolve";
+  if (normalized === "i") return stateGroup !== "IGNORED" ? "ignore" : null;
+  if (normalized === "s") return stateGroup !== "IGNORED" ? "snooze" : null;
+  return null;
+}
+
+export function buildOpenRunArgs(
+  bug: Pick<ProjectBug, "lastSeenRunId" | "testId" | "latestEvidence">,
+): [runId: string, replayOffsetMs: number | undefined, testId: string | null] | null {
+  if (!bug.lastSeenRunId) return null;
+  return [bug.lastSeenRunId, bug.latestEvidence.replayOffsetMs, bug.testId ?? null];
 }
 
 export function formatOffset(ms?: number | null): string {

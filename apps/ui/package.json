@@ -28,7 +28,8 @@
     "build": "vite build",
     "build:synthetic": "vite build --mode synthetic --outDir dist-synthetic",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings"
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "node --test test/*.test.ts"
   },
   "devDependencies": {
     "@qa-army-platform/contracts": "0.1.0",

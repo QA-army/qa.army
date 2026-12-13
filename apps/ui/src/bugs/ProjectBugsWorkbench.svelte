@@ -1,13 +1,19 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import BugDetailDrawer from "./BugDetailDrawer.svelte";
   import {
+    bugStateGroupToTab,
+    bugTabToStateGroup,
     formatMb,
     formatMs,
     formatOffset,
+    isEditableKeyboardTarget,
+    normalizeCategoryFilter,
+    resolveBugTriageShortcut,
     type BugCategory,
     type BugSeverity,
+    type BugStateGroup,
     type BugsWorkbenchAdapter,
     type BugTabFilter,
     type ProjectBug,
@@ -21,16 +27,24 @@
     adapter,
     initialBugId = null,
     initialSelectedBugId = null,
+    initialStateGroup = undefined,
+    initialCategory = undefined,
     allowCloudFix = true,
+    onStateChange = undefined,
+    onSelectBug = undefined,
   }: {
     adapter: BugsWorkbenchAdapter;
     initialBugId?: string | null | undefined;
     initialSelectedBugId?: string | null | undefined;
+    initialStateGroup?: BugStateGroup | "ALL" | undefined;
+    initialCategory?: BugCategory | "ALL" | undefined;
     allowCloudFix?: boolean | undefined;
+    onStateChange?: ((stateGroup: BugStateGroup | "ALL", category: BugCategory | "ALL") => void) | undefined;
+    onSelectBug?: ((bugKeyOrId: string | null) => void) | undefined;
   } = $props();
 
-  let activeTab = $state<BugTabFilter>("triage");
-  let categoryFilter = $state<"" | BugCategory>("");
+  let activeTab = $state<BugTabFilter>(untrack(() => bugStateGroupToTab(initialStateGroup)));
+  let categoryFilter = $state<"" | BugCategory>(untrack(() => normalizeCategoryFilter(initialCategory)));
   let severityFilter = $state<"" | BugSeverity>("");
   let loading = $state(true);
   let error = $state("");
@@ -55,8 +69,8 @@
       if (list.settings) settings = list.settings;
       const targetBugId = initialBugId ?? initialSelectedBugId;
       if (targetBugId && !selectedDetail) {
-        await openBug(targetBugId);
-      } else if (!targetBugId && list.counts.triage === 0 && list.counts.open + list.counts.fixing > 0) {
+        await openBug(targetBugId, false);
+      } else if (!targetBugId && initialStateGroup === undefined && list.counts.triage === 0 && list.counts.open + list.counts.fixing > 0) {
         activeTab = "open";
       }
     } catch (err) {
@@ -66,16 +80,35 @@
     }
   }
 
-  async function openBug(bugId: string) {
+  async function openBug(bugId: string, notify = true) {
     busy = true;
     statusMessage = "";
     try {
       selectedDetail = await adapter.getBug(bugId);
+      if (notify) {
+        onSelectBug?.(selectedDetail.bug.id);
+      }
     } catch (err) {
       error = err instanceof Error ? err.message : "Could not load bug details.";
     } finally {
       busy = false;
     }
+  }
+
+  function closeDrawer() {
+    if (!selectedDetail) return;
+    selectedDetail = null;
+    onSelectBug?.(null);
+  }
+
+  function selectTab(tab: BugTabFilter) {
+    activeTab = tab;
+    onStateChange?.(bugTabToStateGroup(tab), categoryFilter || "ALL");
+  }
+
+  function handleCategoryChange() {
+    onStateChange?.(bugTabToStateGroup(activeTab), categoryFilter || "ALL");
+    void refresh();
   }
 
   async function handleTriage(bugId: string, input: ProjectBugTriageInput) {
@@ -126,6 +159,7 @@
 
   const visibleBugs = $derived.by(() => {
     if (!data) return [];
+    if (activeTab === "all") return data.items;
     return data.items.filter((b) => {
       if (activeTab === "triage") return b.stateGroup === "TRIAGE";
       if (activeTab === "open") return b.stateGroup === "OPEN" || b.stateGroup === "FIXING";
@@ -134,10 +168,17 @@
     });
   });
 
+  const totalBugCount = $derived.by(() => {
+    const c = data?.counts;
+    if (!c) return 0;
+    return c.triage + c.open + c.fixing + c.draftPr + c.resolved + c.ignored;
+  });
+
   function onKeyDown(e: KeyboardEvent) {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (isEditableKeyboardTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "Escape" && selectedDetail) {
-      selectedDetail = null;
+      e.preventDefault();
+      closeDrawer();
       return;
     }
     if ((e.key === "j" || e.key === "k") && visibleBugs.length > 0) {
@@ -145,7 +186,16 @@
       const next = e.key === "j"
         ? Math.min(visibleBugs.length - 1, idx + 1)
         : Math.max(0, idx <= 0 ? 0 : idx - 1);
+      e.preventDefault();
       void openBug(visibleBugs[next]!.id);
+      return;
+    }
+    if (selectedDetail && !busy) {
+      const action = resolveBugTriageShortcut(e.key, selectedDetail.bug.stateGroup);
+      if (action) {
+        e.preventDefault();
+        void handleTriage(selectedDetail.bug.id, { action });
+      }
     }
   }
 
@@ -159,22 +209,25 @@
 <section class="bugs-workbench" aria-label="Project Bugs">
   <header class="bugs-toolbar">
     <div class="bugs-tabs" role="tablist" aria-label="Bug state groups">
-      <button type="button" role="tab" aria-selected={activeTab === "triage"} class:active={activeTab === "triage"} onclick={() => (activeTab = "triage")}>
+      <button type="button" role="tab" aria-selected={activeTab === "triage"} class:active={activeTab === "triage"} onclick={() => selectTab("triage")}>
         Triage ({data?.counts.triage ?? 0})
       </button>
-      <button type="button" role="tab" aria-selected={activeTab === "open"} class:active={activeTab === "open"} onclick={() => (activeTab = "open")}>
+      <button type="button" role="tab" aria-selected={activeTab === "open"} class:active={activeTab === "open"} onclick={() => selectTab("open")}>
         Open &amp; Fixing ({(data?.counts.open ?? 0) + (data?.counts.fixing ?? 0)})
       </button>
-      <button type="button" role="tab" aria-selected={activeTab === "draft_pr"} class:active={activeTab === "draft_pr"} onclick={() => (activeTab = "draft_pr")}>
+      <button type="button" role="tab" aria-selected={activeTab === "draft_pr"} class:active={activeTab === "draft_pr"} onclick={() => selectTab("draft_pr")}>
         Draft PRs ({data?.counts.draftPr ?? 0})
       </button>
-      <button type="button" role="tab" aria-selected={activeTab === "resolved"} class:active={activeTab === "resolved"} onclick={() => (activeTab = "resolved")}>
+      <button type="button" role="tab" aria-selected={activeTab === "resolved"} class:active={activeTab === "resolved"} onclick={() => selectTab("resolved")}>
         Resolved ({(data?.counts.resolved ?? 0) + (data?.counts.ignored ?? 0)})
+      </button>
+      <button type="button" role="tab" aria-selected={activeTab === "all"} class:active={activeTab === "all"} onclick={() => selectTab("all")}>
+        All ({totalBugCount})
       </button>
     </div>
 
     <div class="bugs-filters">
-      <select aria-label="Filter by category" bind:value={categoryFilter} onchange={() => void refresh()}>
+      <select aria-label="Filter by category" bind:value={categoryFilter} onchange={handleCategoryChange}>
         <option value="">All Categories</option>
         <option value="FUNCTIONAL">Functional</option>
         <option value="LATENCY_CPU">Latency &amp; CPU</option>
@@ -277,10 +330,10 @@
         {busy}
         {allowCloudFix}
         {statusMessage}
-        onClose={() => (selectedDetail = null)}
+        onClose={closeDrawer}
         onTriage={handleTriage}
         onDispatchFix={handleDispatchFix}
-        onOpenRun={adapter.openRun}
+        onOpenRun={adapter.openRun ? (runId, replayOffsetMs, testId) => adapter.openRun?.(runId, replayOffsetMs, testId) : undefined}
       />
     {/if}
   </div>
