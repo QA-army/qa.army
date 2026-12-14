@@ -38,6 +38,8 @@
 <p align="center">
   <a href="https://app.qa.army">Get Started Free</a>
   ·
+  <a href="https://discord.gg/8RVerm2eF">Join Our Discord</a>
+  ·
   <a href="https://github.com/QA-army/qa.army/issues">GitHub Issues</a>
   ·
   <a href="packages/contracts/openapi.json">OpenAPI Spec</a><br />
@@ -197,6 +199,7 @@ The local stdio MCP server (`apps/cli/local-mcp.mjs`) and `npm run pr:test` CLI 
 ## Support QA.army
 
 - **Star the repository** to follow releases and help other engineering teams discover QA.army.
+- **Community & Support:** join our [Discord](https://discord.gg/8RVerm2eF) to ask questions, share setups, and discuss QA.army.
 - **Contribute:** read [AGENTS.md](AGENTS.md), run `npm run verify:contracts && npm run verify:receipt && npm run check:ui`, and open a pull request.
 - **Sponsorship & Sovereign Deployments:** reach out at [hello@qa.army](mailto:hello@qa.army) or explore air-gapped on-prem / private-VPC deployments by [Perirun](https://perirun.com).
 
