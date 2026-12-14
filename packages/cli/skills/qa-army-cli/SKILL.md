@@ -84,8 +84,8 @@ live Test Run URL when present.
 QA.army runs dynamic tests and regression tests on qualifying pull requests with a matching Vercel preview when the GitHub App
 and Project integration are connected and both suites are configured. The App posts a `QA.army`
 check (not a CLI GitHub Action). Both suites must pass with complete Runs,
-finalized evidence, and cleanup. Free is $0 with 10 tests total and 100 Runs
-total, no card and no renewal; for more capacity, Upgrade or Get started.
+finalized evidence, and cleanup. Free is $0 with 10 saved Tests and 100 Cloud Runs
+per month (renews monthly, 30-day retention, 2 managed concurrent, uncapped BYOK), no card required; for more capacity, Upgrade or Get started.
 
 ### Set up
 
