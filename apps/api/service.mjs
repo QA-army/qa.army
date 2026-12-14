@@ -106,7 +106,25 @@ const eligibleMemory = `m.document->>'state'='approved'
       AND newer.document->>'state' IN ('approved','archived','superseded')
   )`;
 
+const MEMORY_SECRET_PATTERNS = [
+  /bearer\s+[A-Za-z0-9._~+/=-]{12,}/i,
+  /\bsk-[A-Za-z0-9_-]{16,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /postgres(?:ql)?:\/\/[^:\s]+:[^@\s]+@/i,
+  /wss?:\/\/[^\s"']+[?&](?:token|jwt|key)=[^\s"'&]+/i,
+  /(?:api[_-]?key|access[_-]?token|password|secret|auth[_-]?token)["']?\s*[:=]\s*["']?[^\s"']{6,}/i,
+];
+
+function assertMemorySecretFree(text) {
+  const value = String(text ?? "");
+  if (MEMORY_SECRET_PATTERNS.some((re) => re.test(value))) {
+    throw invalid("Memory text cannot contain credential-like values.");
+  }
+}
+
 async function validateMemoryWrite(db, p, body, workspaceScoped = false) {
+  assertMemorySecretFree(body.text);
   await workspace(db, p, true);
   if (!workspaceScoped) {
     // Admission takes the matching shared lock so archiving and new admissions have a stable order.
