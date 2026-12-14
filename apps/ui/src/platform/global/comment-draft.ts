@@ -1,4 +1,4 @@
-// The Jira comment a record would carry, drawn as Niranjan's "a2ui" template (APP-5252, comment 1427543;
+// The Jira comment a record would carry, formatted as a structured ADF template (paired with
 // backend/src/views/jira-comment.ts is where the real ADF is made): a bold heading (Passed:, Failed: or
 // Error:) over a vertical two-column table of six rows, Ticket, Platform, Build, Verdict, Evidence and
 // Notes, whose label cells are bold and shaded by verdict. This only shapes what the page already has

@@ -5,7 +5,7 @@
 //      testRunWorkflow Run is FAILED on the exact assertion, judged on a frame.
 //   2. The parent's trigger (verified-fix-trigger.ts, as the pr-check.ts snippet places it) requests one
 //      fix job keyed fix:{verificationId}:{attempt}:{failedRunId} and starts verifiedFixWorkflow once.
-//   3. The Hermes fix Soldier (platform #274 hermes-fix.py and SOUL.md, verbatim) proposes a patch; the
+//   3. The Hermes fix Soldier (hermes-fix.py and SOUL.md, verbatim) proposes a patch; the
 //      verbatim #273 validatePatch accepts it; it is committed to a local qa-army/fix/* branch.
 //   4. The fix commit is built as its own local preview; the same saved Test revision runs there as a
 //      testRunWorkflow child of the fix workflow, and the same assertion must be PASSED on a judged frame.

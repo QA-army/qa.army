@@ -7,7 +7,7 @@
 //   - each test's latest run, by test id, is kept apart from the boards, so a refresh that only
 //     moves a status doesn't rebuild them;
 //   - the Global workspace's focus areas pass through as the API sent them;
-//   - Jira QA: each board's tickets in the lanes of QA.army-Soldier's flow (the FEAT-9887 animation), by the lane
+//   - Jira QA: each board's tickets in the lanes of QA.army-Soldier's flow (the FEAT-100 animation), by the lane
 //     and state of the lifecycle the API declared (lifecycle.attributes.lane, lifecycle.state), and the
 //     board's stored tests as its registry.
 import type { FlowLane, GlobalFocusProject, GlobalPayload, GlobalRun, GlobalTest, GlobalTicket, GlobalTicketBoard, TicketCounts, TicketCriterion, TicketEventState, TicketLifecycleState, TicketOutcome } from "../lib/global-payload.ts";
@@ -294,7 +294,7 @@ export function cardTone(ticket: Pick<GlobalTicket, "lifecycle" | "queue">): Flo
 export const AC_SOURCE: Readonly<Record<TicketCriterion["source"], string>> = { ticket: "Ticket", epic: "Epic", feature: "Feature", soldier: "QA.army-Soldier" };
 
 /**
- * A criterion's source chip: "Ticket", "QA.army-Soldier", or "Epic APP-4796" / "Feature FEAT-6028", by the
+ * A criterion's source chip: "Ticket", "QA.army-Soldier", or "Epic EPIC-101" / "Feature FEAT-100", by the
  * criterion's own sourceKey, else the record's epic or feature key; just the word when neither says.
  */
 export function criterionSource(criterion: Pick<TicketCriterion, "source" | "sourceKey">, record: { readonly epic: { readonly key: string } | null; readonly feature: { readonly key: string } | null }): string {
@@ -326,7 +326,7 @@ export function lanesOf(board: GlobalTicketBoard): FlowLanes {
   return { ready: of("ready"), bugs: of("bugs"), recheck: of("recheck"), ac: of("ac"), tests: of("tests"), passed: of("passed"), fail: of("fail"), waiting: of("waiting") };
 }
 
-/** "AC written from FEAT-210 + APP-5117", when the record names where its criteria came from. */
+/** "AC written from FEAT-100 + EPIC-101", when the record names where its criteria came from. */
 export function acSourceLine(ticket: GlobalTicket): string | null {
   const from = [ticket.record?.feature?.key, ticket.record?.epic?.key].filter((key): key is string => !!key);
   return from.length ? `AC written from ${from.join(" + ")}` : null;
@@ -335,7 +335,7 @@ export function acSourceLine(ticket: GlobalTicket): string | null {
 /** The words under a ticket's key: its summary, else what its latest event said. */
 export const ticketText = (ticket: GlobalTicket): string => ticket.summary ?? ticket.event?.note ?? "";
 
-/** "APP-5312" → "5312", as the queue lists it. */
+/** "APP-102" → "102", as the queue lists it. */
 export const ticketNumber = (key: string): string => key.slice(key.lastIndexOf("-") + 1);
 
 /** The API's status lower-cased, when it is one of the ten. Never worked out here. */

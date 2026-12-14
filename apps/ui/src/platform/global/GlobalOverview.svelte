@@ -8,8 +8,8 @@
   //     test groups (settings.group) and tests. Each test's square is its latest real run, with the
   //     status the API stamped on it, and opens that run's page. A square's popup opens a dialog that
   //     starts one real run through the API; nothing starts one on its own.
-  //   - Jira QA (TicketQaCard), last and closed, faded like a back room (Niranjan, 2026-11-06): QA.army-Soldier on
-  //     each board, as the FEAT-9887 flow: his tickets moving through the lanes as he records events and
+  //   - Jira QA (TicketQaCard), last and closed, faded like a back room: QA.army-Soldier on
+  //     each board, as the ticket lifecycle flow: tickets moving through the lanes as it records events and
   //     verdicts, with their criteria, runs and soldier-findings issues.
   // #/workspaces?test=<id> opens that test's board and scrolls to it. The header links the client
   // teams' getting-started guide.
