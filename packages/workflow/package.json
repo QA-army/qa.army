@@ -55,6 +55,14 @@
     "./pr-check-worker": {
       "types": "./dist/pr-check-worker-factory.d.ts",
       "default": "./dist/pr-check-worker-factory.js"
+    },
+    "./macos-farm": {
+      "types": "./dist/devices/macos/farm.d.ts",
+      "default": "./dist/devices/macos/farm.js"
+    },
+    "./macos-engine": {
+      "types": "./dist/runner/macos/engine.d.ts",
+      "default": "./dist/runner/macos/engine.js"
     }
   },
   "files": [

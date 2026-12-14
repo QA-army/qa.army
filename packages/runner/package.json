@@ -11,9 +11,10 @@
     "./odr-cloud-pool": "./odr-cloud-pool.js",
     "./e2e-cache": "./e2e-cache.js",
     "./perf-memory-sensor": "./perf-memory-sensor.js",
-    "./midscene": "./midscene.js"
+    "./midscene": "./midscene.js",
+    "./macos": "./macos/index.js"
   },
-  "scripts": { "verify:runner": "node verify.mjs" },
+  "scripts": { "verify:runner": "node verify.mjs && node --test macos/test/*.test.mjs" },
   "dependencies": {
     "@qa-army/contracts": "0.1.0",
     "@e2e-dev/core": "0.26.1",

@@ -3,8 +3,9 @@
 
 export class RunnerError extends Error {}
 
-const versions = new Map([["e2e", "0.26.1"], ["midscene", "1.14.0"]]);
+const versions = new Map([["e2e", "0.26.1"], ["midscene", "1.14.0"], ["hermes", "0.21.1"]]);
 const capabilities = Object.freeze(["navigate", "assertText", "screenshot", "replay"]);
+const targets = new Set(["web", "desktop"]);
 const families = new Set([
   "qwen2.5-vl", "qwen3-vl", "qwen3", "qwen3.5", "qwen3.6", "doubao-vision", "doubao-seed",
   "gemini", "vlm-ui-tars", "vlm-ui-tars-doubao", "vlm-ui-tars-doubao-1.5", "glm-v", "auto-glm",
@@ -12,12 +13,13 @@ const families = new Set([
 ]);
 
 export function getAdapter(name, target) {
-  if (target !== "web" || !versions.has(name)) throw new RunnerError("Unsupported journey adapter or target.");
+  if (!targets.has(target) || !versions.has(name)) throw new RunnerError("Unsupported journey adapter or target.");
   return Object.freeze({ name, version: versions.get(name), target, capabilities });
 }
 
 export function getAdapterTaskQueue(name = "e2e", target = "web") {
   if (name === "midscene") return `tq-midscene-${target}`;
+  if (name === "hermes") return `tq-hermes-${target}`;
   return `tq-e2e-${target}`;
 }
 
@@ -34,6 +36,11 @@ export function readLocalModel(env = process.env) {
 export function getConfiguredAdapters(env = process.env) {
   const adapters = [getAdapter("e2e", "web")];
   if (readLocalModel(env)) adapters.push(getAdapter("midscene", "web"));
+  if (env.QA_ARMY_MACOS_HERMES_ENABLED === "1" || env.QA_ARMY_HERMES_RUNNER === "1") {
+    adapters.push(getAdapter("hermes", "desktop"));
+    adapters.push(getAdapter("e2e", "desktop"));
+    if (readLocalModel(env)) adapters.push(getAdapter("midscene", "desktop"));
+  }
   return adapters;
 }
 

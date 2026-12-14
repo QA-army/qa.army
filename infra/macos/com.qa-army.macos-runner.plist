@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.qa-army.macos-runner</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/opt/qa-army/source/apps/worker/main.js</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/opt/qa-army/macos-runner</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TEMPORAL_TASK_QUEUE</key>
+    <string>qa-army-macos</string>
+    <key>QA_ARMY_MACOS_HERMES_ENABLED</key>
+    <string>1</string>
+    <key>QA_ARMY_MACOS_STATE_DIR</key>
+    <string>/var/lib/qa-army/macos-runner</string>
+    <key>QA_ARMY_SHUTDOWN_GRACE_TIME</key>
+    <string>300 seconds</string>
+    <key>E2E_TELEMETRY_DISABLED</key>
+    <string>1</string>
+    <key>DO_NOT_TRACK</key>
+    <string>1</string>
+  </dict>
+  <key>KeepAlive</key>
+  <dict>
+    <key>PathState</key>
+    <dict>
+      <key>/var/lib/qa-army/macos-runner/drain.requested</key>
+      <false/>
+    </dict>
+  </dict>
+  <key>ExitTimeOut</key>
+  <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>/var/log/qa-army/macos-runner.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/qa-army/macos-runner.err.log</string>
+</dict>
+</plist>

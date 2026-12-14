@@ -1,6 +1,6 @@
 # Third-party notices
 
-QA.army's first-party code is released under the [MIT License](../LICENSE). The components below keep their own licenses. Running `npm ci` installs the npm packages, and building with Docker Compose puts the npm packages and the other components listed here into the local images. License and NOTICE files ship inside each package under `node_modules/` and inside each upstream image.
+QA.army's first-party platform code is released under the [AGPL-3.0-only License](../LICENSE) (with MIT-licensed subpackages per [NOTICE](../NOTICE)). The components below keep their own licenses. Running `npm ci` installs the npm packages, and building with Docker Compose puts the npm packages and the other components listed here into the local images. License and NOTICE files ship inside each package under `node_modules/` and inside each upstream image.
 
 | Component | Version | License | Used for |
 | :-- | :-- | :-- | :-- |

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.qa-army.macos-auto-shutoff</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/qa-army/source/infra/macos/graceful-shutoff.sh</string>
+    <string>--action</string>
+    <string>sleep</string>
+    <string>--grace-ms</string>
+    <string>300000</string>
+    <string>--state-dir</string>
+    <string>/var/lib/qa-army/macos-runner</string>
+    <string>--receipt-file</string>
+    <string>/var/log/qa-army/macos-shutoff-receipt.json</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>86400</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>/var/log/qa-army/macos-auto-shutoff.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/qa-army/macos-auto-shutoff.err.log</string>
+</dict>
+</plist>
