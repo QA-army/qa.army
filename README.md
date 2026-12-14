@@ -28,11 +28,6 @@
   <br />
   <a href="https://docs.qa.army" rel="dofollow"><strong>Explore the docs »</strong></a>
   <br />
-
-  <br />
-  <!-- TODO: Replace with YouTube launch video URL once uploaded -->
-  <a href="#see-the-leading-qaarmy-features" rel="dofollow"><strong>Watch the 2-min Platform Demo »</strong></a>
-  <br />
 </p>
 
 <p align="center">
@@ -88,7 +83,6 @@
 ## 🔌 See the leading QA.army features
 
 <p align="center">
-  <!-- TODO: Replace href with YouTube launch video URL once uploaded -->
   <a href="https://www.qa.army/" target="_blank">
     <img alt="QA.army Platform Walkthrough" src=".github/assets/demo-video-poster.png" width="760" />
   </a>
@@ -212,13 +206,13 @@ Choose [QA.army Cloud](https://www.qa.army/) for a fully managed experience, or 
 
 | Area | QA.army Cloud | QA.army Open-source (self-hosted) |
 |---|---|---|
-| **Cost** | **Free** (`10` saved Tests + `100` Cloud Runs/mo, no credit card) · **Starter** `$39/mo` (`100` Runs/mo) · **Pro** `$149/mo` (`500` Runs/mo) · **Dedicated Agent** `$499/mo` (`2,000` Runs/mo) | Free forever (`AGPL-3.0-only` root, `MIT` workspace packages); you pay only for your own infra |
+| **Cost** | **Free** (`10` saved Tests + `100` Cloud Runs/mo renewing monthly, no credit card) · **Hobby** `$39/mo` (`150` Runs/mo) · **Startup** `$149/mo` (`750` Runs/mo) · **Boost** `$499/mo` (`3,000` Runs/mo) | Free forever (`AGPL-3.0-only` root, `MIT` workspace packages per `NOTICE`); you pay only for your own infra |
 | **Setup time** | Sign up at [app.qa.army](https://app.qa.army), connect a repo or preview URL, and run in minutes | Deploy via Docker Compose on macOS or Linux (`arm64` / `amd64`) with Postgres & Temporal |
 | **Hosting & data** | Managed AWS `us-west-2` infrastructure | Runs on your own laptop, CI runner, or private server; data never leaves your environment |
-| **Saved Tests & team seats** | Unlimited seats (`$0` seat tax); `10` saved Tests on Free, unlimited on Starter / Pro / Dedicated | Unlimited saved Tests and unlimited local usage |
-| **Monthly Cloud Runs** | `100` Runs/mo (Free & Starter), `500` Runs/mo (Pro), `2,000` Runs/mo (Dedicated) | Unlimited local Runs |
+| **Saved Tests & team seats** | Unlimited seats (`$0` seat tax); `10` saved Tests on Free, unlimited on Hobby / Startup / Boost | Unlimited saved Tests and unlimited local usage |
+| **Monthly Cloud Runs & Retention** | `100` Runs/mo (`2` managed concurrent, `30d` retention) on Free · `150` (`2` managed, `90d`) on Hobby · `750` (`5` managed, `180d`) on Startup · `3,000` (`15` managed, `365d`) on Boost · **BYOK concurrency uncapped across all plans** | Unlimited local Runs & uncapped local concurrency |
 | **GitHub PR checks & Verified Fix Draft PRs** | Automatic PR regression + diff dynamic checks, `@qa.army` signup/OTP inboxes, and Verified Fix Draft PRs | Local `pr:test` CLI and `qa-army-oss` stdio MCP server against your own checkouts |
-| **Browser & mobile execution** | Managed shared warm Graviton pool or isolated 24/7 EC2 Dedicated Agent | Local Chromium in Compose, host iOS/Android simulators, and free-tier clouds via `odr` |
+| **Browser & mobile execution** | Managed shared warm Graviton pool or isolated 24/7 EC2 Boost agent | Local Chromium in Compose, host iOS/Android simulators, and free-tier clouds via `odr` |
 | **AI models & keys** | Managed by QA.army (included per plan) | Bring your own LLM / vision model keys (`e2e` & `Midscene`); no platform markup |
 | **Testing Memory & Screengraph** | Included, with flaky-vs-regression triage & PostHog prod scouting on higher tiers | Included (`apps/api`, `apps/ui`, `packages/workflow`) |
 | **Offline verifiable receipts** | Full video, DOM, console, network, and receipt artifacts | Included (`qa-army-verify-receipt`) |

@@ -6,7 +6,7 @@ For the UI https://svelte.dev/llms.txt is non-negotiable.
 
 ## Scope
 
-This repository owns the **Rung 0 (`$0` MIT)** self-hosted Agentic QA Platform:
+This repository owns the **Rung 0 (`$0` `AGPL-3.0-only` root; `MIT` workspace subpackages per `NOTICE`)** self-hosted Agentic QA Platform (Community Discord: https://discord.gg/8RVerm2eF):
 
 1. **Canonical local contracts (`packages/contracts`):** OpenAPI specification, JSON Schemas, and TypeScript types aligned with [`QA-army/cli`](https://github.com/QA-army/cli), [`QA-army/mcp`](https://github.com/QA-army/mcp), and [`QA-army/skills`](https://github.com/QA-army/skills).
 2. **Local API & memory (`apps/api`):** Workspace, Project, Test, Run, Memory, and Evidence endpoints backed by zero-config `PGlite` or self-hosted `PostgreSQL`.
@@ -17,12 +17,12 @@ This repository owns the **Rung 0 (`$0` MIT)** self-hosted Agentic QA Platform:
 
 ## Non-negotiable engineering rules
 
-1. **100% MIT permissive dependency bar.** Only add runtime dependencies under `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, or `PostgreSQL` licenses. Never introduce `AGPL`, `GPL`, `SSPL`, `BSL`, `FSL`, or proprietary SDKs into this repository.
+1. **Permissive dependency bar for `MIT` workspace packages & runtime dependencies.** Only add runtime dependencies under `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, or `PostgreSQL` licenses. Never introduce `GPL`, `SSPL`, `BSL`, `FSL`, or proprietary SDKs into this repository (while preserving root `AGPL-3.0-only` licensing per `LICENSE` and `NOTICE`).
 2. **Adopt, do not rebuild.** Delegate device/browser session routing and free-tier spend locks to `open-device-router` (`odr`), durability to `Temporal`, and vision/DOM step actuation to `e2e` / `Midscene` adapters instead of writing bespoke drivers from scratch.
 3. **Evidence is the only pass condition.** A dispatched click or navigation never proves an outcome. Every passing Run requires verified observable assertions, finalized screenshot/artifact hashes, and a valid terminal receipt. Missing, interrupted, or screenshot-free attempts fail closed (`ERROR` or `FAILED`).
 4. **Always release browser and device handles.** Every code path that boots a browser, simulator, emulator, or `odr` session must release it in `finally` and record closure status in the receipt.
 5. **Zero secrets in tests, logs, or receipts.** Model keys and test account secrets enter exclusively through runtime environment variables or local secret stores. Never serialize credentials, bearer tokens, or session handles into Test JSON, database rows, logs, or receipts.
-6. **Strict public/cloud boundary.** Keep multi-tenant billing, hosted WorkOS/Cognito auth, `@qa.army` managed SES/SMS pools, cloud PR fleet schedulers, and Perirun air-gapped appliance packaging out of this MIT repository. Never commit internal paths, customer names, or cloud account identifiers.
+6. **Strict public/cloud boundary.** Keep multi-tenant billing, hosted WorkOS/Cognito auth, `@qa.army` managed SES/SMS pools, cloud PR fleet schedulers, and Perirun air-gapped appliance packaging out of this repository. Never commit internal paths, customer names, or cloud account identifiers.
 7. **Opt-in or zero telemetry.** Local runs make zero unrequested phone-home network calls to QA.army Cloud.
 8. **Truthful documentation.** Clearly separate built and verified packages from `planned` or `pre-release` surfaces in `README.md` and package docs.
 

@@ -25,8 +25,8 @@ qa-army setup --app-url https://example.com --project-name Example --input "$(ca
 
 | Target | Surface | Role of `qa-army` CLI | Status |
 | --- | --- | --- | --- |
-| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today. `$0` Free plan includes **10 saved Tests + 100 one-time Runs** (no card); paid tiers (`$39/mo` Starter, `$149/mo` Pro, `$499/mo` Dedicated) add shared monthly Run pools, PR gates, and human-reviewed draft fix PRs (rollout). | **Available** |
-| **Rung 0 — Self-Hosted MIT** | [`QA-army/qa.army`](https://github.com/QA-army/qa.army) (`localhost`) | Same canonical OpenAPI Test/Run/Receipt contract against a local MIT `qa.army` server (`Temporal` + `PGlite`/Postgres + `e2e`/`Midscene` + `odr`), without sending cloud WorkOS credentials off canonical HTTPS origins. | **Planned (`v0.1` bootstrap)** |
+| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today. `$0` Free plan includes **10 saved Tests + 100 Cloud Runs / month** (renews monthly, `2` managed concurrent, `30d` retention, no card); paid tiers (`$39/mo` Hobby: `150` Runs/mo, `2` managed concurrent, `90d`; `$149/mo` Startup: `750` Runs/mo, `5` managed concurrent, `180d`; `$499/mo` Boost: `3,000` Runs/mo, `15` managed concurrent, `365d`; **BYOK concurrency uncapped across all plans**) add monthly Run pools, PR gates, and human-reviewed draft fix PRs. | **Available** |
+| **Rung 0 — Self-Hosted (`AGPL-3.0-only`)** | [`QA-army/qa.army`](https://github.com/QA-army/qa.army) (`localhost`) | Same canonical OpenAPI Test/Run/Receipt contract against a local `AGPL-3.0-only` `qa.army` server (`MIT` subpackages per `NOTICE`; `Temporal` + `PGlite`/Postgres + `e2e`/`Midscene` + `odr`), without sending cloud WorkOS credentials off canonical HTTPS origins. | **Planned (`v0.1` bootstrap)** |
 | **Standalone `$0` Device Routing** | [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) (`odr`) | Direct `$0` iOS Simulator, Android emulator, and free-tier device-cloud sessions (`odr.receipt/v1`). `qa-army` manages Tests and Runs; `odr` routes raw device sessions. | **Available (`odr` repo)** |
 | **Rung 4 — Sovereign Edge** | [Perirun (`perirun.com`)](https://perirun.com) | Sealed private-VPC or on-prem verification perimeter speaking the canonical QA.army API (`0` bytes leave the boundary). | **Talk to us** |
 
@@ -122,7 +122,7 @@ There is no `qa-army pr run-dynamic` or `qa-army ci` command (`REQUEST_CAPABILIT
 qa-army tests run --test tst_... --wait --json
 ```
 
-Inject `QA_ARMY_API_KEY` or a governed access token through your secret mechanism; never put credentials in process arguments. The Free plan is $0 with 10 tests total and 100 Runs total, no card and no renewal. For more capacity, Upgrade or Get started.
+Inject `QA_ARMY_API_KEY` or a governed access token through your secret mechanism; never put credentials in process arguments. The Free plan is $0 with 10 saved Tests and 100 Cloud Runs / month (renews monthly, 30-day retention, 2 managed concurrent, uncapped BYOK), no credit card required. For more capacity, Upgrade or Get started.
 
 ## ACT outcomes
 
