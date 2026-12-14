@@ -23,6 +23,11 @@ test("launchd plists pass schema/lint validation, define 24h StartInterval, and 
     }
   }
 
+  const runnerXml = readFileSync(runnerPlist, "utf8");
+  assert.doesNotMatch(runnerXml, /<key>SuccessfulExit<\/key>/);
+  assert.match(runnerXml, /<key>PathState<\/key>/);
+  assert.match(runnerXml, /drain\.requested<\/key>\s*<false\/>/);
+
   const shutoffXml = readFileSync(shutoffPlist, "utf8");
   assert.match(shutoffXml, /<key>StartInterval<\/key>\s*<integer>86400<\/integer>/);
   assert.match(shutoffXml, /graceful-shutoff\.sh/);

@@ -117,6 +117,14 @@ export async function runGracefulShutoff({
     events.push({ phase: "drained", at: new Date().toISOString(), drainedInFlightRuns: peakInFlight });
   }
 
+  if (runnerLabel && process.platform === "darwin" && !dryRun) {
+    try {
+      await execFileFn("launchctl", ["bootout", runnerLabel], { timeout: 5000 });
+    } catch {
+      // Domain/service may already be unloaded or absent in test environments.
+    }
+  }
+
   const sweepResult = await sweepFn();
   const odrSweepStatus = sweepResult?.closureStatus === "verified" ? "verified" : "failed";
   events.push({ phase: "odr_sweep", at: new Date().toISOString(), odrSweepStatus, swept: sweepResult?.swept ?? 0 });

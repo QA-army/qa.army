@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode } from "@temporalio/worker";
 import { makeActivities } from "./activities.js";
-import { buildTemporalConnectOptions, expandWorkerQueues, runWorker } from "./service.js";
+import { buildTemporalConnectOptions, expandWorkerQueues, isDrainRequested, runWorker } from "./service.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -133,6 +135,82 @@ test("makeActivities provides safe default sweepOrphanedSessions without side ef
     assert.deepEqual(await delegated.sweepOrphanedSessions(), { swept: 2, unverified: 0 });
   } finally {
     await rm(emptyScratch, { recursive: true, force: true });
+  }
+});
+
+test("isDrainRequested detects drain.requested and makeActivities tracks active-runs/*.json cleanly", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "qa-worker-drain-state-"));
+  try {
+    assert.equal(isDrainRequested(stateDir), false);
+    const loadExample = async (name) => JSON.parse(await readFile(new URL(import.meta.resolve(`@qa-army/contracts/examples/${name}.json`)), "utf8"));
+    const queuedRun = await loadExample("queued");
+    const testDoc = await loadExample("test");
+    const projectDoc = await loadExample("project");
+    queuedRun.admission.memoryRevisions = [];
+    testDoc.memoryRevisions = [];
+    delete testDoc.testAccountId;
+    delete queuedRun.admission.testAccountId;
+    queuedRun.admission.engine = {
+      name: "temporal",
+      version: "1.24.0",
+      adapter: {
+        name: "e2e",
+        version: "0.26.1",
+        target: "web",
+        capabilities: ["navigate", "assertText", "screenshot", "replay"],
+      },
+    };
+
+    let sawActiveFile = false;
+    let currentRun = queuedRun;
+    const evidenceBytes = new Map();
+    const tx = {
+      query: async (sql, params) => {
+        if (sql.includes("FOR UPDATE")) {
+          return { rows: [{ snapshot: currentRun, cancel_requested: false, outcome: null }] };
+        }
+        if (sql.includes("FROM qa_projects")) return { rows: [{ document: projectDoc }] };
+        if (sql.includes("FROM qa_tests")) return { rows: [{ document: testDoc }] };
+        if (sql.includes("INSERT INTO qa_evidence")) {
+          evidenceBytes.set(params[0], params[3]);
+          return { rows: [] };
+        }
+        if (sql.includes("SELECT evidence_id,bytes FROM qa_evidence")) {
+          return { rows: [...evidenceBytes.entries()].map(([evidence_id, bytes]) => ({ evidence_id, bytes })) };
+        }
+        if (sql.includes("UPDATE qa_runs SET snapshot")) {
+          currentRun = JSON.parse(params[2]);
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+    };
+    const store = {
+      query: async (sql) => {
+        if (sql.includes("SELECT cancel_requested")) {
+          return { rows: [{ state: "running", cancel_requested: false }] };
+        }
+        return { rows: [] };
+      },
+      transaction: async (fn) => fn(tx),
+    };
+
+    const activities = makeActivities(store, {
+      stateDir,
+      runner: async () => {
+        sawActiveFile = existsSync(join(stateDir, "active-runs", `${queuedRun.runId}.json`));
+        return { state: "error", steps: [], evidence: [], cleanupState: "complete" };
+      },
+    });
+    const env = new MockActivityEnvironment();
+    await env.run(activities.executeAttempt, { runId: queuedRun.runId, attemptId: queuedRun.attemptId });
+    assert.equal(sawActiveFile, true);
+    assert.equal(existsSync(join(stateDir, "active-runs", `${queuedRun.runId}.json`)), false);
+
+    await writeFile(join(stateDir, "drain.requested"), "now\n", "utf8");
+    assert.equal(isDrainRequested(stateDir), true);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
   }
 });
 

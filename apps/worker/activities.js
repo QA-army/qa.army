@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
 
-import { readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -60,7 +60,7 @@ async function defaultSweepOrphanedSessions(scratchRoot) {
   return { swept, unverified };
 }
 
-export function makeActivities(store, { runner = executeRun, localModel, sweepSessions, scratchRoot } = {}) {
+export function makeActivities(store, { runner = executeRun, localModel, sweepSessions, scratchRoot, stateDir = process.env.QA_ARMY_MACOS_STATE_DIR } = {}) {
   let busy = Promise.resolve();
   const serialize = (fn) => {
     const next = busy.then(fn, fn);
@@ -70,48 +70,59 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
   async function execute(ref) {
     const context = Context.current();
     context.heartbeat();
-    const input = await startAttempt(store, ref);
-    if (!input) return;
-    if (!supports(input.run.admission.engine)) {
-      await recordOutcome(store, ref, input.test, { state: "error", steps: [], evidence: [], cleanupState: "complete" });
-      return;
+    const activeRunFile = stateDir ? join(stateDir, "active-runs", `${ref.runId}.json`) : null;
+    if (activeRunFile) {
+      await mkdir(join(stateDir, "active-runs"), { recursive: true });
+      await writeFile(activeRunFile, JSON.stringify({ runId: ref.runId, attemptId: ref.attemptId, startedAt: new Date().toISOString() }), "utf8");
     }
-
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, context.cancellationSignal]);
-    let poll;
-    let controlUnavailable = false;
-    async function heartbeat() {
-      try {
-        context.heartbeat();
-        const { rows } = await store.query(
-          "SELECT cancel_requested,snapshot->>'state' AS state FROM qa_runs WHERE run_id=$1 AND attempt_id=$2",
-          [ref.runId, ref.attemptId]);
-        if (rows[0]?.state !== "running" || rows[0]?.cancel_requested) controller.abort();
-      } catch {
-        controlUnavailable = true;
-        controller.abort();
-      }
-    }
-    const timer = setInterval(() => {
-      if (!poll) poll = heartbeat().finally(() => { poll = undefined; });
-    }, 1500);
     try {
-      await heartbeat();
-      const result = await runner({
-        ...input, signal, localModel,
-        resolveCredentials: input.testAccount && (() => resolveLocalCredentials(store, input.testAccount)),
-        onStep: (observation) => writeWithRetry(() => persistStep(store, ref, input.test, observation)),
-      });
-      if (controlUnavailable || (signal.aborted && !controller.signal.aborted)) {
-        // A worker shutdown/control outage cannot be a user-requested cancellation.
-        await writeWithRetry(() => recordOutcome(store, ref, input.test, { ...result, state: "error" }));
-      } else {
-        await writeWithRetry(() => recordOutcome(store, ref, input.test, result));
+      const input = await startAttempt(store, ref);
+      if (!input) return;
+      if (!supports(input.run.admission.engine)) {
+        await recordOutcome(store, ref, input.test, { state: "error", steps: [], evidence: [], cleanupState: "complete" });
+        return;
+      }
+
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, context.cancellationSignal]);
+      let poll;
+      let controlUnavailable = false;
+      async function heartbeat() {
+        try {
+          context.heartbeat();
+          const { rows } = await store.query(
+            "SELECT cancel_requested,snapshot->>'state' AS state FROM qa_runs WHERE run_id=$1 AND attempt_id=$2",
+            [ref.runId, ref.attemptId]);
+          if (rows[0]?.state !== "running" || rows[0]?.cancel_requested) controller.abort();
+        } catch {
+          controlUnavailable = true;
+          controller.abort();
+        }
+      }
+      const timer = setInterval(() => {
+        if (!poll) poll = heartbeat().finally(() => { poll = undefined; });
+      }, 1500);
+      try {
+        await heartbeat();
+        const result = await runner({
+          ...input, signal, localModel,
+          resolveCredentials: input.testAccount && (() => resolveLocalCredentials(store, input.testAccount)),
+          onStep: (observation) => writeWithRetry(() => persistStep(store, ref, input.test, observation)),
+        });
+        if (controlUnavailable || (signal.aborted && !controller.signal.aborted)) {
+          // A worker shutdown/control outage cannot be a user-requested cancellation.
+          await writeWithRetry(() => recordOutcome(store, ref, input.test, { ...result, state: "error" }));
+        } else {
+          await writeWithRetry(() => recordOutcome(store, ref, input.test, result));
+        }
+      } finally {
+        clearInterval(timer);
+        await poll;
       }
     } finally {
-      clearInterval(timer);
-      await poll;
+      if (activeRunFile) {
+        await rm(activeRunFile, { force: true }).catch(() => {});
+      }
     }
   }
   return {

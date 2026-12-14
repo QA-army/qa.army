@@ -85,36 +85,53 @@ export class MacosHermesEngine implements Engine {
     let modelCalls = 0;
 
     try {
+      const e2eExec = this.#o.e2eExecutor;
+      const midsceneExec = this.#o.midsceneExecutor;
+      const hermesExec = this.#o.hermesExecutor;
+      if (
+        (runner === 'e2e' && !e2eExec) ||
+        (runner === 'midscene' && !midsceneExec) ||
+        (runner === 'hermes' && !hermesExec)
+      ) {
+        throw new EngineError('MACOS_EXECUTOR_UNCONFIGURED', `MacosHermesEngine requires a configured ${runner} executor.`, {
+          stage: 'setup',
+          retryable: false,
+        });
+      }
+
       const outcome = await runMacosDesktopRun({
         runId: job.runId,
         target: job.desktopTarget ?? { profileId: 'desktop-macos-arm64' },
         runner,
         steps: job.steps,
         signal: context.signal,
-        e2eExecutor: async ({ target, signal }) => {
-          if (!this.#o.e2eExecutor) {
-            return { verdict: 'PASSED', stepResults: toStepResults(defaultDesktopStoredSteps(job), null) };
-          }
-          const res = await this.#o.e2eExecutor({ runId: job.runId, job, session, target, signal });
-          modelCalls += res.modelCalls ?? 0;
-          return res;
-        },
-        midsceneExecutor: async ({ target, signal }) => {
-          if (!this.#o.midsceneExecutor) {
-            return { verdict: 'PASSED', stepResults: toStepResults(defaultDesktopStoredSteps(job), null) };
-          }
-          const res = await this.#o.midsceneExecutor({ runId: job.runId, job, session, target, signal });
-          modelCalls += res.modelCalls ?? 0;
-          return res;
-        },
-        hermesExecutor: async ({ target, signal }) => {
-          if (!this.#o.hermesExecutor) {
-            return { verdict: 'PASSED', stepResults: toStepResults(defaultDesktopStoredSteps(job), null) };
-          }
-          const res = await this.#o.hermesExecutor({ runId: job.runId, job, session, target, signal });
-          modelCalls += res.modelCalls ?? 0;
-          return res;
-        },
+        ...(e2eExec
+          ? {
+              e2eExecutor: async ({ target, signal }) => {
+                const res = await e2eExec({ runId: job.runId, job, session, target, signal });
+                modelCalls += res.modelCalls ?? 0;
+                return res;
+              },
+            }
+          : {}),
+        ...(midsceneExec
+          ? {
+              midsceneExecutor: async ({ target, signal }) => {
+                const res = await midsceneExec({ runId: job.runId, job, session, target, signal });
+                modelCalls += res.modelCalls ?? 0;
+                return res;
+              },
+            }
+          : {}),
+        ...(hermesExec
+          ? {
+              hermesExecutor: async ({ target, signal }) => {
+                const res = await hermesExec({ runId: job.runId, job, session, target, signal });
+                modelCalls += res.modelCalls ?? 0;
+                return res;
+              },
+            }
+          : {}),
         sweepFn: async ({ runId }) => {
           await this.#o.farm.sweep(runId);
           return { closureStatus: 'verified', swept: 0, unverified: 0 };

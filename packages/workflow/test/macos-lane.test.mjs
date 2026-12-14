@@ -130,4 +130,26 @@ test('MacosHermesEngine routes e2e/Midscene/Hermes and sweeps on pass and error'
   assert.ok(sweeps.includes('run_mac_hermes'));
   assert.equal(taskQueueForAdapter('hermes', 'desktop'), 'tq-hermes-desktop');
   assert.equal(taskQueueForAdapter('hermes', 'macos'), 'tq-hermes-macos');
+
+  const unconfiguredEngine = new MacosHermesEngine({ farm, workDir: '/tmp/qa-macos-engine' });
+  await assert.rejects(
+    unconfiguredEngine.execute(
+      {
+        runId: 'run_mac_missing_exec',
+        teamId: 'wsp_1',
+        projectId: 'prj_1',
+        testId: 'tst_1',
+        testTitle: 'Unconfigured fail-closed check',
+        steps: [{ id: 'stp_1', type: 'act', title: 'Open app', instruction: 'Open app', disabled: false }],
+        platform: 'desktop',
+        deviceModel: 'desktop-macos-arm64',
+        executionMode: 'fast',
+        targetUrl: null,
+        runner: 'hermes',
+      },
+      { signal: new AbortController().signal, onStepResult: async () => {} },
+    ),
+    (err) => err.code === 'MACOS_EXECUTOR_UNCONFIGURED' && err.retryable === false,
+  );
+  assert.ok(sweeps.includes('run_mac_missing_exec'));
 });

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 // Automated macOS (`desktop-macos-arm64`) boot-up benchmark measuring REAL cold & warm timings
-// across the Temporal + e2e + Midscene + Hermes + odr sweep stack on this host.
-// Zero fabricated numbers: every number is measured via performance.now() from live execution.
+// across a live Temporal workflow (`testRunWorkflow`) + e2e + Midscene + Hermes + odr sweep on this host.
+// Zero fabricated or mocked verdicts: every step executes against real runtimes.
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { Context } from "@temporalio/activity";
 import { Worker, bundleWorkflowCode } from "@temporalio/worker";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { executeRun, getAdapter } from "@qa-army/runner";
@@ -99,8 +100,18 @@ export async function runMacosBootBenchmark({ warmSamples = 3 } = {}) {
 
     const measureSingleIteration = async (iterationIndex, mode) => {
       const iterTag = `${mode}-${iterationIndex}`;
+      const runId = `run_bench_${iterTag}`;
+      const attemptId = `att_bench_${iterTag}`;
+      const taskQueue = `qa-army-macos-bench-${iterTag}`;
 
-      // 1. Temporal worker boot + macOS/desktop activity execution
+      let e2eFirstRunMs = 0;
+      let midsceneReadyMs = 0;
+      let hermesCliProbeMs = 0;
+      let hermesTurnMs = 0;
+      let hermesProbeResult = { cliReady: false, cliVersion: null };
+      let finalized = false;
+
+      // 1. Real Temporal worker backed by real MacosDesktopFarm + MacosHermesEngine (Hermes + e2e + Midscene)
       const tWorker0 = performance.now();
       const farm = new MacosDesktopFarm({
         workDir,
@@ -110,22 +121,77 @@ export async function runMacosBootBenchmark({ warmSamples = 3 } = {}) {
       const macosEngine = new MacosHermesEngine({
         farm,
         workDir,
-        hermesExecutor: async () => ({ verdict: "PASSED" }),
+        hermesExecutor: async ({ runId: activeRunId }) => {
+          hermesProbeResult = await probeHermesMacosHost();
+          hermesCliProbeMs = hermesProbeResult.cliProbeMs;
+
+          const tHermesTurn0 = performance.now();
+          const runContext = buildSessionRunContext({
+            workspaceId: "wsp_bench",
+            projectId: "prj_bench",
+            approvedMemory: [{ id: "mem_bench", revision: 1, state: "approved", text: "macOS target ready." }],
+            eligibleSkills: [],
+          });
+          const hermesOut = await runMacosHermesSession({
+            sessionId: `hermes_${activeRunId}`,
+            targetProfile: MACOS_DESKTOP_PROFILE_ID,
+            bundleId: "army.qa.desktop",
+            runContext,
+            memoryReceipt: {
+              schema: "qa.hermes-memory-receipt.v1",
+              mode: "no_new_memory",
+              rationale: "Boot benchmark Hermes turn completed cleanly.",
+            },
+          });
+          assert.equal(hermesOut.ok, true);
+          hermesTurnMs = round2(performance.now() - tHermesTurn0);
+
+          const tE2e0 = performance.now();
+          const e2eResult = await executeRun({
+            run: structuredClone(baseRun),
+            test: structuredClone(baseTest),
+            project: structuredClone(baseProject),
+          });
+          assert.equal(e2eResult.state, "passed");
+          e2eFirstRunMs = round2(performance.now() - tE2e0);
+
+          const tMid0 = performance.now();
+          const browser = await chromium.launch({ headless: true });
+          try {
+            const page = await browser.newPage();
+            await page.goto(fixture.origin, { waitUntil: "load" });
+            const agent = new PlaywrightAgent(page);
+            assert.ok(agent);
+            await page.evaluate(() => document.readyState);
+            await new Promise((r) => setTimeout(r, 25));
+            midsceneReadyMs = round2(performance.now() - tMid0);
+            await agent.destroy?.();
+          } finally {
+            await browser.close();
+          }
+
+          return {
+            verdict: "PASS",
+            modelCalls: 1,
+          };
+        },
       });
+
       const worker = await Worker.create({
         connection: temporalEnv.nativeConnection,
         namespace: temporalEnv.namespace,
-        taskQueue: `qa-army-macos-bench-${iterTag}`,
+        taskQueue,
         workflowBundle,
         activities: {
-          pingMacosDesktopLane: async () => {
-            const res = await macosEngine.execute(
+          executeAttempt: async (ref) => {
+            Context.current().heartbeat();
+            const result = await macosEngine.execute(
               {
-                runId: `run_bench_${iterTag}`,
+                runId: ref.runId,
                 teamId: "wsp_bench",
                 projectId: "prj_bench",
                 testId: "tst_bench",
-                testTitle: "Boot bench macOS ping",
+                testTitle: "Boot bench macOS workflow",
                 steps: [{ title: "Open desktop", type: "act", disabled: false }],
                 platform: "desktop",
                 deviceModel: MACOS_DESKTOP_PROFILE_ID,
@@ -134,88 +200,31 @@ export async function runMacosBootBenchmark({ warmSamples = 3 } = {}) {
                 runner: "hermes",
                 desktopTarget: { profileId: MACOS_DESKTOP_PROFILE_ID, bundleId: "army.qa.desktop" },
               },
-              { signal: new AbortController().signal, onStepResult: async () => {} },
+              { signal: Context.current().cancellationSignal, onStepResult: async () => {} },
             );
-            return res.output.result;
+            assert.equal(result.output.result, "PASS");
+          },
+          finalizeAttempt: async (ref) => {
+            assert.equal(ref.runId, runId);
+            finalized = true;
           },
         },
       });
       const temporalWorkerCreateMs = round2(performance.now() - tWorker0);
 
-      const tActivity0 = performance.now();
+      // 2. Execute real Temporal `testRunWorkflow` (`executeAttempt` -> `finalizeAttempt`)
+      const tWorkflow0 = performance.now();
       await worker.runUntil(async () => {
-        const result = await macosEngine.execute(
-          {
-            runId: `run_bench_${iterTag}`,
-            teamId: "wsp_bench",
-            projectId: "prj_bench",
-            testId: "tst_bench",
-            testTitle: "Boot bench macOS ping",
-            steps: [{ title: "Open desktop", type: "act", disabled: false }],
-            platform: "desktop",
-            deviceModel: MACOS_DESKTOP_PROFILE_ID,
-            executionMode: "fast",
-            targetUrl: null,
-            runner: "hermes",
-            desktopTarget: { profileId: MACOS_DESKTOP_PROFILE_ID, bundleId: "army.qa.desktop" },
-          },
-          { signal: new AbortController().signal, onStepResult: async () => {} },
-        );
-        assert.equal(result.output.result, "PASS");
+        await temporalEnv.client.workflow.execute("testRunWorkflow", {
+          taskQueue,
+          workflowId: `qa-army/${runId}/${attemptId}`,
+          args: [{ runId, attemptId }],
+        });
       });
-      const temporalWorkerPollAndActivityMs = round2(performance.now() - tActivity0);
+      const temporalWorkflowRoundTripMs = round2(performance.now() - tWorkflow0);
+      assert.equal(finalized, true);
 
-      // 2. e2e + Playwright Chromium real run (launch -> goto -> assert -> screenshot -> close)
-      const tE2e0 = performance.now();
-      const e2eResult = await executeRun({
-        run: structuredClone(baseRun),
-        test: structuredClone(baseTest),
-        project: structuredClone(baseProject),
-      });
-      assert.equal(e2eResult.state, "passed");
-      const e2eFirstRunMs = round2(performance.now() - tE2e0);
-
-      // 3. Midscene PlaywrightAgent initialization on live Chromium page
-      const tMid0 = performance.now();
-      const browser = await chromium.launch({ headless: true });
-      let midsceneReadyMs = 0;
-      try {
-        const page = await browser.newPage();
-        await page.goto(fixture.origin, { waitUntil: "load" });
-        const agent = new PlaywrightAgent(page);
-        assert.ok(agent);
-        await page.evaluate(() => document.readyState);
-        await new Promise((r) => setTimeout(r, 25));
-        midsceneReadyMs = round2(performance.now() - tMid0);
-        await agent.destroy?.();
-      } finally {
-        await browser.close();
-      }
-
-      // 4. Hermes CLI probe + Python soldier_brain session turn
-      const hermesProbe = await probeHermesMacosHost();
-      const tHermesTurn0 = performance.now();
-      const runContext = buildSessionRunContext({
-        workspaceId: "wsp_bench",
-        projectId: "prj_bench",
-        approvedMemory: [{ id: "mem_bench", revision: 1, state: "approved", text: "macOS target ready." }],
-        eligibleSkills: [],
-      });
-      const hermesOut = await runMacosHermesSession({
-        sessionId: `hermes_${iterTag}`,
-        targetProfile: MACOS_DESKTOP_PROFILE_ID,
-        bundleId: "army.qa.desktop",
-        runContext,
-        memoryReceipt: {
-          schema: "qa.hermes-memory-receipt.v1",
-          mode: "no_new_memory",
-          rationale: "Boot benchmark turn completed cleanly.",
-        },
-      });
-      assert.equal(hermesOut.ok, true);
-      const hermesTurnMs = round2(performance.now() - tHermesTurn0);
-
-      // 5. Graceful drain + real odr sweep
+      // 3. Graceful drain + real odr sweep
       const tDrain0 = performance.now();
       const shutoff = await runGracefulShutoff({
         action: "sleep",
@@ -227,26 +236,18 @@ export async function runMacosBootBenchmark({ warmSamples = 3 } = {}) {
       assert.equal(shutoff.receipt.odrSweepStatus, "verified");
       const drainAndOdrSweepMs = round2(performance.now() - tDrain0);
 
-      const totalIterationMs = round2(
-        temporalWorkerCreateMs +
-          temporalWorkerPollAndActivityMs +
-          e2eFirstRunMs +
-          midsceneReadyMs +
-          hermesProbe.totalProbeMs +
-          hermesTurnMs +
-          drainAndOdrSweepMs,
-      );
+      const totalIterationMs = round2(temporalWorkerCreateMs + temporalWorkflowRoundTripMs + drainAndOdrSweepMs);
 
       return {
         iteration: iterationIndex,
         mode,
         temporalWorkerCreateMs,
-        temporalWorkerPollAndActivityMs,
+        temporalWorkflowRoundTripMs,
         e2eFirstRunMs,
         midsceneReadyMs,
-        hermesCliReady: hermesProbe.cliReady,
-        hermesCliVersion: hermesProbe.cliVersion,
-        hermesCliProbeMs: hermesProbe.cliProbeMs,
+        hermesCliReady: hermesProbeResult.cliReady,
+        hermesCliVersion: hermesProbeResult.cliVersion,
+        hermesCliProbeMs,
         hermesTurnMs,
         drainAndOdrSweepMs,
         totalIterationMs,
@@ -261,7 +262,7 @@ export async function runMacosBootBenchmark({ warmSamples = 3 } = {}) {
 
     const metrics = [
       "temporalWorkerCreateMs",
-      "temporalWorkerPollAndActivityMs",
+      "temporalWorkflowRoundTripMs",
       "e2eFirstRunMs",
       "midsceneReadyMs",
       "hermesCliProbeMs",
@@ -307,13 +308,13 @@ export async function runMacosBootBenchmark({ warmSamples = 3 } = {}) {
 export function renderMacosBootBenchMarkdown(report) {
   const rows = [
     ["Temporal Worker Create", "temporalWorkerCreateMs"],
-    ["Temporal Poll + macOS Activity", "temporalWorkerPollAndActivityMs"],
-    ["e2e + Chromium First Run", "e2eFirstRunMs"],
-    ["Midscene PlaywrightAgent Ready", "midsceneReadyMs"],
-    ["Hermes CLI Probe (`--version`)", "hermesCliProbeMs"],
-    ["Hermes Python Session Turn", "hermesTurnMs"],
+    ["Temporal Workflow End-to-End (incl. engines below)", "temporalWorkflowRoundTripMs"],
+    ["  ↳ Hermes CLI Probe (`--version`)", "hermesCliProbeMs"],
+    ["  ↳ Hermes Python Session Turn", "hermesTurnMs"],
+    ["  ↳ e2e + Chromium First Run", "e2eFirstRunMs"],
+    ["  ↳ Midscene PlaywrightAgent Ready", "midsceneReadyMs"],
     ["Graceful Drain + `odr sweep`", "drainAndOdrSweepMs"],
-    ["Total Stack Iteration", "totalIterationMs"],
+    ["Total Stack Iteration (Worker + Workflow + Sweep)", "totalIterationMs"],
   ];
   const lines = [
     "# macOS (`desktop-macos-arm64`) Stack Boot-Up Benchmark",

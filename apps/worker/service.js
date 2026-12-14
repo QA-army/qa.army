@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
 
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
@@ -95,6 +97,11 @@ export async function dispatchPending(store, client, taskQueue) {
   return rows.length;
 }
 
+export function isDrainRequested(stateDir = process.env.QA_ARMY_MACOS_STATE_DIR) {
+  if (!stateDir) return false;
+  return existsSync(join(stateDir, "drain.requested"));
+}
+
 export async function runWorker({
   store,
   address = process.env.TEMPORAL_ADDRESS ?? "temporal:7233",
@@ -106,6 +113,8 @@ export async function runWorker({
   runner,
   localModel,
   dispatchInterval = 500,
+  stateDir = process.env.QA_ARMY_MACOS_STATE_DIR,
+  shutdownGraceTime = process.env.QA_ARMY_SHUTDOWN_GRACE_TIME ?? "300 seconds",
 }) {
   const connectOpts = buildTemporalConnectOptions({ address, tls, apiKey });
   const native = await NativeConnection.connect(connectOpts);
@@ -114,7 +123,7 @@ export async function runWorker({
     connection = await Connection.connect(connectOpts);
     const client = new Client({ connection, namespace });
     const workflowsPath = fileURLToPath(new URL("./workflows.js", import.meta.url));
-    const activities = makeActivities(store, { runner, localModel });
+    const activities = makeActivities(store, { runner, localModel, stateDir });
     const queues = expandWorkerQueues(taskQueue);
     const workflowBundle = queues.length > 1
       ? await bundleWorkflowCode({
@@ -136,7 +145,7 @@ export async function runWorker({
       ...(workflowBundle ? { workflowBundle } : { workflowsPath }),
       activities,
       maxConcurrentActivityTaskExecutions: 1,
-      shutdownGraceTime: "10 seconds",
+      shutdownGraceTime,
     })));
     const stop = new AbortController();
     const shutdown = () => {
@@ -146,9 +155,13 @@ export async function runWorker({
     };
     const work = Promise.all(workers.map((worker) => worker.run()));
     signal?.addEventListener("abort", shutdown, { once: true });
-    if (signal?.aborted) shutdown();
+    if (signal?.aborted || isDrainRequested(stateDir)) shutdown();
     const dispatch = (async () => {
       while (!stop.signal.aborted && !signal?.aborted) {
+        if (isDrainRequested(stateDir)) {
+          shutdown();
+          break;
+        }
         try {
           await dispatchPending(store, client, taskQueue);
         } catch {
