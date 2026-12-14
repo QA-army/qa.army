@@ -78,22 +78,28 @@ export type {
 } from './status/run-status.ts';
 export type * from './store/store.ts';
 
-/** Canonical Temporal task queues per architecture research (e2e default, Midscene specialist). */
+/** Canonical Temporal task queues per architecture research (e2e default, Midscene specialist, Hermes macOS/desktop). */
 export const ADAPTER_TASK_QUEUES = {
   e2e: {
     web: 'tq-e2e-web',
     mobile: 'tq-e2e-mobile',
+    desktop: 'tq-e2e-desktop',
   },
   midscene: {
     web: 'tq-midscene-web',
     desktop: 'tq-midscene-desktop',
     bridge: 'tq-midscene-bridge',
   },
+  hermes: {
+    desktop: 'tq-hermes-desktop',
+    macos: 'tq-hermes-macos',
+  },
 } as const;
 
 export function taskQueueForAdapter(adapterName: string, target = 'web'): string {
   if (adapterName === 'midscene') return `tq-midscene-${target}`;
   if (adapterName === 'e2e') return `tq-e2e-${target}`;
+  if (adapterName === 'hermes') return `tq-hermes-${target}`;
   return `tq-${adapterName}-${target}`;
 }
 
@@ -200,3 +206,11 @@ export type {
   MidsceneAgentLike,
   MidsceneDeviceEngineOptions,
 } from './runs/midscene/engine.ts';
+export {
+  MacosDesktopFarm,
+  type MacosDesktopFarmOptions,
+} from './devices/macos/farm.ts';
+export {
+  MacosHermesEngine,
+  type MacosHermesEngineOptions,
+} from './runner/macos/engine.ts';

@@ -75,6 +75,14 @@ test("expandWorkerQueues expands both qa-army-runs and qa-army-soldier", () => {
     "tq-e2e-mobile",
     "tq-midscene-web",
   ]);
+  assert.deepEqual(expandWorkerQueues("qa-army-macos"), [
+    "qa-army-macos",
+    "qaarmy-macos-desktop",
+    "tq-e2e-desktop",
+    "tq-midscene-desktop",
+    "tq-hermes-desktop",
+    "tq-hermes-macos",
+  ]);
   assert.deepEqual(expandWorkerQueues("qa-custom-queue"), ["qa-custom-queue"]);
 });
 

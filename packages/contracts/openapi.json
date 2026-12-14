@@ -2628,7 +2628,8 @@
             "enum": [
               "web",
               "android",
-              "ios"
+              "ios",
+              "desktop"
             ]
           },
           "capabilities": {
@@ -5371,6 +5372,152 @@
           },
           "autoFixP0P1PrRegressions": {
             "type": "boolean"
+          }
+        }
+      },
+      "DesktopTargetProfile": {
+        "type": "string",
+        "enum": [
+          "desktop-linux-1440x900",
+          "desktop-macos-arm64"
+        ]
+      },
+      "BuildSourceType": {
+        "type": "string",
+        "enum": [
+          "local_upload",
+          "firebase_app_distribution",
+          "apple_testflight"
+        ]
+      },
+      "CustomDesktopTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "profileId",
+          "os",
+          "arch"
+        ],
+        "properties": {
+          "profileId": {
+            "$ref": "#/components/schemas/DesktopTargetProfile"
+          },
+          "os": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "linux"
+            ]
+          },
+          "arch": {
+            "type": "string",
+            "enum": [
+              "arm64",
+              "x64"
+            ]
+          },
+          "osVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "bundleId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}$"
+          },
+          "buildFormat": {
+            "type": "string",
+            "enum": [
+              ".dmg",
+              ".app.zip",
+              ".pkg",
+              ".html",
+              ".zip"
+            ]
+          },
+          "buildSource": {
+            "$ref": "#/components/schemas/BuildSourceType"
+          },
+          "displayScale": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "resolution": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "width",
+              "height"
+            ],
+            "properties": {
+              "width": {
+                "type": "integer",
+                "minimum": 320,
+                "maximum": 7680
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 240,
+                "maximum": 4320
+              }
+            }
+          }
+        }
+      },
+      "MacosShutoffReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "pollingStopped",
+          "drainedInFlightRuns",
+          "timedOut",
+          "odrSweepStatus",
+          "action",
+          "executed",
+          "startedAt",
+          "completedAt"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "string",
+            "const": "macos-shutoff-receipt.v1"
+          },
+          "pollingStopped": {
+            "type": "boolean"
+          },
+          "drainedInFlightRuns": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "odrSweepStatus": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "failed"
+            ]
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "sleep",
+              "shutdown"
+            ]
+          },
+          "executed": {
+            "type": "boolean"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }

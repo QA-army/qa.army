@@ -3,11 +3,14 @@
 // device-credential-free environment, preloads Persona `SOUL.md` + declarative `skills/` packs,
 // and enforces the mandatory session-start Memory read & session-end Memory receipt contract.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, "../..");
@@ -342,4 +345,95 @@ export async function runHermesTurn(input, options = {}) {
       }),
     );
   });
+}
+
+/**
+ * Probes local macOS Hermes CLI and Python sandbox readiness without exposing secrets.
+ */
+export async function probeHermesMacosHost({
+  execFileFn = execFileAsync,
+  hermesBin = process.env.HERMES_BIN || "hermes",
+  pythonBin = process.env.HERMES_PYTHON || "python3",
+  env = process.env,
+} = {}) {
+  const scrubbedEnv = scrubHermesEnv(env);
+  const startedAt = performance.now();
+  let cliVersion = null;
+  let cliReady = false;
+  try {
+    const { stdout } = await execFileFn(hermesBin, ["--version"], {
+      env: scrubbedEnv,
+      timeout: 5000,
+    });
+    cliVersion = scrubSecretText(String(stdout ?? "").trim().split("\n")[0] || "unknown");
+    cliReady = cliVersion.length > 0;
+  } catch {
+    cliReady = false;
+  }
+  const pythonStartedAt = performance.now();
+  let pythonVersion = null;
+  let pythonReady = false;
+  try {
+    const { stdout } = await execFileFn(pythonBin, ["--version"], {
+      env: scrubbedEnv,
+      timeout: 5000,
+    });
+    pythonVersion = String(stdout ?? "").trim();
+    pythonReady = pythonVersion.length > 0;
+  } catch {
+    pythonReady = false;
+  }
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    appleSilicon: process.platform === "darwin" && process.arch === "arm64",
+    cliReady,
+    cliVersion,
+    cliProbeMs: Math.round((pythonStartedAt - startedAt) * 100) / 100,
+    pythonReady,
+    pythonVersion,
+    totalProbeMs: Math.round((performance.now() - startedAt) * 100) / 100,
+  };
+}
+
+/**
+ * Runs a macOS (`desktop-macos-arm64`) or custom desktop Hermes session inside a scrubbed
+ * subprocess, pinning desktop target metadata cleanly without ever admitting credentials.
+ */
+export async function runMacosHermesSession(input, options = {}) {
+  const targetProfile = input?.targetProfile ?? "desktop-macos-arm64";
+  if (!["desktop-macos-arm64", "desktop-linux-1440x900"].includes(targetProfile)) {
+    throw new Error(`Unsupported desktop targetProfile for Hermes session: ${targetProfile}`);
+  }
+  const bundleId = input?.bundleId ? String(input.bundleId).trim() : undefined;
+  if (bundleId && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}$/.test(bundleId)) {
+    throw new Error("Invalid desktop bundleId.");
+  }
+  const desktopGuidance = [
+    `Target profile: ${targetProfile}.`,
+    bundleId ? `App bundle: ${bundleId}.` : null,
+    input?.desktopGuidance ? String(input.desktopGuidance).trim() : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  assertNoSecretsInText(desktopGuidance, "desktopGuidance");
+
+  const startedAt = performance.now();
+  const basePersonaSoul = String(input?.personaSoul ?? "Verify desktop user journeys with clear screenshot and replay evidence.").trim();
+  const result = await runHermesTurn(
+    {
+      ...input,
+      personaSoul: `${basePersonaSoul}\n${desktopGuidance}`,
+    },
+    options,
+  );
+  const turnDurationMs = Math.round((performance.now() - startedAt) * 100) / 100;
+  return {
+    ...result,
+    targetProfile,
+    ...(bundleId ? { bundleId } : {}),
+    telemetry: {
+      turnDurationMs,
+    },
+  };
 }

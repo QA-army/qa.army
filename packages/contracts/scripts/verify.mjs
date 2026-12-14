@@ -116,4 +116,28 @@ const bugPacket = {
 function firstStepId(r) { return r.steps[0]?.id ?? "step_1"; }
 validateContract("BugEvidencePacket", bugPacket);
 assert.throws(() => validateContract("BugEvidencePacket", { ...bugPacket, severity: "CRITICAL" }));
+validateContract("Adapter", { name: "hermes", version: "0.21.1", target: "desktop", capabilities: ["navigate", "assertText", "screenshot", "replay"] });
+validateContract("CustomDesktopTarget", {
+  profileId: "desktop-macos-arm64",
+  os: "macos",
+  arch: "arm64",
+  osVersion: "15",
+  bundleId: "army.qa.desktop",
+  buildFormat: ".dmg",
+  buildSource: "apple_testflight",
+  displayScale: 2,
+  resolution: { width: 1440, height: 900 },
+});
+assert.throws(() => validateContract("CustomDesktopTarget", { profileId: "desktop-windows-x64", os: "macos", arch: "arm64" }));
+validateContract("MacosShutoffReceipt", {
+  schemaVersion: "macos-shutoff-receipt.v1",
+  pollingStopped: true,
+  drainedInFlightRuns: 2,
+  timedOut: false,
+  odrSweepStatus: "verified",
+  action: "sleep",
+  executed: true,
+  startedAt: new Date(0).toISOString(),
+  completedAt: new Date(1000).toISOString(),
+});
 console.log("Contract examples, event cursor, evidence bytes and rejection vectors verified.");

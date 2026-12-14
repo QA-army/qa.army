@@ -1,0 +1,135 @@
+{
+  "schema": "qa.macos-boot-bench.v1",
+  "recordedAt": "2026-12-14T11:35:42.438Z",
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "appleSilicon": true,
+    "macosVersion": "27.0",
+    "nodeVersion": "v26.8.1",
+    "hermesAvailable": true,
+    "hermesVersion": "Hermes Agent v0.21.1 (2026.9.7) · upstream 866332bf",
+    "odrAvailable": true
+  },
+  "oneTimeColdBootstrap": {
+    "temporalLocalServerBootMs": 339.62,
+    "temporalWorkflowBundleMs": 468.13,
+    "coldWithServerAndBundleMs": 2062.22
+  },
+  "cold": {
+    "iteration": 0,
+    "mode": "cold",
+    "temporalWorkerCreateMs": 106.25,
+    "temporalWorkerPollAndActivityMs": 69.73,
+    "e2eFirstRunMs": 711.08,
+    "midsceneReadyMs": 157.55,
+    "hermesCliReady": true,
+    "hermesCliVersion": "Hermes Agent v0.21.1 (2026.9.7) · upstream 866332bf",
+    "hermesCliProbeMs": 133.67,
+    "hermesTurnMs": 40.61,
+    "drainAndOdrSweepMs": 21.99,
+    "totalIterationMs": 1254.47
+  },
+  "warm": [
+    {
+      "iteration": 1,
+      "mode": "warm",
+      "temporalWorkerCreateMs": 79.35,
+      "temporalWorkerPollAndActivityMs": 40.35,
+      "e2eFirstRunMs": 324.42,
+      "midsceneReadyMs": 137.71,
+      "hermesCliReady": true,
+      "hermesCliVersion": "Hermes Agent v0.21.1 (2026.9.7) · upstream 866332bf",
+      "hermesCliProbeMs": 129.54,
+      "hermesTurnMs": 29.97,
+      "drainAndOdrSweepMs": 18,
+      "totalIterationMs": 769.73
+    },
+    {
+      "iteration": 2,
+      "mode": "warm",
+      "temporalWorkerCreateMs": 77.53,
+      "temporalWorkerPollAndActivityMs": 40.33,
+      "e2eFirstRunMs": 402.22,
+      "midsceneReadyMs": 139.01,
+      "hermesCliReady": true,
+      "hermesCliVersion": "Hermes Agent v0.21.1 (2026.9.7) · upstream 866332bf",
+      "hermesCliProbeMs": 133.72,
+      "hermesTurnMs": 31.55,
+      "drainAndOdrSweepMs": 17.84,
+      "totalIterationMs": 854.02
+    },
+    {
+      "iteration": 3,
+      "mode": "warm",
+      "temporalWorkerCreateMs": 79.2,
+      "temporalWorkerPollAndActivityMs": 39.23,
+      "e2eFirstRunMs": 294.51,
+      "midsceneReadyMs": 135.98,
+      "hermesCliReady": true,
+      "hermesCliVersion": "Hermes Agent v0.21.1 (2026.9.7) · upstream 866332bf",
+      "hermesCliProbeMs": 129.12,
+      "hermesTurnMs": 33.28,
+      "drainAndOdrSweepMs": 18.45,
+      "totalIterationMs": 740.16
+    }
+  ],
+  "warmSummary": {
+    "temporalWorkerCreateMs": {
+      "samples": 3,
+      "minMs": 77.53,
+      "medianMs": 79.2,
+      "p95Ms": 79.35,
+      "maxMs": 79.35
+    },
+    "temporalWorkerPollAndActivityMs": {
+      "samples": 3,
+      "minMs": 39.23,
+      "medianMs": 40.33,
+      "p95Ms": 40.35,
+      "maxMs": 40.35
+    },
+    "e2eFirstRunMs": {
+      "samples": 3,
+      "minMs": 294.51,
+      "medianMs": 324.42,
+      "p95Ms": 402.22,
+      "maxMs": 402.22
+    },
+    "midsceneReadyMs": {
+      "samples": 3,
+      "minMs": 135.98,
+      "medianMs": 137.71,
+      "p95Ms": 139.01,
+      "maxMs": 139.01
+    },
+    "hermesCliProbeMs": {
+      "samples": 3,
+      "minMs": 129.12,
+      "medianMs": 129.54,
+      "p95Ms": 133.72,
+      "maxMs": 133.72
+    },
+    "hermesTurnMs": {
+      "samples": 3,
+      "minMs": 29.97,
+      "medianMs": 31.55,
+      "p95Ms": 33.28,
+      "maxMs": 33.28
+    },
+    "drainAndOdrSweepMs": {
+      "samples": 3,
+      "minMs": 17.84,
+      "medianMs": 18,
+      "p95Ms": 18.45,
+      "maxMs": 18.45
+    },
+    "totalIterationMs": {
+      "samples": 3,
+      "minMs": 740.16,
+      "medianMs": 769.73,
+      "p95Ms": 854.02,
+      "maxMs": 854.02
+    }
+  }
+}

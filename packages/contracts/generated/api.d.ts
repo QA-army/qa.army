@@ -651,7 +651,7 @@ export interface components {
             name: string;
             version: string;
             /** @enum {string} */
-            target: "web" | "android" | "ios";
+            target: "web" | "android" | "ios" | "desktop";
             capabilities: ("navigate" | "assertText" | "live" | "replay" | "screenshot")[];
         };
         Candidate: {
@@ -1231,6 +1231,43 @@ export interface components {
         ProjectBugSettings: {
             continueOnAssertionFailure: boolean;
             autoFixP0P1PrRegressions: boolean;
+        };
+        /** @enum {string} */
+        DesktopTargetProfile: "desktop-linux-1440x900" | "desktop-macos-arm64";
+        /** @enum {string} */
+        BuildSourceType: "local_upload" | "firebase_app_distribution" | "apple_testflight";
+        CustomDesktopTarget: {
+            profileId: components["schemas"]["DesktopTargetProfile"];
+            /** @enum {string} */
+            os: "macos" | "linux";
+            /** @enum {string} */
+            arch: "arm64" | "x64";
+            osVersion?: string;
+            bundleId?: string;
+            /** @enum {string} */
+            buildFormat?: ".dmg" | ".app.zip" | ".pkg" | ".html" | ".zip";
+            buildSource?: components["schemas"]["BuildSourceType"];
+            displayScale?: number;
+            resolution?: {
+                width: number;
+                height: number;
+            };
+        };
+        MacosShutoffReceipt: {
+            /** @constant */
+            schemaVersion: "macos-shutoff-receipt.v1";
+            pollingStopped: boolean;
+            drainedInFlightRuns: number;
+            timedOut: boolean;
+            /** @enum {string} */
+            odrSweepStatus: "verified" | "failed";
+            /** @enum {string} */
+            action: "sleep" | "shutdown";
+            executed: boolean;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            completedAt: string;
         };
     };
     responses: never;

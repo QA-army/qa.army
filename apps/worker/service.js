@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
 import { bundleWorkflowCode, NativeConnection, Worker } from "@temporalio/worker";
 import { getAdapterTaskQueue } from "@qa-army/runner";
-import { ADAPTER_TASK_QUEUES, DEVICE_QUEUE, RUNS_QUEUE, taskQueueForAdapter } from "@qa-army/workflow";
+import { ADAPTER_TASK_QUEUES, DEVICE_QUEUE, MACOS_DESKTOP_QUEUE, RUNS_QUEUE, taskQueueForAdapter } from "@qa-army/workflow";
 import { makeActivities } from "./activities.js";
 
 const require = createRequire(import.meta.url);
@@ -50,6 +50,18 @@ export function expandWorkerQueues(taskQueue) {
         ADAPTER_TASK_QUEUES.e2e.web,
         ADAPTER_TASK_QUEUES.e2e.mobile,
         ADAPTER_TASK_QUEUES.midscene.web,
+      ]),
+    ];
+  }
+  if (taskQueue === "qa-army-macos") {
+    return [
+      ...new Set([
+        taskQueue,
+        MACOS_DESKTOP_QUEUE,
+        ADAPTER_TASK_QUEUES.e2e.desktop,
+        ADAPTER_TASK_QUEUES.midscene.desktop,
+        ADAPTER_TASK_QUEUES.hermes.desktop,
+        ADAPTER_TASK_QUEUES.hermes.macos,
       ]),
     ];
   }

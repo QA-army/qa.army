@@ -35,8 +35,21 @@ export interface RunJob {
   targetUrl: string | null;
   appId?: string;
   projectEnvironmentId?: string;
-  /** Optional specialist runner selection ('e2e' default, or 'midscene' stateless vision runner). */
-  runner?: 'e2e' | 'midscene';
+  /** Optional specialist runner selection ('e2e' default, 'midscene' vision runner, or 'hermes' macOS/desktop runner). */
+  runner?: 'e2e' | 'midscene' | 'hermes';
+  /** Optional desktop target metadata (`desktop-macos-arm64`, `desktop-linux-1440x900`, or custom desktop fields). */
+  desktopTarget?: {
+    profileId?: 'desktop-linux-1440x900' | 'desktop-macos-arm64';
+    os?: 'macos' | 'linux';
+    arch?: 'arm64' | 'x64';
+    osVersion?: string;
+    bundleId?: string;
+    buildFilename?: string;
+    buildFormat?: '.dmg' | '.app.zip' | '.pkg' | '.html' | '.zip';
+    buildSource?: 'local_upload' | 'firebase_app_distribution' | 'apple_testflight';
+    displayScale?: number;
+    resolution?: { width: number; height: number };
+  };
   /** The test's settings.e2e, shape-checked only. The e2e engine validates it; other engines ignore it. */
   e2e?: E2eBinding;
   /**

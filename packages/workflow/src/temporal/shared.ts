@@ -33,6 +33,9 @@ export const DEVICE_FARM_QUEUE = 'qaarmy-device-farm';
 /** Stateless specialist Midscene vision runner queue (no Bedrock AgentCore, no Nova Act). */
 export const MIDSCENE_QUEUE = 'qaarmy-midscene';
 
+/** Dedicated Apple Silicon macOS / custom desktop runner queue (Mac mini / launchd lane). */
+export const MACOS_DESKTOP_QUEUE = 'qaarmy-macos-desktop';
+
 /**
  * The loops (ADR-010 §5's orchestration role): the workflows that hold a ticket or a thread for days, and the
  * activities they read and write the API's store with (temporal/loop-activities.ts). Never a device.
