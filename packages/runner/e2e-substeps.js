@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
-// Verbatim projection of e2e StepRecord events into private-research StepSubstep rows.
+// Verbatim projection of e2e StepRecord events into StepSubstep schema rows.
 
 export const SUBSTEP_TAG = Object.freeze({
   model: "model",
@@ -200,7 +200,7 @@ function judgedFromOf(step) {
 }
 
 /**
- * Projects e2e StepRecord[] into StepSubstep[] using verbatim private-research rules and tags.
+ * Projects e2e StepRecord[] into StepSubstep[] using canonical StepSubstep schema rules and tags.
  */
 export function projectE2eSubsteps(stepId, records, fallback) {
   const activities = [];

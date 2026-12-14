@@ -6,7 +6,7 @@
 - Merge on green required CI for the exact PR head, an approved commit identity (`engineering@qa.army` or `coding@qa.army`) and review. The QA.army App check is required only in `platform`, `qa.army` and `landing-marketing`. Founder approval is required before anything publishes publicly.
 - Call engineering work finished only after the PR is merged, the intended changes are live in production or the intended release channel, and the affected journey is verified against the live revision. Record the merged PR, the deployment or publication, and the verification evidence.
 
-Operating contract for coding agents and maintainers working in `QA-army/cli` (built by [Perirun](https://perirun.com) for [QA.army](https://www.qa.army/)). Read [SOUL.md](SOUL.md) first.
+Operating contract for coding agents and maintainers working in `QA-army/cli` (built by [Perirun](https://perirun.com) for [QA.army](https://www.qa.army/)).
 
 ## Scope and role in the stack
 
@@ -23,7 +23,7 @@ Operating contract for coding agents and maintainers working in `QA-army/cli` (b
 3. **Preserve `403` and idempotency boundaries.** On `401`, allow at most one token re-exchange; on `403`, surface the server's remediation without switching identities. Mutating batch/PR commands must preserve caller `request_key` values and never auto-retry ambiguous mutations with fresh selections.
 4. **Cross-repo contract parity.** When CLI flags, auth modules, or Test schemas change, keep [`QA-army/mcp`](https://github.com/QA-army/mcp) (`src/cli-auth/provenance.json`), [`QA-army/skills`](https://github.com/QA-army/skills) (`skills/qa-army-cli/SKILL.md`), and bundled `skills/qa-army-cli/` synchronized.
 5. **Tarball allowlist discipline.** `scripts/verify-public.mjs` enforces the exact `package.json` `files` allowlist (`dist/src/`, `docs/`, `examples/`, `skills/`, `LICENSE`, `README.md`, `package.json`). Never pack credentials, build caches, internal workstation paths, customer names, or private operational notes.
-6. **Honest availability labels.** Clearly mark features in assisted rollout as `DOGFOOD-PENDING`, `release validation pending`, or `planned`.
+6. **Honest availability labels.** Clearly mark features in assisted rollout as `release validation pending` or `planned` in internal engineering docs (never render internal rollout qualifiers on public-facing surfaces).
 
 ## Validation before completion
 
