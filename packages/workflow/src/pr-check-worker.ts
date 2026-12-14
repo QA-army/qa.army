@@ -20,8 +20,11 @@
 //
 // Both modes:
 //   QA_ARMY_WORK_DIR           per-attempt runner output and the e2e root (default .qaarmy/work)
-//   QA_ARMY_DEVICE_SLOTS       Web & explore attempts this worker runs at once (1 to 50, default 1)
-//   QA_ARMY_LOCAL_BROWSER_SLOTS  per-host local Chromium slots before ODR remote spillover (default 3 with ODR)
+//   MAX_CONCURRENT_RUN_ACTIVITIES  Web & explore attempts this worker runs at once (1 to 50; falls back to QA_ARMY_DEVICE_SLOTS, default 1)
+//   QA_ARMY_DEVICE_SLOTS       Legacy alias for MAX_CONCURRENT_RUN_ACTIVITIES (1 to 50, default 1)
+//   LOCAL_CHROMIUM_CONCURRENCY per-host local Chromium slots before ODR remote spillover (falls back to QA_ARMY_LOCAL_BROWSER_SLOTS, default 3 with ODR)
+//   QA_ARMY_LOCAL_BROWSER_SLOTS  Legacy alias for LOCAL_CHROMIUM_CONCURRENCY
+//   ODR_REMOTE_CDP_CONCURRENCY remote ODR CDP spillover concurrency cap (0 to 50; 0 disables ODR spillover unless QA_ARMY_ODR_SPILLOVER_ENABLED=true)
 //   QA_ARMY_ODR_SPILLOVER_ENABLED  enable instant ODR cloud browser spillover when local slots are busy (default true)
 //   QA_ARMY_ODR_BROWSER_POOLS  optional JSON pool config (hyperbrowser, browserbase, steel, kernel)
 //   QA_ARMY_WORKFLOW_BUNDLE    a prebuilt workflow bundle (bundleWorkflowCode output); unset: bundled at start
@@ -34,7 +37,7 @@
 // stays byte-identical to the reference.
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createPrCheckWorker, type PrCheckWorkerPorts, type PrCheckWorkerRole } from './pr-check-worker-factory.ts';
+import { createPrCheckWorker, resolveMaxConcurrentRunActivities, type PrCheckWorkerPorts, type PrCheckWorkerRole } from './pr-check-worker-factory.ts';
 
 export { WORKFLOWS_PATH } from './pr-check-worker-factory.ts';
 
@@ -72,7 +75,7 @@ async function main(): Promise<void> {
       ...(apiKey ? { apiKey } : {}),
     },
     workDir: env.QA_ARMY_WORK_DIR ?? '.qaarmy/work',
-    deviceSlots: Number(env.QA_ARMY_DEVICE_SLOTS ?? 1),
+    deviceSlots: resolveMaxConcurrentRunActivities(env),
     env,
     ...(env.QA_ARMY_WORKFLOW_BUNDLE ? { workflowBundlePath: env.QA_ARMY_WORKFLOW_BUNDLE } : {}),
   });

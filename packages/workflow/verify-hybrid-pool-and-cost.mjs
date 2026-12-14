@@ -12,7 +12,14 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { getAdapter } from '@qa-army/runner';
-import { ADAPTER_TASK_QUEUES, HybridBrowserFarm, resolveLocalBrowserSlots, resolveOdrPoolsFromEnv } from './dist/index.js';
+import {
+  ADAPTER_TASK_QUEUES,
+  HybridBrowserFarm,
+  resolveLocalBrowserSlots,
+  resolveMaxConcurrentRunActivities,
+  resolveOdrPoolsFromEnv,
+  resolveOdrRemoteBrowserSlots,
+} from './dist/index.js';
 import { createPrCheckWorker } from './src/pr-check-worker-factory.ts';
 import { createFileE2eCachePort, E2eDeviceEngine } from './src/runs/e2e/device-engine.ts';
 import { createExploreActivities } from './src/runs/e2e/explore-engine.ts';
@@ -816,11 +823,15 @@ test('pr-check-worker-factory clamps deviceSlots up to 50 across DEVICE_QUEUE an
       env: { ...process.env, QA_ARMY_LOCAL_BROWSER_SLOTS: '6' },
     });
     assert.match(worker.describe, /device slots 50/);
-    assert.match(worker.describe, /qaarmy-runs, qaarmy-device, qa-army-soldier/);
+    assert.match(worker.describe, /qaarmy-runs, qaarmy-device, qaarmy-midscene, qa-army-soldier/);
     running = worker.run();
     await new Promise((r) => setTimeout(r, 100));
   } finally {
-    worker?.shutdown();
+    if (running) {
+      try {
+        worker?.shutdown();
+      } catch {}
+    }
     await running?.catch(() => {});
     await connection?.close().catch(() => {});
     if (!running) {
@@ -1023,6 +1034,193 @@ writeFileSync(out, ftyp);
     }).collect(emptyJob, { videoUrl: null, signal: new AbortController().signal });
     assert.equal(existsSync(noOpSentinel), false, 'ffmpeg must not be invoked when no WebM or PNG exists');
     assert.deepEqual(await evidence.list(emptyJob.teamId, emptyJob.runId), []);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('LOCAL_CHROMIUM_CONCURRENCY=4, ODR_REMOTE_CDP_CONCURRENCY=21, MAX_CONCURRENT_RUN_ACTIVITIES=25 routes 4 local + 21 ODR sessions with verified odr.receipt/v1 closure', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'hybrid-split-4-21-'));
+  try {
+    const env = {
+      MAX_CONCURRENT_RUN_ACTIVITIES: '25',
+      QA_ARMY_DEVICE_SLOTS: '10',
+      LOCAL_CHROMIUM_CONCURRENCY: '4',
+      QA_ARMY_LOCAL_BROWSER_SLOTS: '2',
+      ODR_REMOTE_CDP_CONCURRENCY: '21',
+    };
+    assert.equal(resolveMaxConcurrentRunActivities(env), 25);
+    assert.equal(resolveMaxConcurrentRunActivities({ MAX_CONCURRENT_RUN_ACTIVITIES: '99' }), 50);
+    assert.equal(resolveMaxConcurrentRunActivities({ MAX_CONCURRENT_RUN_ACTIVITIES: '0' }), 1);
+    assert.equal(resolveMaxConcurrentRunActivities({ QA_ARMY_DEVICE_SLOTS: '12' }), 12);
+    assert.equal(resolveMaxConcurrentRunActivities({}), 1);
+    assert.equal(resolveLocalBrowserSlots({}, env, true), 4);
+    assert.equal(resolveOdrRemoteBrowserSlots({}, env), 21);
+    assert.equal(resolveOdrRemoteBrowserSlots({}, { ODR_REMOTE_CDP_CONCURRENCY: '99' }), 50);
+    assert.equal(resolveOdrRemoteBrowserSlots({}, {}), undefined);
+
+    const mocks = createMockCloudFetches();
+    const receipts = [];
+    const deviceSlots = resolveMaxConcurrentRunActivities(env);
+    const farm = new HybridBrowserFarm({
+      projectDir: join(work, 'e2e'),
+      evidence: new LocalEvidenceStore(join(work, 'evidence')),
+      workDir: work,
+      env,
+      deviceSlots,
+      capture: async () => FIXTURE_PNG,
+      onReceipt: (receipt) => receipts.push(receipt),
+      providerPools: [
+        {
+          id: 'bb-free',
+          providerId: 'browserbase',
+          priority: 1,
+          maxConcurrent: 3,
+          spend: { mode: 'free-only' },
+          credentials: { apiKey: 'bb-secret-never-logged', projectId: 'prj_bb' },
+          fetch: mocks.bbFetch,
+        },
+        {
+          id: 'st-free',
+          providerId: 'steel',
+          priority: 2,
+          maxConcurrent: 10,
+          spend: { mode: 'free-only' },
+          credentials: { apiKey: 'st-secret-never-logged' },
+          fetch: mocks.steelFetch,
+        },
+        {
+          id: 'hb-paid',
+          providerId: 'hyperbrowser',
+          priority: 3,
+          maxConcurrent: 25,
+          plan: 'startup',
+          maxUsdMonth: 200,
+          spend: { mode: 'budget', max_usd: 1 },
+          credentials: { apiKey: 'hb-secret-never-logged' },
+          fetch: mocks.hbFetch,
+        },
+      ],
+      log: () => {},
+    });
+
+    assert.equal(farm.localCapacity, 4);
+    assert.equal(farm.odrRemoteCapacity, 21);
+    assert.equal(farm.spilloverEnabled, true);
+
+    const runIds = Array.from({ length: 25 }, () => crypto.randomUUID());
+    const sessions = await Promise.all(
+      runIds.map((id) => {
+        const job = makeJob(id);
+        return farm.prepare(job, previewBuild(job));
+      }),
+    );
+
+    const localSessions = sessions.filter((s) => !s.env.QAARMY_CDP_ENDPOINT);
+    const remoteSessions = sessions.filter((s) => Boolean(s.env.QAARMY_CDP_ENDPOINT));
+    assert.equal(localSessions.length, 4, 'First 4 slots must run on local Chromium');
+    assert.equal(remoteSessions.length, 21, 'Next 21 slots must spill to ODR remote CDP');
+
+    const statsDuringBurst = await farm.stats();
+    assert.equal(statsDuringBurst.localActive, 4);
+    assert.equal(statsDuringBurst.odrActive, 21);
+    assert.equal(statsDuringBurst.odrMaxConcurrent, 21);
+    assert.equal(mocks.openCount(), 21);
+
+    // A 26th concurrent session must be rejected by the ODR remote concurrency cap (21).
+    const overflowJob = makeJob(crypto.randomUUID());
+    await assert.rejects(
+      farm.prepare(overflowJob, previewBuild(overflowJob)),
+      /ODR spillover browser pool could not allocate a slot/,
+    );
+
+    await Promise.all(runIds.map((id) => farm.sweep(id)));
+    const statsAfter = await farm.stats();
+    assert.equal(statsAfter.localActive, 0);
+    assert.equal(statsAfter.odrActive, 0);
+    assert.equal(mocks.openCount(), 0);
+    assert.equal(receipts.length, 21);
+    assert.ok(receipts.every((r) => r.schema === 'odr.receipt/v1' && r.closure?.status === 'verified'));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('ODR_REMOTE_CDP_CONCURRENCY=0 disables ODR spillover cleanly and keeps local-only behavior', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'hybrid-local-only-'));
+  try {
+    const mocks = createMockCloudFetches();
+    const localOnlyFarm = new HybridBrowserFarm({
+      projectDir: join(work, 'e2e'),
+      evidence: new LocalEvidenceStore(join(work, 'evidence')),
+      workDir: work,
+      env: {
+        LOCAL_CHROMIUM_CONCURRENCY: '2',
+        ODR_REMOTE_CDP_CONCURRENCY: '0',
+        MAX_CONCURRENT_RUN_ACTIVITIES: '5',
+        STEEL_API_KEY: 'st-secret-never-logged',
+      },
+      deviceSlots: 5,
+      capture: async () => FIXTURE_PNG,
+      providerPools: [
+        {
+          id: 'st-free',
+          providerId: 'steel',
+          priority: 1,
+          maxConcurrent: 5,
+          spend: { mode: 'free-only' },
+          credentials: { apiKey: 'st-secret-never-logged' },
+          fetch: mocks.steelFetch,
+        },
+      ],
+      log: () => {},
+    });
+
+    assert.equal(localOnlyFarm.spilloverEnabled, false);
+    assert.equal(localOnlyFarm.localCapacity, 2);
+    assert.equal(localOnlyFarm.odrRemoteCapacity, 0);
+
+    const r1 = makeJob(crypto.randomUUID());
+    const r2 = makeJob(crypto.randomUUID());
+    const r3 = makeJob(crypto.randomUUID());
+    const s1 = await localOnlyFarm.prepare(r1, previewBuild(r1));
+    const s2 = await localOnlyFarm.prepare(r2, previewBuild(r2));
+    assert.equal(s1.env.QAARMY_CDP_ENDPOINT, undefined);
+    assert.equal(s2.env.QAARMY_CDP_ENDPOINT, undefined);
+    await assert.rejects(
+      localOnlyFarm.prepare(r3, previewBuild(r3)),
+      /All 2 local browser slots are busy and no ODR spillover pool is configured/,
+    );
+    assert.equal(mocks.openCount(), 0);
+    await localOnlyFarm.sweep(r1.runId);
+    await localOnlyFarm.sweep(r2.runId);
+
+    // Explicit QA_ARMY_ODR_SPILLOVER_ENABLED=true overrides ODR_REMOTE_CDP_CONCURRENCY=0
+    const overrideFarm = new HybridBrowserFarm({
+      projectDir: join(work, 'e2e'),
+      evidence: new LocalEvidenceStore(join(work, 'evidence')),
+      workDir: work,
+      env: {
+        LOCAL_CHROMIUM_CONCURRENCY: '1',
+        ODR_REMOTE_CDP_CONCURRENCY: '0',
+        QA_ARMY_ODR_SPILLOVER_ENABLED: 'true',
+      },
+      deviceSlots: 3,
+      providerPools: [
+        {
+          id: 'st-free',
+          providerId: 'steel',
+          priority: 1,
+          maxConcurrent: 5,
+          spend: { mode: 'free-only' },
+          credentials: { apiKey: 'st-secret-never-logged' },
+          fetch: mocks.steelFetch,
+        },
+      ],
+      log: () => {},
+    });
+    assert.equal(overrideFarm.spilloverEnabled, true);
+    assert.equal(overrideFarm.localCapacity, 1);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

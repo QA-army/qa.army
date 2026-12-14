@@ -1,6 +1,15 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
-  import { buildAgentFixPrompt, formatMb, formatMs, formatOffset, type ProjectBug, type ProjectBugDetail, type ProjectBugTriageInput } from "./bug-model";
+  import {
+    buildAgentFixPrompt,
+    buildOpenRunArgs,
+    formatMb,
+    formatMs,
+    formatOffset,
+    type ProjectBug,
+    type ProjectBugDetail,
+    type ProjectBugTriageInput,
+  } from "./bug-model";
 
   let {
     detail,
@@ -19,11 +28,12 @@
     onClose: () => void;
     onTriage: (bugId: string, input: ProjectBugTriageInput) => Promise<void>;
     onDispatchFix: (bug: ProjectBug) => Promise<void>;
-    onOpenRun?: ((runId: string, replayOffsetMs?: number | undefined) => void) | undefined;
+    onOpenRun?: ((runId: string, replayOffsetMs?: number | undefined, testId?: string | null | undefined) => void) | undefined;
   } = $props();
 
   let bug = $derived(detail.bug);
   let ev = $derived(bug.latestEvidence);
+  let openRunArgs = $derived(buildOpenRunArgs(bug));
   let duplicateTarget = $state("");
   let copiedPrompt = $state(false);
 
@@ -46,7 +56,9 @@
         <span class="bug-regressed">REGRESSED ×{bug.regressedCount}</span>
       {/if}
     </div>
-    <button type="button" class="bug-btn bug-btn--ghost" onclick={onClose} aria-label="Close bug details">Close</button>
+    <button type="button" class="bug-btn bug-btn--ghost" onclick={onClose} aria-label="Close bug details" aria-keyshortcuts="Escape">
+      Close <kbd class="bug-kbd" aria-hidden="true">Esc</kbd>
+    </button>
   </header>
 
   <h3 class="bug-drawer__title">{bug.title}</h3>
@@ -64,8 +76,8 @@
   <section class="bug-section" aria-label="Video and Run proof">
     <div class="bug-section__row">
       <strong>Evidence Timeline</strong>
-      {#if bug.lastSeenRunId && onOpenRun}
-        <button type="button" class="bug-btn bug-btn--ghost" onclick={() => onOpenRun?.(bug.lastSeenRunId!, ev.replayOffsetMs)}>
+      {#if openRunArgs && onOpenRun}
+        <button type="button" class="bug-btn bug-btn--ghost" onclick={() => onOpenRun(...openRunArgs)}>
           Open Run @ {formatOffset(ev.replayOffsetMs)}
         </button>
       {:else if ev.replayOffsetMs !== undefined}
@@ -128,16 +140,26 @@
 
     <div class="bug-triage-row">
       {#if bug.stateGroup === "TRIAGE"}
-        <button type="button" class="bug-btn" disabled={busy} onclick={() => onTriage(bug.id, { action: "accept" })}>Accept to Open</button>
+        <button type="button" class="bug-btn" disabled={busy} aria-keyshortcuts="a" onclick={() => onTriage(bug.id, { action: "accept" })}>
+          Accept to Open <kbd class="bug-kbd" aria-hidden="true">a</kbd>
+        </button>
       {/if}
       {#if bug.stateGroup !== "RESOLVED"}
-        <button type="button" class="bug-btn" disabled={busy} onclick={() => onTriage(bug.id, { action: "resolve" })}>Mark Resolved</button>
+        <button type="button" class="bug-btn" disabled={busy} aria-keyshortcuts="r" onclick={() => onTriage(bug.id, { action: "resolve" })}>
+          Mark Resolved <kbd class="bug-kbd" aria-hidden="true">r</kbd>
+        </button>
       {:else}
-        <button type="button" class="bug-btn" disabled={busy} onclick={() => onTriage(bug.id, { action: "reopen" })}>Reopen</button>
+        <button type="button" class="bug-btn" disabled={busy} aria-keyshortcuts="r" onclick={() => onTriage(bug.id, { action: "reopen" })}>
+          Reopen <kbd class="bug-kbd" aria-hidden="true">r</kbd>
+        </button>
       {/if}
       {#if bug.stateGroup !== "IGNORED"}
-        <button type="button" class="bug-btn bug-btn--ghost" disabled={busy} onclick={() => onTriage(bug.id, { action: "snooze" })}>Snooze 7d</button>
-        <button type="button" class="bug-btn bug-btn--ghost" disabled={busy} onclick={() => onTriage(bug.id, { action: "ignore" })}>Ignore</button>
+        <button type="button" class="bug-btn bug-btn--ghost" disabled={busy} aria-keyshortcuts="s" onclick={() => onTriage(bug.id, { action: "snooze" })}>
+          Snooze 7d <kbd class="bug-kbd" aria-hidden="true">s</kbd>
+        </button>
+        <button type="button" class="bug-btn bug-btn--ghost" disabled={busy} aria-keyshortcuts="i" onclick={() => onTriage(bug.id, { action: "ignore" })}>
+          Ignore <kbd class="bug-kbd" aria-hidden="true">i</kbd>
+        </button>
       {/if}
     </div>
 
@@ -200,7 +222,8 @@
   .bug-metrics-grid dt { font: 600 10px / 1.2 var(--font-mono, monospace); text-transform: uppercase; color: var(--muted, #71717a); }
   .bug-metrics-grid dd { margin: 4px 0 0; font: 600 13px / 1.2 var(--font-mono, monospace); }
   .bug-logs { margin: 0; padding: 10px; background: #111827; color: #f4f4f5; font: 12px / 1.45 var(--font-mono, monospace); overflow-x: auto; border-radius: 0; max-height: 200px; }
-  .bug-btn { border: 1px solid var(--line-strong, #18181b); background: var(--surface, #fff); color: var(--text, #18181b); padding: 7px 11px; font: 600 12px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; text-decoration: none; }
+  .bug-btn { border: 1px solid var(--line-strong, #18181b); background: var(--surface, #fff); color: var(--text, #18181b); padding: 7px 11px; font: 600 12px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  .bug-kbd { border: 1px solid currentColor; padding: 1px 4px; font: 600 10px / 1.1 var(--font-mono, monospace); opacity: 0.72; border-radius: 0; }
   .bug-btn--primary { background: #18181b; color: #fff; border-color: #18181b; }
   .bug-btn--ghost { border-color: var(--line-soft, #d4d4d8); }
   .bug-btn:disabled { opacity: 0.55; cursor: not-allowed; }

@@ -92,10 +92,12 @@ export interface PrCheckWorkerOptions {
   temporal: { address: string; namespace: string; tls?: boolean; apiKey?: string };
   /** Per-attempt runner output and the e2e root, on this host's disk. */
   workDir: string;
-  /** Web attempts at once: the device and soldier queue concurrency (1 to 50). */
-  deviceSlots: number;
-  /** Per-host local Chromium semaphore capacity before ODR remote spillover (defaults to QA_ARMY_LOCAL_BROWSER_SLOTS). */
+  /** Web attempts at once: the device and soldier queue concurrency (1 to 50; defaults to MAX_CONCURRENT_RUN_ACTIVITIES or QA_ARMY_DEVICE_SLOTS). */
+  deviceSlots?: number;
+  /** Per-host local Chromium semaphore capacity before ODR remote spillover (defaults to LOCAL_CHROMIUM_CONCURRENCY or QA_ARMY_LOCAL_BROWSER_SLOTS). */
   localSlots?: number;
+  /** Remote ODR CDP spillover cap (0..50; defaults to ODR_REMOTE_CDP_CONCURRENCY when set). */
+  odrRemoteSlots?: number;
   /** Optional custom DeviceFarm override (defaults to HybridBrowserFarm). */
   farm?: DeviceFarm;
   /** The environment the e2e child inherits (the farm scrubs the pool and provider keys). */
@@ -141,6 +143,29 @@ export function localPorts(env: NodeJS.ProcessEnv, log: (line: string) => void):
   };
 }
 
+export function resolveMaxConcurrentRunActivities(env: NodeJS.ProcessEnv, explicit?: number): number {
+  if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+    return Math.max(1, Math.min(50, Math.floor(explicit) || 1));
+  }
+  const rawMax = env.MAX_CONCURRENT_RUN_ACTIVITIES?.trim();
+  if (rawMax !== undefined && rawMax !== '') {
+    const parsed = Number(rawMax);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Invalid MAX_CONCURRENT_RUN_ACTIVITIES: ${rawMax}`);
+    }
+    return Math.max(1, Math.min(50, Math.floor(parsed)));
+  }
+  const rawLegacy = env.QA_ARMY_DEVICE_SLOTS?.trim();
+  if (rawLegacy !== undefined && rawLegacy !== '') {
+    const parsed = Number(rawLegacy);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Invalid QA_ARMY_DEVICE_SLOTS: ${rawLegacy}`);
+    }
+    return Math.max(1, Math.min(50, Math.floor(parsed)));
+  }
+  return 1;
+}
+
 export function buildPrCheckTemporalConnectOptions(temporal: PrCheckWorkerOptions['temporal']): { address: string; tls?: true; apiKey?: string } {
   const address = (temporal.address ?? '').trim();
   if (!address) {
@@ -167,7 +192,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
 
   const role: PrCheckWorkerRole = options.workerRole ?? 'all';
   const workDir = resolve(options.workDir);
-  const deviceSlots = Math.max(1, Math.min(50, options.deviceSlots || 1));
+  const deviceSlots = resolveMaxConcurrentRunActivities(options.env, options.deviceSlots);
   const prCheck = createPrCheckActivities({
     store,
     evidence,
@@ -227,6 +252,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       env: options.env,
       deviceSlots,
       ...(options.localSlots !== undefined ? { localSlots: options.localSlots } : {}),
+      ...(options.odrRemoteSlots !== undefined ? { odrRemoteSlots: options.odrRemoteSlots } : {}),
       ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
       log,
     });

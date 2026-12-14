@@ -4,9 +4,15 @@ export { default as ProjectBugsWorkbench } from "./ProjectBugsWorkbench.svelte";
 export { default as BugDetailDrawer } from "./BugDetailDrawer.svelte";
 export {
   buildAgentFixPrompt,
+  buildOpenRunArgs,
+  bugStateGroupToTab,
+  bugTabToStateGroup,
   formatMb,
   formatMs,
   formatOffset,
+  isEditableKeyboardTarget,
+  normalizeCategoryFilter,
+  resolveBugTriageShortcut,
   type BugCategory,
   type BugEvidencePacket,
   type BugSeverity,
