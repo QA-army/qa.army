@@ -17,12 +17,12 @@
   "scripts": { "verify:runner": "node verify.mjs && node --test macos/test/*.test.mjs" },
   "dependencies": {
     "@qa-army/contracts": "0.1.0",
+    "@qa-army/opendevicerouter": "^0.1.2",
     "@e2e-dev/core": "0.26.1",
     "@e2e-dev/mobile": "0.13.1",
     "@e2e-dev/web": "0.17.2",
     "@midscene/web": "1.14.0",
     "e2e": "0.26.1",
-    "opendevicerouter": "git+https://github.com/QA-army/open-device-router.git#e04e2a6a11218c638820a2aa9e6803cc09316d20",
     "playwright": "1.65.1"
   }
 }
