@@ -474,10 +474,10 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   .run-transcript-pane { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: visible; }
   .run-summary-pane { display: flex; flex-direction: column; flex: 1 0 auto; height: auto; overflow: visible; }
   .run-summary-pane :global(.run-summary) { box-sizing: border-box; flex: 1; }
-  .run-recording-download { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
-  .run-recording-download > strong { font: 700 11px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
-  .run-recording-download p { width: 100%; margin: 0; color: var(--muted); font-size: 12px; }
-  .run-recording-attachment { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line-soft); background: var(--surface); }
+  .run-recording-download { display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 4px 0; border-bottom: 1px solid var(--line-soft); }
+  .run-recording-download > strong { font: 700 10.5px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+  .run-recording-download p { width: 100%; margin: 0; color: var(--muted); font-size: 11.5px; }
+  .run-recording-attachment { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; padding: 3px 8px; border: 1px solid var(--line-soft); background: var(--surface); }
   .run-recording-attachment__file { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .run-recording-attachment__file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px var(--font-mono); }
   .run-recording-attachment__file small { color: var(--muted); font: 11px var(--font-mono); }

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { describeFailure, type Run, type RunLocation } from '../lib/api';
   import { cleanupLabel, formatTime, receiptLabel, type Label } from '../lib/model';
   import { downloadBytes, fetchReceipt, selfCheck, type CheckResult, type ReceiptCopy } from '../lib/receipt';
@@ -16,7 +16,6 @@
   let checks = $state<CheckResult[] | null>(null);
   let checking = $state(false);
   let copied = $state<string | null>(null);
-  let panelEl = $state<HTMLElement | null>(null);
   const controller = new AbortController();
   onDestroy(() => controller.abort());
 
@@ -35,13 +34,7 @@
     checking = true; checks = null;
     try {
       const value = copy ?? await load();
-      if (value) {
-        checks = await selfCheck(run, value, controller.signal);
-        if (checks && !controller.signal.aborted) {
-          await tick();
-          panelEl?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
-        }
-      }
+      if (value) checks = await selfCheck(run, value, controller.signal);
     } finally { checking = false; }
   }
   const command = $derived(`qa-army-verify-receipt --receipt ${run.runId}-receipt.json --evidence evidence --revision <REVISION_FROM_RELEASE_RECORD> --artifact-digest <ARTIFACT_DIGEST_FROM_RELEASE_RECORD>`);
@@ -57,7 +50,7 @@
   const available = $derived(run.receiptState === 'available');
 </script>
 
-<section class="panel" bind:this={panelEl} aria-labelledby="receipt-heading">
+<section class="panel" aria-labelledby="receipt-heading">
   <div class="panel__head">
     <h2 id="receipt-heading">Receipt</h2>
     <StatusBadge size="sm" label={stateLabel} prefix="Receipt" />
@@ -110,26 +103,30 @@
 </section>
 
 <style>
-  .small { font-size: 12px; line-height: 1.35; }
+  .panel__head { padding: 6px 10px; }
+  .panel__body.receipt { padding: 6px 10px; display: grid; gap: 4px; }
+  .small { font-size: 11px; line-height: 1.25; }
   .error { color: var(--error); }
-  .receipt { display: grid; gap: 8px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .facts { display: grid; gap: 2px; margin: 0; font-size: 12px; line-height: 1.3; }
-  .facts div { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 6px; }
-  .facts dd.mono { font-size: 11px; line-height: 1.25; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .facts { display: grid; gap: 1px; margin: 0; font-size: 11px; line-height: 1.2; }
+  .facts div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px; }
+  .facts dd.mono { font-size: 10px; line-height: 1.18; }
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
-  .checks { display: grid; gap: 6px; padding: 8px 10px; background: var(--surface-subtle); border: 1px solid var(--line-soft); }
-  .checks p { margin: 0; font-size: 12px; line-height: 1.35; }
-  .checks ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 11.5px; line-height: 1.3; }
-  .checks li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 5px; overflow-wrap: anywhere; }
+  .checks { display: grid; gap: 3px; padding: 5px 7px; background: var(--surface-subtle); border: 1px solid var(--line-soft); }
+  .checks p { margin: 0; font-size: 11px; line-height: 1.24; }
+  .checks ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; margin: 0; padding: 0; list-style: none; font-size: 10px; line-height: 1.15; }
+  .checks li { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 3px; overflow-wrap: anywhere; }
   .mark { color: var(--success); font-weight: 700; }
   .fail .mark { color: var(--error); }
-  .verify { display: grid; gap: 6px; }
-  .verify summary { cursor: pointer; color: var(--ink); font-weight: 600; font-size: 13px; }
-  .verify[open] { gap: 6px; }
-  .verify > * + * { margin-top: 6px; }
-  .command { padding: 8px 10px; background: var(--ink); color: var(--background); font-size: 11.5px; }
-  .cleanup { display: flex; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line-soft); margin: 0; }
-  @media (max-width: 520px) { .facts div { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+  .verify { display: grid; gap: 3px; }
+  .verify summary { cursor: pointer; color: var(--ink); font-weight: 600; font-size: 11.5px; line-height: 1.25; }
+  .verify[open] { gap: 4px; }
+  .verify > * + * { margin-top: 4px; }
+  .command { padding: 6px 8px; background: var(--ink); color: var(--background); font-size: 11px; margin: 0; }
+  .cleanup { display: flex; align-items: center; gap: 6px; padding-top: 3px; border-top: 1px solid var(--line-soft); margin: 0; }
+  @media (max-width: 520px) {
+    .facts div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .checks ul { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

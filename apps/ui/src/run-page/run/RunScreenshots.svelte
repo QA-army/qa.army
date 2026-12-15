@@ -184,13 +184,13 @@
   .is-graph img { display: block; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: #0b0b0e; }
   .screen-node-heading { display: flex; justify-content: space-between; gap: 8px; padding-bottom: 8px; font: 11px var(--font-mono); }
   .screen-node-title { font-size: 12px; line-height: 1.5; }
-  .run-evidence-disclosure h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 12px 0; font: 700 11px var(--font-mono); text-transform: uppercase; }
-  .run-evidence-content:not(.is-graph) { padding: 0 0 12px; }
-  .run-evidence-content:not(.is-graph) .run-evidence-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: stretch; }
+  .run-evidence-disclosure h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 4px 0; font: 700 11px var(--font-mono); text-transform: uppercase; }
+  .run-evidence-content:not(.is-graph) { padding: 0 0 4px; }
+  .run-evidence-content:not(.is-graph) .run-evidence-gallery { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-items: stretch; }
   .run-evidence-content:not(.is-graph) li { display: flex; min-width: 0; }
   .run-evidence-content:not(.is-graph) figure { display: flex; flex-direction: column; width: 100%; margin: 0; border: 1px solid var(--line-soft); background: var(--surface); }
   .run-evidence-content:not(.is-graph) a { order: 1; display: block; background: var(--paper-soft); }
-  .run-evidence-content:not(.is-graph) img { display: block; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: var(--paper-soft); }
+  .run-evidence-content:not(.is-graph) img { display: block; width: 100%; max-height: 56px; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: var(--paper-soft); }
   .screenshot-placeholder { display: grid; place-items: center; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); background: var(--paper-soft); color: var(--muted); overflow: hidden; }
   .screenshot-placeholder.viewport-unreported { min-height: 120px; }
   .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, var(--paper-soft) 30%, var(--surface) 50%, var(--paper-soft) 70%); background-size: 200% 100%; animation: screenshot-shimmer 1.6s ease-in-out infinite; }
@@ -199,12 +199,12 @@
   .screenshot-placeholder svg { position: relative; z-index: 1; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: square; stroke-linejoin: miter; }
   @keyframes screenshot-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
   @media (prefers-reduced-motion: reduce) { .screenshot-placeholder.is-waiting { animation: none; } }
-  .run-evidence-content:not(.is-graph) figcaption { order: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-height: 32px; padding: 8px 8px 0; }
-  .run-evidence-content:not(.is-graph) figcaption strong { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
-  .run-evidence-content:not(.is-graph) figcaption span { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+  .run-evidence-content:not(.is-graph) figcaption { order: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-height: 18px; padding: 2px 6px 0; }
+  .run-evidence-content:not(.is-graph) figcaption strong { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; font-weight: 600; }
+  .run-evidence-content:not(.is-graph) figcaption span { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }
   .screenshot-actions button { padding: 6px 10px; color: var(--text); background: var(--surface-raised); font-size: 12px; }
   .screenshot-actions { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
-  .run-evidence-content:not(.is-graph) .screenshot-actions { order: 3; margin-top: auto; padding: 6px 8px 8px; }
+  .run-evidence-content:not(.is-graph) .screenshot-actions { order: 3; margin-top: auto; padding: 1px 6px 4px; }
   .screenshot-actions a { padding: 6px 10px; border: 1px solid var(--line-soft); border-radius: 0; color: var(--text); font-size: 12px; text-decoration: none; }
   .run-evidence-content:not(.is-graph) .screenshot-actions a { padding: 0; border: 0; background: transparent; color: var(--muted); font: 600 11px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
   .screenshot-actions a:hover { border-color: var(--accent-strong); color: var(--text); }
