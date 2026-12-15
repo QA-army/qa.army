@@ -100,7 +100,7 @@ export const runHistoryOnlyMessage = "This deployment only reads Run history. Ex
 
 export function isAuthFailure(error: unknown): boolean {
   if (!error || typeof error !== "object" || !("code" in error)) return false;
-  return ["unauthenticated", "unauthorized", "forbidden"].includes(String((error as { readonly code?: unknown }).code));
+  return ["unauthenticated", "unauthorized", "forbidden", "not_found"].includes(String((error as { readonly code?: unknown }).code));
 }
 
 export interface RunScreenshot {

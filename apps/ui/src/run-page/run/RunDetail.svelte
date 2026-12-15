@@ -164,15 +164,16 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   let mediaSelection = $derived(terminal && typeof mediaAttempt === 'number' && selectedEvent?.attempt !== mediaAttempt ? undefined : selectedEvent);
   let result = $derived(resultSummary(events, strictTruth ? steps.filter(step => step.attempts.length > 0) : steps, strictTruth));
   let outcomeSummaryText = $derived.by(() => {
-    if (!run) return null;
-    const fromRun = displayRunOutcomeSummary(run);
-    if (fromRun) return fromRun;
+    if (!run || run.status !== 'ERROR') return null;
     const rawSummary = finalResult?.safePayload.result_summary;
     if (typeof rawSummary === 'string' && rawSummary.trim()) return rawSummary.trim();
     const errEvent = [...events].reverse().find(e => e.error?.message);
-    return errEvent?.error?.message ?? null;
+    if (errEvent?.error?.message) return errEvent.error.message;
+    const fromRun = displayRunOutcomeSummary(run);
+    return fromRun && !/^all .*steps passed/i.test(fromRun) ? fromRun : null;
   });
   let failureCodeText = $derived.by(() => {
+    if (!run || run.status !== 'ERROR') return null;
     const code = finalResult?.safePayload.runtime_failure_code;
     if (typeof code === 'string' && code.trim()) return code.trim();
     const errEvent = [...events].reverse().find(e => e.error?.code);
@@ -268,7 +269,8 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     <RunDiagnosticNotice
       tone="error"
       code={page.forbidden ? 'FORBIDDEN' : 'RUN_UNAVAILABLE'}
-      title={page.forbidden ? 'Run access denied' : 'Could not load this Run'}
+      title={page.forbidden ? 'Run access denied' : 'Run unavailable'}
+      headingLevel={1}
       detail={page.message}
       actionLabel="Try again"
       onAction={onRefresh}
@@ -441,7 +443,11 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
       {/snippet}
       {#snippet second()}
       <section class="run-screengraph-pane" aria-label={resolvedMediaKind === 'browser' ? 'Diagnostic panels' : 'Run screenshots'}>
-        <RunEvidence runs={client} runId={run.id} {terminal} {awaitingFinalResult} {events} viewport={recordedViewport} {planSteps} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} />
+        {#if resolvedMediaKind !== 'browser' && strictTruth && !client.loadScreengraph}
+          <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} title="Screenshots" graph selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} />
+        {:else}
+          <RunEvidence runs={client} runId={run.id} {terminal} {awaitingFinalResult} {events} viewport={recordedViewport} {planSteps} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} />
+        {/if}
       </section>
       {/snippet}
       </RunSplit>

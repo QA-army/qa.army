@@ -108,7 +108,7 @@
       mediaFailure = message;
       report?.({ runId: id, url: null, mediaType: 'video/mp4', error: message });
     } else if (final && availability.kind === 'playable') {
-      const delays = [800, 1600, 3000];
+      const delays = [250, 750];
       const loadWithRetry = async (attemptIdx: number): Promise<void> => {
         mediaStage = attemptIdx === 0 ? 'loading_video' : 'finalizing_recording';
         try {
@@ -128,7 +128,7 @@
         } catch (error) {
           if (!active) return;
           const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : '';
-          const transient = !isAuthFailure(error) && (code === 'not_found' || code === 'unavailable');
+          const transient = client.accessMode !== 'history-only' && !isAuthFailure(error) && (code === 'not_found' || code === 'unavailable');
           if (transient && attemptIdx < delays.length) {
             mediaStage = 'finalizing_recording';
             timer = setTimeout(() => { void loadWithRetry(attemptIdx + 1); }, delays[attemptIdx]!);
@@ -279,13 +279,13 @@
             {:else if ['STOPPED', 'CRASHED', 'DISCONNECTED'].includes(nativeDevice.state)}<p class="native-media-status" role="status">Device Live View is unavailable.</p>
             {:else if runs.nativeFrames}<NativeRunFrame frames={runs.nativeFrames} {runId} attempt={nativeDevice.attempt} platform={nativeDevice.platform} viewport={nativeDevice.viewport} {liveViewReady} {terminal} {cancellationRequested} />
             {:else}<p class="native-media-status" role="status">Native Live View is unavailable in this environment.</p>{/if}
-          {:else if (liveUrl || mediaUrl) && !playbackError}
+          {:else if liveUrl || mediaUrl}
           {#if liveUrl}<iframe style:width="{sourceSize.width}px" style:height="{sourceSize.height}px" style:transform="scale({mediaScale})" class="browser-media__live" title="Read-only full-Chrome Live View" src={liveUrl} referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"></iframe>{/if}
           {#if mediaUrl}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video bind:this={video} class="browser-media__video" src={mediaUrl} playsinline disablepictureinpicture preload="metadata" aria-label={mediaKind === 'browser' ? 'Authoritative full-Chrome recording' : `Authoritative ${platformLabel} recording`} onloadedmetadata={event => { const el = event.currentTarget; videoSize = el.videoWidth > 0 && el.videoHeight > 0 ? { width: el.videoWidth, height: el.videoHeight } : null; recordingDuration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : effectiveDurationMs; if (!initialSeekApplied && selectedOffsetMs !== null) { initialSeekApplied = true; seek(el); } else { seek(el); } updateRate(el); }} ondurationchange={event => { const d = event.currentTarget.duration; if (Number.isFinite(d) && d > 0) recordingDuration = d * 1000; }} onplay={() => { playing = true; playbackError = null; }} onpause={() => { playing = false; }} onended={() => { playing = false; }} onerror={() => { playing = false; mediaStage = 'media_error'; mediaErrorCode = 'CODEC_OR_STREAM_ERROR'; playbackError = 'This browser could not decode the recording stream.'; }} onseeking={event => { positionMs = event.currentTarget.currentTime * 1000; updateRate(event.currentTarget); }} onseeked={event => { onSeeked(event.currentTarget); }} ontimeupdate={event => { positionMs = event.currentTarget.currentTime * 1000; updateRate(event.currentTarget); if (!stopCatchUp) follow(positionMs); }}></video>
           {/if}
-        {:else}<div class="recording-replay__empty">{#if playbackError || mediaFailure}<RunDiagnosticNotice tone={recordingOmitted ? 'info' : 'error'} code={recordingOmitted ? 'OMITTED' : mediaErrorCode} title={recordingOmitted ? 'Recording omitted' : playbackError ? 'Video playback failed' : terminal ? 'Recording evidence unavailable' : 'Live View unavailable'} detail={playbackError ?? mediaFailure} actionLabel={runs.accessMode !== 'history-only' ? 'Retry video' : null} onAction={runs.accessMode !== 'history-only' ? () => { retry += 1; } : undefined} linkHref={mediaUrl} linkLabel={mediaUrl ? `Download ${mediaType === 'video/webm' ? 'WebM' : 'MP4'}` : null} />{:else}<p role="status">{awaitingFinalResult ? 'Live View ended. Replay is unavailable until a final result and recording are recorded.' : mediaStage === 'finalizing_recording' ? 'Finalizing Run video recording…' : terminal ? 'Loading verified replay…' : liveViewReady ? 'Preparing Live View…' : 'Live View is not available yet. It appears only when this Run reports a supported viewer.'}</p>{/if}</div>{/if}
+        {:else}<div class="recording-replay__empty">{#if mediaFailure}<RunDiagnosticNotice tone={recordingOmitted ? 'info' : 'error'} code={recordingOmitted ? 'OMITTED' : mediaErrorCode} title={recordingOmitted ? 'Recording omitted' : terminal ? 'Recording evidence unavailable' : 'Live View unavailable'} headingLevel={3} detail={mediaFailure} />{:else}<p role="status">{awaitingFinalResult ? 'Live View ended. Replay is unavailable until a final result and recording are recorded.' : mediaStage === 'finalizing_recording' ? 'Finalizing Run video recording…' : terminal ? 'Loading verified replay…' : liveViewReady ? 'Preparing Live View…' : 'Live View is not available yet. It appears only when this Run reports a supported viewer.'}</p>{/if}</div>{/if}
         </div>
         </div>
         {#snippet achievementTimeline()}

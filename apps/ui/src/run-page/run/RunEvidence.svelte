@@ -86,9 +86,12 @@
     updatesPaused = false;
     screengraphFailure = null; appMapFailure = null;
     const isMissingArtifact = (error: unknown): boolean => {
+      if (client.accessMode === 'history-only') return false;
       if (!error || typeof error !== 'object' || !('code' in error)) return false;
       const c = String((error as { readonly code?: unknown }).code);
-      return c === 'not_found' || c === 'unavailable';
+      const msg = error instanceof Error ? error.message : '';
+      return c === 'artifact_not_captured'
+        || (c === 'unavailable' && /^Captured (?:console|network) evidence is not available\.$/.test(msg));
     };
     const failAll = (message: string) => {
       if (!active) return;
@@ -243,14 +246,6 @@
         {:else if records === null}
           {#if !terminal && !runs.readActivity}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
           {:else}<p role="status">Loading trusted {item.label.toLowerCase()} evidence…</p>{/if}
-        {:else if records.length === 0 && terminal}
-          <div class="evidence-notice-wrap">
-            <RunDiagnosticNotice
-              tone="empty"
-              title={item.id === 'network' ? 'No network requests captured' : 'No console entries captured'}
-              detail={item.id === 'network' ? 'No browser network events were emitted during this Run.' : 'No console logs or page errors were emitted during this Run.'}
-            />
-          </div>
         {:else if item.id === 'network'}<NetworkPanel rows={networkRows} />
         {:else}<ConsolePanel {records} />{/if}
       {/if}

@@ -137,9 +137,15 @@ export function projectRunMediaKind(events: readonly RunEvent[], selectedAttempt
   if (selectedAttempt === null) return "unknown";
   const attempt = selectedAttempt ?? Math.max(0, ...events.map(event => event.attempt ?? 0));
   if (projectNativeDevice(events, attempt)) return "native";
-  if (attempt > 0 && events.some(event => event.attempt === attempt && event.kind === "browser.state")) return "browser";
-  // Hosted e2e / Midscene web runs emit step/action/assertion/evidence events without device.state.
-  if (events.some(event => event.kind === "step.state" || event.kind === "action" || event.kind === "assertion" || event.kind === "evidence.ready")) return "browser";
+  if (attempt > 0 && events.some(event => event.attempt === attempt && (
+    event.kind === "browser.state"
+    || (event.kind === "evidence.ready" && (
+      event.safePayload.evidence_kind === "REPLAY"
+      || event.safePayload.evidence_kind === "CONSOLE"
+      || event.safePayload.evidence_kind === "NETWORK"
+    ))
+    || (event.kind === "result.final" && event.safePayload.recording_finalization === "SUCCEEDED")
+  ))) return "browser";
   return "unknown";
 }
 

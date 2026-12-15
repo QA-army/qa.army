@@ -49,12 +49,14 @@
     <div class="run-summary__stat {(errorSteps ?? 0) > 0 ? 'has-issues' : ''}"><dt>Errors</dt><dd>{errorSteps ?? 'Not reported'}</dd></div>
     <div class="run-summary__stat"><dt>Duration</dt><dd>{formatDuration(elapsedMs)}</dd></div>
   </dl>
-  {#if (status === 'ERROR' || status === 'FAILED') && (outcomeSummary || failureCode)}
+  {#if status === 'ERROR' && (outcomeSummary || failureCode)}
     <div class="run-summary__diagnostic">
       <RunDiagnosticNotice
-        tone={status === 'FAILED' ? 'error' : 'warning'}
+        tone="warning"
         code={failureCode}
-        title={status === 'FAILED' ? 'Assertion failure details' : 'Execution error details'}
+        title="Execution error details"
+        headingLevel={null}
+        announce={false}
         detail={outcomeSummary}
       />
     </div>

@@ -84,9 +84,8 @@
         tone="warning"
         code="LIVE_PREVIEW_STALLED"
         title="Device Live View paused"
+        headingLevel={null}
         detail={message}
-        actionLabel={!terminal && !cancellationRequested ? 'Reconnect live preview' : null}
-        onAction={!terminal && !cancellationRequested ? () => { reconnectTick += 1; } : undefined}
       />
     </div>
   {:else}

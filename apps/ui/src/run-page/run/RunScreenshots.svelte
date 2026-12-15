@@ -105,12 +105,6 @@
         images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
       }).catch(error => {
         if (!active) return;
-        const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : '';
-        if (!final && (code === 'not_found' || code === 'unavailable')) {
-          images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
-          failure = null;
-          return;
-        }
         if (isAuthFailure(error)) {
           release();
           images = [];

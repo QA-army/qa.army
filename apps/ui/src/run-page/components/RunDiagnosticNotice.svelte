@@ -4,6 +4,8 @@
     code = null,
     title,
     detail = null,
+    headingLevel = 3,
+    announce = true,
     actionLabel = null,
     onAction = undefined,
     secondaryLabel = null,
@@ -15,6 +17,8 @@
     code?: string | null;
     title: string;
     detail?: string | null;
+    headingLevel?: 1 | 2 | 3 | null;
+    announce?: boolean;
     actionLabel?: string | null;
     onAction?: (() => void) | undefined;
     secondaryLabel?: string | null;
@@ -22,18 +26,33 @@
     linkHref?: string | null;
     linkLabel?: string | null;
   } = $props();
+
+  let liveRole = $derived<'alert' | 'status' | undefined>(
+    announce ? (tone === 'error' || tone === 'warning' ? 'alert' : 'status') : undefined,
+  );
 </script>
 
 <div
   class="qa-diagnostic qa-diagnostic--{tone}"
-  role={tone === 'error' || tone === 'warning' ? 'alert' : 'status'}
   data-diagnostic-tone={tone}
 >
   <div class="qa-diagnostic__head">
     {#if code}<span class="qa-diagnostic__code">{code}</span>{/if}
-    <strong class="qa-diagnostic__title">{title}</strong>
+    {#if headingLevel === 1}
+      <h1 class="qa-diagnostic__title">{title}</h1>
+    {:else if headingLevel === 2}
+      <h2 class="qa-diagnostic__title">{title}</h2>
+    {:else if headingLevel === 3}
+      <h3 class="qa-diagnostic__title">{title}</h3>
+    {:else}
+      <strong class="qa-diagnostic__title" role={!detail ? liveRole : undefined}>{title}</strong>
+    {/if}
   </div>
-  {#if detail}<p class="qa-diagnostic__detail">{detail}</p>{/if}
+  {#if detail}
+    <p class="qa-diagnostic__detail" role={liveRole}>{detail}</p>
+  {:else if headingLevel !== null && liveRole}
+    <span class="visually-hidden" role={liveRole}>{title}</span>
+  {/if}
   {#if (actionLabel && onAction) || (secondaryLabel && onSecondary) || (linkHref && linkLabel)}
     <div class="qa-diagnostic__actions">
       {#if actionLabel && onAction}
@@ -96,6 +115,7 @@
     text-transform: uppercase;
   }
   .qa-diagnostic__title {
+    margin: 0;
     font: 600 13px / 1.4 var(--font-body);
   }
   .qa-diagnostic__detail {
