@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { validateContract } from "@qa-army/contracts";
-import { sweep as odrSweep } from "opendevicerouter";
+import { sweep as odrSweep } from "@qa-army/opendevicerouter";
 import { RunnerError } from "../registry.js";
 
 const execFileAsync = promisify(execFile);

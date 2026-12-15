@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
-import { openLocalChromium, recoverLocalChromium, sweep } from "opendevicerouter";
+import { openLocalChromium, recoverLocalChromium, sweep } from "@qa-army/opendevicerouter";
 import { failureReason } from "./failure-reason.js";
 
 const exec = promisify(execFile);

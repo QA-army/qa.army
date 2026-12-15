@@ -3,7 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import { launch as launchEngine } from "@e2e-dev/core";
-import { allocate, loadRegistry, OdrSession, withSession } from "opendevicerouter";
+import { allocate, loadRegistry, OdrSession, withSession } from "@qa-army/opendevicerouter";
 
 export function deviceProviders() {
   const { providers, issues } = loadRegistry();

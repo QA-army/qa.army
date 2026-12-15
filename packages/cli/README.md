@@ -5,7 +5,7 @@
 ## Start
 
 ```sh
-npm install -g https://github.com/QA-army/cli/releases/download/v0.2.12/qa-army-0.2.12.tgz
+npm install -g @qa-army/cli
 qa-army auth agent-register --email you@example.com
 qa-army status --json
 qa-army capabilities

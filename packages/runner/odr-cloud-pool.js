@@ -8,7 +8,7 @@ import {
   kernelCloud,
   odrMultiCloudBrowserProvider,
   steelCloud,
-} from "opendevicerouter";
+} from "@qa-army/opendevicerouter";
 import { failureReason } from "./failure-reason.js";
 
 const SUPPORTED_CLOUD_PROVIDERS = new Set(["hyperbrowser", "kernel", "browserbase", "steel"]);
