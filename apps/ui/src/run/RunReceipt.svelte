@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { describeFailure, type Run, type RunLocation } from '../lib/api';
   import { cleanupLabel, formatTime, receiptLabel, type Label } from '../lib/model';
   import { downloadBytes, fetchReceipt, selfCheck, type CheckResult, type ReceiptCopy } from '../lib/receipt';
@@ -16,6 +16,7 @@
   let checks = $state<CheckResult[] | null>(null);
   let checking = $state(false);
   let copied = $state<string | null>(null);
+  let panelEl = $state<HTMLElement | null>(null);
   const controller = new AbortController();
   onDestroy(() => controller.abort());
 
@@ -34,7 +35,13 @@
     checking = true; checks = null;
     try {
       const value = copy ?? await load();
-      if (value) checks = await selfCheck(run, value, controller.signal);
+      if (value) {
+        checks = await selfCheck(run, value, controller.signal);
+        if (checks && !controller.signal.aborted) {
+          await tick();
+          panelEl?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+        }
+      }
     } finally { checking = false; }
   }
   const command = $derived(`qa-army-verify-receipt --receipt ${run.runId}-receipt.json --evidence evidence --revision <REVISION_FROM_RELEASE_RECORD> --artifact-digest <ARTIFACT_DIGEST_FROM_RELEASE_RECORD>`);
@@ -50,7 +57,7 @@
   const available = $derived(run.receiptState === 'available');
 </script>
 
-<section class="panel" aria-labelledby="receipt-heading">
+<section class="panel" bind:this={panelEl} aria-labelledby="receipt-heading">
   <div class="panel__head">
     <h2 id="receipt-heading">Receipt</h2>
     <StatusBadge size="sm" label={stateLabel} prefix="Receipt" />
