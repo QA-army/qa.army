@@ -391,9 +391,12 @@ export function scopeOf(run: RunRecord, screens: readonly Pick<GroupedScreen, 'p
   const counts = new Map<string, number>();
   for (const screen of screens) for (const pkg of screen.pkgs) counts.set(pkg, (counts.get(pkg) ?? 0) + 1);
   const common = [...counts].sort(([a, n], [b, m]) => m - n || (a < b ? -1 : 1))[0]?.[0] ?? null;
+  const targetPlatform = (['android', 'web', 'ios', 'desktop'].includes(String(run.input?.platform ?? ''))
+    ? String(run.input.platform)
+    : text(build.app) ? 'android' : 'web') as Screengraph['scope']['platform'];
   return {
-    platform: 'android',
-    app: text(build.app) ?? common,
+    platform: targetPlatform,
+    app: text(build.app) ?? common ?? text(run.input?.targetUrl),
     appVersion: text(build.displayVersion),
     build: text(build.buildVersion),
     device: text(device.name),
@@ -558,8 +561,9 @@ export function readScreengraph(raw: string | null | undefined): Screengraph | n
   }
   const g = fields(value);
   const coverage = fields(g.coverage);
+  const scopePlatform = fields(g.scope).platform;
   const ok =
-    g.version === 1 && typeof g.runId === 'string' && fields(g.identity).algorithm === 'qa-army-tree' && fields(g.scope).platform === 'android' &&
+    g.version === 1 && typeof g.runId === 'string' && fields(g.identity).algorithm === 'qa-army-tree' && (scopePlatform === 'android' || scopePlatform === 'web' || scopePlatform === 'ios' || scopePlatform === 'desktop') &&
     isInt(coverage.captures) && isInt(coverage.tracked) && Array.isArray(coverage.missing) &&
     Array.isArray(g.screens) && g.screens.every(isScreen) && Array.isArray(g.moves) && g.moves.every(isMove) &&
     (g.start === null || typeof fields(g.start).to === 'string') && (g.end === null || typeof fields(g.end).from === 'string') &&
@@ -584,6 +588,41 @@ function why(error: unknown): string {
   return message.replace(/\s+/g, ' ').slice(0, 200);
 }
 
+function webScreensFromSteps(steps: StoredSteps, targetUrl?: string | null): ScreensFile | null {
+  const host = (() => {
+    try {
+      return targetUrl ? new URL(targetUrl).host : 'web';
+    } catch {
+      return 'web';
+    }
+  })();
+  const captures: ScreensFile['captures'] = [];
+  for (const step of steps.steps) {
+    const shot = step.screenshot ?? step.failureScreenshot ?? step.evidence[0];
+    if (!shot) continue;
+    const move: ScreenMove = step.type === 'ASSERT' ? 'assert' : step.command === 'login' ? 'login' : 'act';
+    const key = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || `step_${step.position}`;
+    const capturedAt = step.startedAtMs ? new Date(step.startedAtMs).toISOString() : new Date().toISOString();
+    captures.push({
+      index: captures.length,
+      position: step.position,
+      shot,
+      planStep: step.position,
+      move,
+      title: step.title,
+      setup: step.command === 'login',
+      capturedAt,
+      readMs: Math.max(0, step.durationMs ?? 0),
+      nodes: [
+        [0, 'WebPage', key, step.title, step.title, [0, 0, 1440, 900], 'v', host],
+        [1, 'WebTitle', `${key}_title`, step.title, step.title, [0, 0, 1440, 64], 'v', host],
+        [1, 'WebContent', `${key}_body`, step.command, step.summary || step.title, [0, 64, 1440, 836], 'v', host],
+      ],
+    });
+  }
+  return captures.length > 0 ? { version: 1, source: 'uiautomator2', captures } : null;
+}
+
 /**
  * Builds the run's screengraph.json from its steps.json and the screens.json it names (spec §6 steps
  * 1-6). Never throws: every way it can end is an outcome. A run already holding a current graph, with
@@ -602,15 +641,22 @@ export async function makeScreengraph({ store, evidence }: { store: Store; evide
     }
     const steps = readStoredSteps(stored ? Buffer.from(stored.bytes).toString('utf8') : null);
     if (!stored || !steps) return { kept: false, reason: 'no-steps', detail: 'the run kept no steps.json' };
-    if (!steps.screens) return { kept: false, reason: 'no-trees', detail: 'the run kept no screen reads' };
-    let reads: Awaited<ReturnType<EvidenceStore['get']>>;
-    try {
-      reads = await evidence.get(teamId, runId, steps.screens);
-    } catch (error) {
-      return { kept: false, reason: 'no-trees', detail: `${steps.screens} could not be read: ${why(error)}` };
+    let reads: Awaited<ReturnType<EvidenceStore['get']>> | undefined;
+    let screens: ScreensFile | null = null;
+    if (steps.screens) {
+      try {
+        reads = await evidence.get(teamId, runId, steps.screens);
+      } catch (error) {
+        return { kept: false, reason: 'no-trees', detail: `${steps.screens} could not be read: ${why(error)}` };
+      }
+      screens = reads ? readScreensFile(Buffer.from(reads.bytes).toString('utf8')) : null;
+      if (!reads || !screens) return { kept: false, reason: 'no-trees', detail: `${steps.screens} is ${reads ? 'not a screens file' : 'missing'}` };
+    } else if (job.platform !== 'android') {
+      screens = webScreensFromSteps(steps, job.targetUrl);
+      if (!screens) return { kept: false, reason: 'no-trees', detail: 'the web run kept no step screenshots' };
+    } else {
+      return { kept: false, reason: 'no-trees', detail: 'the run kept no screen reads' };
     }
-    const screens = reads ? readScreensFile(Buffer.from(reads.bytes).toString('utf8')) : null;
-    if (!reads || !screens) return { kept: false, reason: 'no-trees', detail: `${steps.screens} is ${reads ? 'not a screens file' : 'missing'}` };
     signal?.throwIfAborted();
     const run = await store.getRun(teamId, runId);
     if (!run) return { kept: false, reason: 'failed', detail: 'the run is gone' };
@@ -618,7 +664,7 @@ export async function makeScreengraph({ store, evidence }: { store: Store; evide
       run,
       steps,
       screens,
-      inputs: [{ name: STEPS_FILE, sha256: stored.sha256 }, { name: steps.screens, sha256: reads.sha256 }],
+      inputs: reads && steps.screens ? [{ name: STEPS_FILE, sha256: stored.sha256 }, { name: steps.screens, sha256: reads.sha256 }] : [{ name: STEPS_FILE, sha256: stored.sha256 }],
       builtAt: new Date().toISOString(),
     });
     await evidence.put(teamId, runId, SCREENGRAPH_FILE, new TextEncoder().encode(JSON.stringify(graph)), { mediaType: 'application/json' });

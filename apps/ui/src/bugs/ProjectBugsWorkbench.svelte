@@ -54,7 +54,11 @@
     autoFixP0P1PrRegressions: false,
   });
   let selectedDetail = $state<ProjectBugDetail | null>(null);
-  let busy = $state(false);
+  let drawerLoading = $state(false);
+  let actionBusy = $state(false);
+  let settingsBusy = $state(false);
+  let busy = $derived(actionBusy || settingsBusy);
+  let actionError = $state("");
   let statusMessage = $state("");
 
   async function refresh() {
@@ -81,7 +85,8 @@
   }
 
   async function openBug(bugId: string, notify = true) {
-    busy = true;
+    drawerLoading = true;
+    actionError = "";
     statusMessage = "";
     try {
       selectedDetail = await adapter.getBug(bugId);
@@ -91,7 +96,7 @@
     } catch (err) {
       error = err instanceof Error ? err.message : "Could not load bug details.";
     } finally {
-      busy = false;
+      drawerLoading = false;
     }
   }
 
@@ -112,7 +117,8 @@
   }
 
   async function handleTriage(bugId: string, input: ProjectBugTriageInput) {
-    busy = true;
+    actionBusy = true;
+    actionError = "";
     statusMessage = "";
     try {
       await adapter.triageBug(bugId, input);
@@ -120,14 +126,15 @@
       selectedDetail = await adapter.getBug(bugId);
       statusMessage = "Updated bug state.";
     } catch (err) {
-      statusMessage = err instanceof Error ? err.message : "Triage failed.";
+      actionError = err instanceof Error ? err.message : "Triage failed.";
     } finally {
-      busy = false;
+      actionBusy = false;
     }
   }
 
   async function handleDispatchFix(bug: ProjectBug) {
-    busy = true;
+    actionBusy = true;
+    actionError = "";
     statusMessage = "";
     try {
       const targetMode = bug.prNumber ? "PR_HEAD" : "DEFAULT_BRANCH";
@@ -138,22 +145,22 @@
       await refresh();
       selectedDetail = await adapter.getBug(bug.id);
     } catch (err) {
-      statusMessage = err instanceof Error ? err.message : "Could not start fix workflow.";
+      actionError = err instanceof Error ? err.message : "Could not start fix workflow.";
     } finally {
-      busy = false;
+      actionBusy = false;
     }
   }
 
   async function toggleSetting(patch: Partial<ProjectBugSettings>) {
     if (!adapter.updateSettings) return;
-    busy = true;
+    settingsBusy = true;
     error = "";
     try {
       settings = await adapter.updateSettings({ ...settings, ...patch });
     } catch (err) {
       error = err instanceof Error ? err.message : "Could not update Project bug settings.";
     } finally {
-      busy = false;
+      settingsBusy = false;
     }
   }
 
@@ -190,7 +197,7 @@
       void openBug(visibleBugs[next]!.id);
       return;
     }
-    if (selectedDetail && !busy) {
+    if (selectedDetail && !actionBusy && !drawerLoading) {
       const action = resolveBugTriageShortcut(e.key, selectedDetail.bug.stateGroup);
       if (action) {
         e.preventDefault();
@@ -271,6 +278,10 @@
 
   {#if statusMessage}
     <p class="bugs-status-banner" role="status">{statusMessage}</p>
+  {/if}
+
+  {#if actionError}
+    <p class="bugs-error" role="alert">{actionError}</p>
   {/if}
 
   {#if error}

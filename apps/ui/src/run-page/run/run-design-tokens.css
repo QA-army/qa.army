@@ -1,8 +1,35 @@
 /* Locked Solid step chips. Colors stay type identity; outcomes stay separate. */
 .step-kind-badge { display: inline-flex; max-width: 100%; align-items: center; gap: 2px; padding: 3px 5px; border: 0; border-radius: 0; box-shadow: none; background: var(--type-paper, var(--paper-soft)); color: var(--type-ink, var(--text)); font: 600 10px / 1.35 var(--font-mono, ui-monospace, monospace); text-transform: uppercase; vertical-align: middle; }
 .step-kind-badge svg { width: 16px; height: 16px; flex: 0 0 16px; display: block; }
-:root { --run-progress: #8a8dff; --run-progress-ink: #5145a6; --run-progress-paper: #eeebff; --run-warning-ink: #936000; --run-warning-paper: #fff0d9; }
-:root[data-theme="dark"] { --run-progress-ink: #b9afff; --run-progress-paper: #28213f; --run-warning-ink: #f2c166; --run-warning-paper: #372918; }
+:root {
+  --run-progress: #8a8dff;
+  --run-progress-ink: #5145a6;
+  --run-progress-paper: #eeebff;
+  --run-warning-ink: #936000;
+  --run-warning-paper: #fff0d9;
+  --qa-error-fg: #8d1f18;
+  --qa-error-bg: #fdf2f1;
+  --qa-error-border: #e2a49f;
+  --qa-warn-fg: #6e4400;
+  --qa-warn-bg: #fff7ea;
+  --qa-warn-border: #e0bd85;
+  --error: #a82820;
+  --error-surface: #fdf2f1;
+}
+:root[data-theme="dark"] {
+  --run-progress-ink: #b9afff;
+  --run-progress-paper: #28213f;
+  --run-warning-ink: #f2c166;
+  --run-warning-paper: #372918;
+  --qa-error-fg: #ffb4ae;
+  --qa-error-bg: #2c1514;
+  --qa-error-border: #7d3630;
+  --qa-warn-fg: #f2c166;
+  --qa-warn-bg: #2c2112;
+  --qa-warn-border: #705121;
+  --error: #ff9c94;
+  --error-surface: #2c1514;
+}
 .step-kind-badge[data-kind="ACT"] { --type-ink: #5145a6; --type-paper: #eeebff; }
 :root[data-theme="dark"] .step-kind-badge[data-kind="ACT"] { --type-ink: #b9afff; --type-paper: #28213f; }
 .step-kind-badge[data-kind="ASSERT"] { --type-ink: #126078; --type-paper: #e3f2f7; }

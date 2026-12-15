@@ -77,6 +77,11 @@ export async function verifiedFixWorkflow(ref: VerifiedFixRef): Promise<Verified
   for (let step = 0; ; step++) {
     if (cancelled) {
       lastState = "CANCELLED";
+      try {
+        await observeFixVerification({ ...ref, runId: null, item: { status: "CANCELLED", reason: "Cancelled via workflow signal" } });
+      } catch {
+        // Best-effort hold/bug release when controller already settled.
+      }
       return { state: "DONE", job: ref.jobId, outcome: "CANCELLED" };
     }
     const result = await checkpointVerifiedFix(ref);

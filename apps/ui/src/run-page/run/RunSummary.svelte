@@ -2,9 +2,11 @@
   import type { Snippet } from 'svelte';
   import type { Run } from './model';
   import { formatDuration } from './run-detail-model';
+  import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
 
-  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, awaitingFinalResult = false, caughtBugs = [], onOpenBug, children, footer }: {
+  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, awaitingFinalResult = false, outcomeSummary = null, failureCode = null, caughtBugs = [], onOpenBug, children, footer }: {
     status: Run['status']; passedSteps: number | null; failedSteps: number | null; errorSteps: number | null; elapsedMs: number | null; awaitingFinalResult?: boolean;
+    outcomeSummary?: string | null; failureCode?: string | null;
     caughtBugs?: readonly { id: string; projectKey: string; stepSequence: number; severity: string; title: string }[];
     onOpenBug?: (bugId: string) => void;
     children?: Snippet; footer?: Snippet;
@@ -47,6 +49,16 @@
     <div class="run-summary__stat {(errorSteps ?? 0) > 0 ? 'has-issues' : ''}"><dt>Errors</dt><dd>{errorSteps ?? 'Not reported'}</dd></div>
     <div class="run-summary__stat"><dt>Duration</dt><dd>{formatDuration(elapsedMs)}</dd></div>
   </dl>
+  {#if (status === 'ERROR' || status === 'FAILED') && (outcomeSummary || failureCode)}
+    <div class="run-summary__diagnostic">
+      <RunDiagnosticNotice
+        tone={status === 'FAILED' ? 'error' : 'warning'}
+        code={failureCode}
+        title={status === 'FAILED' ? 'Assertion failure details' : 'Execution error details'}
+        detail={outcomeSummary}
+      />
+    </div>
+  {/if}
   {#if caughtBugs.length > 0}
     <div class="run-summary__bugs" aria-label="Bugs caught in this Run">
       <span class="run-summary__bugs-label">{caughtBugs.length} {caughtBugs.length === 1 ? 'Bug' : 'Bugs'} Caught:</span>
@@ -85,7 +97,8 @@
   .run-summary--provisioning { --summary-accent: #3a4250; }
   .run-summary--flaky { --summary-accent: #4eada3; }
   .run-summary--attention { --summary-accent: var(--run-failed, #c4372d); }
-  .run-summary--error { --summary-accent: #ffe500; }
+  .run-summary--error { --summary-accent: var(--run-warning-ink, #936000); }
+  .run-summary__diagnostic { margin-top: 12px; }
   .run-summary--mocked { --summary-accent: #e09b14; }
   .run-summary--neutral { --summary-accent: #737373; }
   .run-summary__heading { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }

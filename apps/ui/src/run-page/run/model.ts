@@ -78,6 +78,7 @@ export interface RunEvent {
     readonly assertionId: string | null;
   };
   readonly safePayload: Readonly<Record<string, unknown>>;
+  readonly error?: { readonly code?: string; readonly message?: string; readonly retryable?: boolean } | null;
 }
 
 export type EvidenceType = "state_trace" | "console" | "network" | "command_journal" | "screenshot" | "replay" | "manifest";
@@ -99,7 +100,7 @@ export const runHistoryOnlyMessage = "This deployment only reads Run history. Ex
 
 export function isAuthFailure(error: unknown): boolean {
   if (!error || typeof error !== "object" || !("code" in error)) return false;
-  return ["unauthenticated", "forbidden", "not_found"].includes(String((error as { readonly code?: unknown }).code));
+  return ["unauthenticated", "unauthorized", "forbidden"].includes(String((error as { readonly code?: unknown }).code));
 }
 
 export interface RunScreenshot {
@@ -146,7 +147,8 @@ export interface NativeFrameClient {
 }
 
 export interface ReplayVideo {
-  readonly bytes: Uint8Array;
+  readonly bytes?: Uint8Array;
+  readonly url?: string;
   readonly mediaType: "video/mp4" | "video/webm";
   readonly sha256: string;
 }

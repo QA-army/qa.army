@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   import { isAuthFailure, maximumScreenshotGalleryBytes, type RunClient, type RunEvent, type RunScreenshot, type RunScreenshotGallery, type ScreenshotLoadFailure } from './model';
   import { projectTranscript, type TranscriptPlanStep } from './run-transcript';
   import { formatDate, formatDuration } from './run-detail-model';
@@ -104,6 +105,12 @@
         images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
       }).catch(error => {
         if (!active) return;
+        const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : '';
+        if (!final && (code === 'not_found' || code === 'unavailable')) {
+          images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+          failure = null;
+          return;
+        }
         if (isAuthFailure(error)) {
           release();
           images = [];
@@ -122,13 +129,15 @@
 
     {#if !mediaAvailable}<p role="status">Screenshots are available after this Run finishes.</p>{/if}
     {#if loading}<p role="status">Loading verified Run screenshots…</p>{/if}
-    {#if failure}<p role="alert">{failure}</p><button onclick={() => { retry += 1; }}>Try screenshots again</button>
+    {#if failure}
+      <RunDiagnosticNotice tone="error" code="SCREENSHOTS_UNAVAILABLE" title="Could not load screenshots" detail={failure} actionLabel="Try screenshots again" onAction={() => { retry += 1; }} />
     {/if}
-    {#if incomplete}<p role="alert">{incompleteMessage}</p><button onclick={() => { retry += 1; }}>Try screenshots again</button>
+    {#if incomplete}
+      <RunDiagnosticNotice tone="warning" code="PARTIAL_GALLERY" title="Some screenshots failed to load" detail={incompleteMessage} actionLabel="Try screenshots again" onAction={() => { retry += 1; }} />
     {/if}
     {#if cards.length === 0 && !loading && !failure && mediaAvailable}
-      <p>{evidenceIds.length ? 'Captured screenshots could not be loaded.' : terminal ? 'No screenshots are reported for this Run.' : 'No screenshots are reported yet.'}</p>
-      {#if evidenceIds.length}<button onclick={() => { retry += 1; }}>Try screenshots again</button>{/if}
+      <p>{evidenceIds.length ? 'Captured screenshots are being finalized.' : terminal ? 'No screenshots are reported for this Run.' : 'Screenshots will appear as steps complete.'}</p>
+      {#if evidenceIds.length && terminal}<button type="button" class="qa-run-action-btn qa-run-action-btn--secondary" onclick={() => { retry += 1; }}>Try screenshots again</button>{/if}
     {/if}
     {#if cards.length && mediaAvailable}<ol class="run-evidence-gallery">{#each cards as card (card.key)}
       <li class:is-selected={graph && selectedStepId !== null && card.stepId === selectedStepId}><figure>
@@ -197,8 +206,8 @@
   @keyframes screenshot-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
   @media (prefers-reduced-motion: reduce) { .screenshot-placeholder.is-waiting { animation: none; } }
   .run-evidence-content:not(.is-graph) figcaption { order: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-height: 32px; padding: 8px 8px 0; }
-  .run-evidence-content:not(.is-graph) figcaption strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
-  .run-evidence-content:not(.is-graph) figcaption span { flex: 0 0 auto; }
+  .run-evidence-content:not(.is-graph) figcaption strong { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
+  .run-evidence-content:not(.is-graph) figcaption span { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
   .screenshot-actions button { padding: 6px 10px; color: var(--text); background: var(--surface-raised); font-size: 12px; }
   .screenshot-actions { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
   .run-evidence-content:not(.is-graph) .screenshot-actions { order: 3; margin-top: auto; padding: 6px 8px 8px; }
