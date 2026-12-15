@@ -3,6 +3,7 @@
   // aside and the fallback notes. Geometry, words and click targets come from screengraph-layout.ts (tested there).
   import { onDestroy, tick } from 'svelte';
   import RunScreenshots from './RunScreenshots.svelte';
+  import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   import type { RunAppMapView, RunAppMove, RunAppScreen, RunClient, RunEvent, RunScreengraph as Graph, RunScreengraphMove, RunScreengraphScreen } from './model';
   import type { TranscriptPlanStep } from './run-transcript';
   import {
@@ -38,7 +39,7 @@
   const quietMotion = () => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // --- What is drawn ---
-  let drawable = $derived(terminal && !graphFailure && !!graph && graph.screens.length > 0 && appMap !== undefined);
+  let drawable = $derived(terminal && !graphFailure && !!graph && graph.screens.length > 0);
   let why = $derived(graph && graph.screens.length > 0 ? notPlacedWhy(graph, appMap ?? null, appMapFailure) : null);
   /** The app map when the run is placed on it; null draws the run's own graph. */
   let view = $derived(graph && appMap && why === null ? appMap : null);
@@ -247,11 +248,23 @@
   let stageBody = $state<HTMLElement | undefined>();
   let expanded = $state(false);
   let halo = $state(false);
-  let closing = false;
+  let closing = $state(false);
+  let openPending = $state(false);
   const paneRect = () => (host?.closest('[role="tabpanel"]') ?? host)?.getBoundingClientRect() ?? null;
+
+  $effect(() => {
+    if (openPending && drawable && stage && !stage.open) {
+      openPending = false;
+      void open();
+    }
+  });
 
   /** Opens the full view: the tab's click (Enter, Space), "Open full view", or a compact click with nothing to seek. */
   export async function open() {
+    if (graph === undefined || !terminal) {
+      openPending = true;
+      return;
+    }
     if (!drawable || !stage || stage.open) return;
     const pane = paneRect();
     expanded = true;
@@ -449,9 +462,8 @@
     <p class="sg-note" role="status">The screengraph is drawn when the run ends.</p>
     <RunScreenshots {runs} {runId} {events} {terminal} {viewport} {planSteps} title="Screengraph" graph {selectedStepId} {onSelect} />
   {:else if graphFailure}
-    <p role="alert">{graphFailure}</p>
-    <button type="button" class="evidence-retry" onclick={onRetry}>Retry</button>
-  {:else if graph === undefined || (graph && graph.screens.length > 0 && appMap === undefined)}
+    <RunDiagnosticNotice tone="error" code="SCREENGRAPH_UNAVAILABLE" title="Could not load Screengraph" detail={graphFailure} actionLabel="Retry" onAction={onRetry} />
+  {:else if graph === undefined}
     <p class="sg-note" role="status">Loading the screengraph…</p>
   {:else if graph === null}
     <p class="sg-note">{NO_GRAPH}</p>
@@ -514,7 +526,7 @@
 
 <style>
   .sg { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--text); }
-  .sg > p[role='alert'], .sg-note { margin: 8px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+  .sg-note { margin: 8px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
   .sg-head { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 4px; }
   .sg-head p { margin: 0; font: 11px var(--font-mono); color: var(--muted); }
   .sg-open, .sg-fit, .sg-collapse, .sg-action { padding: 6px 10px; background: var(--surface-raised); color: var(--text); font: 600 11px var(--font-mono); cursor: pointer; }

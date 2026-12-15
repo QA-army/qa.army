@@ -1,5 +1,6 @@
 <script lang="ts">
   import { runHistoryOnlyMessage, type NativeFrame, type NativeFrameClient, type NativeFrameViewport } from './model';
+  import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
 
   let { frames, runId, attempt, platform, viewport, liveViewReady, terminal, cancellationRequested }: {
     frames: NativeFrameClient; runId: string; attempt: number | null; platform: 'android' | 'ios' | 'desktop';
@@ -8,10 +9,11 @@
   let source = $state<string | null>(null);
   let message = $state('Waiting for the native device Live View.');
   let failed = $state(false);
+  let reconnectTick = $state(0);
   let stopForImageFailure: (() => void) | undefined;
   let label = $derived(platform === 'ios' ? 'iOS' : platform === 'desktop' ? 'Desktop' : 'Android');
   // Only authority changes restart observation; feed object refreshes do not.
-  let identity = $derived(JSON.stringify({ runId, attempt, platform, viewport, liveViewReady, terminal, cancellationRequested }));
+  let identity = $derived(JSON.stringify({ runId, attempt, platform, viewport, liveViewReady, terminal, cancellationRequested, reconnectTick }));
   let frameClient = $derived(frames);
   $effect(() => {
     const state = JSON.parse(identity) as {
@@ -76,8 +78,18 @@
 <div class="native-frame" aria-label={`${label} read-only Live View`}>
   {#if source}
     <img src={source} alt={`${label} device screen, read-only Live View`} onerror={() => stopForImageFailure?.()} draggable="false" />
+  {:else if failed}
+    <div class="native-frame__notice">
+      <RunDiagnosticNotice
+        tone="warning"
+        code="LIVE_PREVIEW_STALLED"
+        title="Device Live View paused"
+        headingLevel={null}
+        detail={message}
+      />
+    </div>
   {:else}
-    <p role={failed ? 'alert' : 'status'}>{message}</p>
+    <p role="status">{message}</p>
   {/if}
 </div>
 
@@ -85,4 +97,5 @@
   .native-frame { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0; box-sizing: border-box; border-radius: 0; background: #fffefa; color: #24201b; overflow: hidden; }
   img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; border-radius: 0; }
   p { max-width: 32rem; margin: 0; padding: 16px; text-align: center; color: inherit; }
+  .native-frame__notice { max-width: 32rem; padding: 16px; }
 </style>

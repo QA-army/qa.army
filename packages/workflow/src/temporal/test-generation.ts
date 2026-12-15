@@ -210,6 +210,15 @@ export async function TestGenerationWorkflow(
 
     const strategy = await controlActs.planAuthoringStrategy({ request: input, context });
 
+    if (strategy.mode !== 'LIVE_EXPLORE') {
+      await controlActs.markGenerationPhase({
+        userId: input.userId,
+        generationId: input.generationId,
+        phase: 'PLANNING',
+        sourceCount: Math.max(1, context.screengraphSummary.nodes.length || context.memoryFacts.length || 1),
+      });
+    }
+
     let exploreResult: DiscoveryExecutionResult | undefined;
     if (strategy.mode === 'LIVE_EXPLORE') {
       const exploreRunId = strategy.exploreRunId ?? `exp_tg_${input.generationId}`;
@@ -255,14 +264,14 @@ export async function TestGenerationWorkflow(
         parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
         args: [discoveryInput],
       });
-    }
 
-    await controlActs.markGenerationPhase({
-      userId: input.userId,
-      generationId: input.generationId,
-      phase: 'PLANNING',
-      sourceCount: Math.max(1, context.screengraphSummary.nodes.length || context.memoryFacts.length || 1),
-    });
+      await controlActs.markGenerationPhase({
+        userId: input.userId,
+        generationId: input.generationId,
+        phase: 'PLANNING',
+        sourceCount: Math.max(1, exploreResult?.observedSteps?.length || context.screengraphSummary.nodes.length || context.memoryFacts.length || 1),
+      });
+    }
 
     await controlActs.markGenerationPhase({
       userId: input.userId,

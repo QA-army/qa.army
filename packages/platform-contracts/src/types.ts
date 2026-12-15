@@ -78,7 +78,7 @@ export interface Screengraph {
   version: 1;
   runId: string; projectId: string | null; testId: string | null;
   identity: { algorithm: 'qa-army-tree'; version: 1; names: 1 };
-  scope: { platform: 'android'; app: string | null; appVersion: string | null; build: string | null; device: string | null; os: string | null };
+  scope: { platform: 'android' | 'web' | 'ios' | 'desktop'; app: string | null; appVersion: string | null; build: string | null; device: string | null; os: string | null };
   coverage: {
     captures: number; tracked: number;
     missing: Array<{ position: number; planStep: number; title: string; why: ScreenMissing }>;
@@ -1594,3 +1594,5 @@ export interface StepHandoffPreviewResponse {
   mapping?: ValidatedStepHandoffMapping;
   candidates?: StepHandoffCandidateSummary[];
 }
+
+export * from './state-machines.ts';

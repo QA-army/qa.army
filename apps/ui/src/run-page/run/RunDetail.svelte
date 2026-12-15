@@ -16,6 +16,8 @@
   import { judgedFromText } from './judged-from';
   import { liveActivityLabel, logLinesText, substepRow } from './substep-row';
   import { finalDuration, formatDate, formatDuration, isTerminalStatus, resultSummary } from './run-detail-model';
+import { displayRunOutcomeSummary } from './run-presentation';
+import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   import RunMedia from './RunMedia.svelte';
   import RunEvidence from './RunEvidence.svelte';
   import RunSplit from './RunSplit.svelte';
@@ -26,8 +28,9 @@
   import RunTitleMenu from './RunTitleMenu.svelte';
   import RunScreenshots from './RunScreenshots.svelte';
 
-  let { page, test = null, client, shareUrl = null, sourceTestHref = undefined, onNavigateLink = undefined, onClose, onRefresh, onRerun, onCancel, onRunAssistant = undefined, productName = 'qa-army-platform', themeStorageKey = 'qa-army-platform-ui-theme', hasRecording = true, mediaKind = 'unknown', nativeDevice = null, awaitingFinalResult = false, cancellationRequested = false, historyOnly = false, rerunDisabled = false, rerunDisabledTitle = undefined, rerunError = null, cancelError = null, externalCancelling = undefined, externalRerunning = undefined, recordingNote = null, panels = undefined, metrics = undefined, details, review, reviewedRows = undefined, issues, summaryExtra, overlays, rerunErrorExtra, warningBanner, themeControl, topBar, themeToggle = true }: {
+  let { page, test = null, client, shareUrl = null, initialSeekMs = null, sourceTestHref = undefined, onNavigateLink = undefined, onClose, onRefresh, onRerun, onCancel, onRunAssistant = undefined, productName = 'qa-army-platform', themeStorageKey = 'qa-army-platform-ui-theme', hasRecording = true, mediaKind = 'unknown', nativeDevice = null, awaitingFinalResult = false, cancellationRequested = false, historyOnly = false, rerunDisabled = false, rerunDisabledTitle = undefined, rerunError = null, cancelError = null, externalCancelling = undefined, externalRerunning = undefined, recordingNote = null, panels = undefined, metrics = undefined, details, review, reviewedRows = undefined, issues, summaryExtra, overlays, rerunErrorExtra, warningBanner, themeControl, topBar, themeToggle = true }: {
     page: RunPageState; test?: RunTest | null; client: RunClient; shareUrl?: string | null;
+    initialSeekMs?: number | null;
     sourceTestHref?: (testId: string) => string;
     onNavigateLink?: (event: MouseEvent) => void;
     onClose: () => void; onRefresh: () => void;
@@ -160,6 +163,22 @@
   let selectedEvent = $derived(events.find(event => event.eventId === selectedId));
   let mediaSelection = $derived(terminal && typeof mediaAttempt === 'number' && selectedEvent?.attempt !== mediaAttempt ? undefined : selectedEvent);
   let result = $derived(resultSummary(events, strictTruth ? steps.filter(step => step.attempts.length > 0) : steps, strictTruth));
+  let outcomeSummaryText = $derived.by(() => {
+    if (!run || run.status !== 'ERROR') return null;
+    const rawSummary = finalResult?.safePayload.result_summary;
+    if (typeof rawSummary === 'string' && rawSummary.trim()) return rawSummary.trim();
+    const errEvent = [...events].reverse().find(e => e.error?.message);
+    if (errEvent?.error?.message) return errEvent.error.message;
+    const fromRun = displayRunOutcomeSummary(run);
+    return fromRun && !/^all .*steps passed/i.test(fromRun) ? fromRun : null;
+  });
+  let failureCodeText = $derived.by(() => {
+    if (!run || run.status !== 'ERROR') return null;
+    const code = finalResult?.safePayload.runtime_failure_code;
+    if (typeof code === 'string' && code.trim()) return code.trim();
+    const errEvent = [...events].reverse().find(e => e.error?.code);
+    return errEvent?.error?.code ?? null;
+  });
   let duration = $derived(strictTruth ? finalDuration(events, run?.status) : finalDuration(events));
   const select = (eventId: string) => { selection = { eventId, seekVersion: selection.seekVersion + 1 }; };
   const follow = (eventId: string) => { selection = { ...selection, eventId }; };
@@ -246,7 +265,19 @@
 {#if page.kind === 'loading'}
   <main class="callback-page"><p role="status">Loading Run transcript…</p></main>
 {:else if page.kind === 'error'}
-  <main class="callback-page"><h1>{page.forbidden ? 'Run access denied' : 'Run unavailable'}</h1><p role="alert">{page.message}</p><button class="button button--primary" type="button" onclick={onRefresh}>Try again</button><button class="button" type="button" onclick={onClose}>Close</button></main>
+  <main class="callback-page callback-page--diagnostic">
+    <RunDiagnosticNotice
+      tone="error"
+      code={page.forbidden ? 'FORBIDDEN' : 'RUN_UNAVAILABLE'}
+      title={page.forbidden ? 'Run access denied' : 'Run unavailable'}
+      headingLevel={1}
+      detail={page.message}
+      actionLabel="Try again"
+      onAction={onRefresh}
+      secondaryLabel="Close"
+      onSecondary={onClose}
+    />
+  </main>
 {:else if run}
   <div class="run-shell" data-renderer="svelte">
     <header class="run-header">
@@ -368,7 +399,7 @@
           {/each}
         </ol>
       <div class="run-summary-pane">
-        <RunSummary {awaitingFinalResult} status={run.status} passedSteps={result.passedSteps} failedSteps={result.failedSteps} errorSteps={result.errorSteps} elapsedMs={duration}>
+        <RunSummary {awaitingFinalResult} status={run.status} passedSteps={result.passedSteps} failedSteps={result.failedSteps} errorSteps={result.errorSteps} elapsedMs={duration} outcomeSummary={outcomeSummaryText} failureCode={failureCodeText}>
           {#snippet footer()}
           <div class="run-footer-actions">
             {#if themeControl}{@render themeControl()}{:else if themeToggle}<button class="theme-toggle" aria-label="Use {theme === 'light' ? 'dark' : 'light'} mode" title={theme === 'light' ? 'Use dark mode' : 'Use light mode'} onclick={toggleTheme}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" /></svg></button>{/if}
@@ -406,7 +437,7 @@
         {#if terminal && !hasRecording}
           <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} />
         {:else}
-          <RunMedia mediaKind={resolvedMediaKind} nativeDevice={resolvedNativeDevice} {cancellationRequested} recording={recordingAvailability} evidenceRevision={events.filter(event => event.kind === 'evidence.ready' && event.safePayload.evidence_kind === 'REPLAY').map(event => event.eventId).join(':')} runs={client} runId={run.id} {terminal} {awaitingFinalResult} {liveViewReady} selectedOffsetMs={mediaSelection?.replayOffsetMs ?? null} selectedStepId={mediaSelection?.correlation.stepId ?? null} seekVersion={selection.seekVersion} timeline={mediaTimeline} totalSteps={page.capturedPlan !== false && test?.steps ? test.steps.filter(step => step.enabled).length : steps.filter(step => step.enabled).length} elapsedMs={duration} viewport={recordedViewport} onSelect={select} onPlayback={follow} onPlayhead={receivePlayhead} onRecording={receiveRecording} />
+          <RunMedia mediaKind={resolvedMediaKind} nativeDevice={resolvedNativeDevice} {cancellationRequested} recording={recordingAvailability} evidenceRevision={events.filter(event => event.kind === 'evidence.ready' && event.safePayload.evidence_kind === 'REPLAY').map(event => event.eventId).join(':')} runs={client} runId={run.id} {terminal} {awaitingFinalResult} {liveViewReady} selectedOffsetMs={mediaSelection?.replayOffsetMs ?? initialSeekMs ?? null} selectedStepId={mediaSelection?.correlation.stepId ?? null} seekVersion={selection.seekVersion} timeline={mediaTimeline} totalSteps={page.capturedPlan !== false && test?.steps ? test.steps.filter(step => step.enabled).length : steps.filter(step => step.enabled).length} elapsedMs={duration} viewport={recordedViewport} onSelect={select} onPlayback={follow} onPlayhead={receivePlayhead} onRecording={receiveRecording} />
         {/if}
       </section>
       {/snippet}
@@ -443,10 +474,10 @@
   .run-transcript-pane { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: visible; }
   .run-summary-pane { display: flex; flex-direction: column; flex: 1 0 auto; height: auto; overflow: visible; }
   .run-summary-pane :global(.run-summary) { box-sizing: border-box; flex: 1; }
-  .run-recording-download { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
-  .run-recording-download > strong { font: 700 11px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
-  .run-recording-download p { width: 100%; margin: 0; color: var(--muted); font-size: 12px; }
-  .run-recording-attachment { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line-soft); background: var(--surface); }
+  .run-recording-download { display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 4px 0; border-bottom: 1px solid var(--line-soft); }
+  .run-recording-download > strong { font: 700 10.5px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+  .run-recording-download p { width: 100%; margin: 0; color: var(--muted); font-size: 11.5px; }
+  .run-recording-attachment { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; padding: 3px 8px; border: 1px solid var(--line-soft); background: var(--surface); }
   .run-recording-attachment__file { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .run-recording-attachment__file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px var(--font-mono); }
   .run-recording-attachment__file small { color: var(--muted); font: 11px var(--font-mono); }
