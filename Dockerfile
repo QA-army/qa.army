@@ -40,9 +40,12 @@ FROM runtime-deps AS runtime
 ENV NODE_ENV=production \
     PLAYWRIGHT_BROWSERS_PATH=/opt/qa-army/browsers \
     QA_ARMY_RUNNER_SCRATCH_ROOT=/var/lib/qa-army/scratch
-# Install the Chromium build and replay encoder that the pinned Playwright expects.
+# Install the Chromium build, Arabic/CJK/emoji system fonts, and replay encoder that the pinned Playwright expects.
 RUN ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
     && ./node_modules/.bin/playwright install ffmpeg \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o node -g node /var/lib/qa-army/scratch
 COPY packages ./packages
@@ -74,6 +77,9 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     cd packages/workflow/e2e/web && npm ci --no-audit --no-fund \
     && ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium \
     && ./node_modules/.bin/playwright-core install ffmpeg \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o node -g node /var/lib/qa-army/work
 COPY packages ./packages
