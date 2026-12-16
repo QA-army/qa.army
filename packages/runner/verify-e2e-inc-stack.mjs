@@ -23,6 +23,24 @@ test("packE2eCacheDir and unpackE2eCacheBundle round-trip 0-LLM replay caches an
 
     writeFileSync(join(src, "leaked.json"), JSON.stringify({ header: "Bearer example_synthetic_bearer_value_000000" }));
     await assert.rejects(packE2eCacheDir(src));
+
+    // Resilient mode: benign UI password labels pass, real secret files are skipped rather than aborting,
+    // and >256 entries prune oldest files by mtime instead of failing.
+    writeFileSync(join(src, "ui-label.json"), JSON.stringify({ locator: "label[name='Password']", password: "Password" }));
+    const resilient = await packE2eCacheDir(src, { testId: "tst_123", skipSecretFiles: true });
+    assert.equal(resilient.skippedSecretFiles, 1);
+    assert.equal(resilient.fileCount, 2);
+
+    const largeDir = mkdtempSync(join(tmpdir(), "qa-e2e-cache-lru-"));
+    try {
+      for (let i = 0; i < 262; i += 1) {
+        writeFileSync(join(largeDir, `entry-${String(i).padStart(3, "0")}.json`), JSON.stringify({ i }));
+      }
+      const pruned = await packE2eCacheDir(largeDir, { testId: "tst_lru", skipSecretFiles: true });
+      assert.equal(pruned.fileCount, 256);
+    } finally {
+      rmSync(largeDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(src, { recursive: true, force: true });
     rmSync(dst, { recursive: true, force: true });
