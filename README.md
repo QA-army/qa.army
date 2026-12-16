@@ -82,17 +82,13 @@
 
 ## 🔌 See the leading QA.army features
 
-<p align="center">
-  <a href="https://www.qa.army/" target="_blank">
-    <img alt="QA.army Platform Walkthrough" src=".github/assets/demo-video-poster.png" width="760" />
-  </a>
-</p>
+https://github.com/user-attachments/assets/8d526988-c9e0-407e-a9ac-789e491e4063
 
 ## ✨ Features
 
-| ![Run Detail — Passed Evidence & Replay](.github/assets/features/run-passed.png) | ![Run Detail — Live Execution Transcript](.github/assets/features/run-live.png) |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| ![Run Detail — Failed Assertion & Diagnostics](.github/assets/features/run-failed.png) | ![GitHub PR Check — Verifiable Evidence Comment](.github/assets/features/github-pr-check.jpg) |
+| ![Projects & Flows — Saved Tests & Groups](.github/assets/features/project-flows.png) | ![Run Detail — Live Execution Transcript](.github/assets/features/run-live.png) |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| ![Product Memory — Approved Facts & Clarifications](.github/assets/features/product-memory.png) | ![GitHub PR Check — Verifiable Evidence Comment](.github/assets/features/github-pr-check.jpg) |
 
 <br />
 
