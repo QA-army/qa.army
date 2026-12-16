@@ -1,5 +1,7 @@
 /** View of a Run the open page can render. The hosted service fills this in. */
 
+import type { ScreengraphBackendBridge } from "./screengraph-contracts";
+
 export type RunStatus = "READY" | "QUEUED" | "PROVISIONING" | "RUNNING" | "PASSED" | "FLAKY" | "FAILED" | "ERROR" | "CANCELLED" | "MOCKED";
 export type RunOutcome = "PASSED" | "FAILED" | "ERROR" | "CANCELLED" | "SKIPPED";
 export type RunConnection = "connected" | "refreshing" | "reconnecting";
@@ -278,6 +280,8 @@ export interface RunClient {
   loadScreengraph?(runId: string): Promise<RunScreengraph | null>;
   /** The app map with this run's placements, or null when the run isn't on one. */
   loadAppMap?(runId: string): Promise<RunAppMapView | null>;
+  /** Optional host bridge for #537 CopilotKit actions and #538 screen-graph.v0 APIs. */
+  readonly screengraphBackend?: ScreengraphBackendBridge;
   loadMetrics(runId: string): Promise<BrowserMetrics>;
   getFeedback(runId: string): Promise<RunFeedback | null>;
   setFeedback(runId: string, useful: boolean): Promise<RunFeedback>;

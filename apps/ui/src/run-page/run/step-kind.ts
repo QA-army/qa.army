@@ -46,6 +46,39 @@ export const stepKinds = {
       ],
     },
   }),
+  SIGNUP: kind({
+    label: "Sign up",
+    description: "Create a fresh account",
+    mark: {
+      fit: { s: 1, x: -0.5, y: 0.1 },
+      fills: [
+        { d: "M3 5.2h7v7H3V5.2zm2.2 2.2h2.6v2.6H5.2V7.4z", rule: "evenodd" as const },
+        { d: "M11.2 6.4h1.6v2h2v1.6h-2v2h-1.6v-2h-2V8.4h2z" },
+      ],
+    },
+  }),
+  VERIFY_OTP: kind({
+    label: "Verify code",
+    description: "Confirm a one-time verification code",
+    mark: {
+      fit: { s: 1.016, x: -0.14, y: -0.14 },
+      fills: [
+        { d: "M2.6 2.6h12.8v12.8H2.6V2.6zm2.2 2.2v8.4h8.4V4.8H4.8z", rule: "evenodd" as const },
+        { d: "M6.1 8.7 8.1 10.8 12.2 6.2 13.3 7.3 8.1 12.8 5 9.8z" },
+      ],
+    },
+  }),
+  VERIFY_LINK: kind({
+    label: "Verify link",
+    description: "Confirm the verification link",
+    mark: {
+      fit: { s: 1.016, x: -0.14, y: -0.14 },
+      fills: [
+        { d: "M2.6 2.6h12.8v12.8H2.6V2.6zm2.2 2.2v8.4h8.4V4.8H4.8z", rule: "evenodd" as const },
+        { d: "M6.2 9h5.6v1.8H6.2zM7.4 6.8h3.2v5.2H7.4z" },
+      ],
+    },
+  }),
   FILES: kind({
     label: "Files",
     description: "Supply authorized files",

@@ -36,6 +36,12 @@
 :root[data-theme="dark"] .step-kind-badge[data-kind="ASSERT"] { --type-ink: #7ec8dc; --type-paper: #123038; }
 .step-kind-badge[data-kind="LOGIN"] { --type-ink: #512e5f; --type-paper: #f5eef8; }
 :root[data-theme="dark"] .step-kind-badge[data-kind="LOGIN"] { --type-ink: #d4a5ff; --type-paper: #2c1b3b; }
+.step-kind-badge[data-kind="SIGNUP"] { --type-ink: #512e5f; --type-paper: #f5eef8; }
+:root[data-theme="dark"] .step-kind-badge[data-kind="SIGNUP"] { --type-ink: #d4a5ff; --type-paper: #2c1b3b; }
+.step-kind-badge[data-kind="VERIFY_OTP"] { --type-ink: #126078; --type-paper: #e3f2f7; }
+:root[data-theme="dark"] .step-kind-badge[data-kind="VERIFY_OTP"] { --type-ink: #7ec8dc; --type-paper: #123038; }
+.step-kind-badge[data-kind="VERIFY_LINK"] { --type-ink: #126078; --type-paper: #e3f2f7; }
+:root[data-theme="dark"] .step-kind-badge[data-kind="VERIFY_LINK"] { --type-ink: #7ec8dc; --type-paper: #123038; }
 .step-kind-badge[data-kind="FILES"] { --type-ink: #7d6608; --type-paper: #fef9e7; }
 :root[data-theme="dark"] .step-kind-badge[data-kind="FILES"] { --type-ink: #ffe082; --type-paper: #2d281a; }
 .step-kind-badge[data-kind="SCREENSHOT"] { --type-ink: #87480f; --type-paper: #fff0d9; }
