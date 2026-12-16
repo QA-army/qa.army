@@ -31,6 +31,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import {
   continuationTokenFor,
@@ -154,7 +155,30 @@ async function executePlanSteps(
   { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>,
   planInfo: { projectId?: string; continueOnAssertionFailure?: boolean },
 ): Promise<void> {
-  const sensor = await createE2ePerfMemorySensor(maybePlaywrightContext(browser), browser, planInfo.projectId);
+  const activeSurface = getActiveWebSurface();
+  const playwrightContext = maybePlaywrightContext(browser) ?? (() => {
+    try {
+      return activeSurface?.context();
+    } catch {
+      return undefined;
+    }
+  })();
+  const resolvePlaywrightPage = () => {
+    if (typeof (browser as { screenshot?: unknown } | null | undefined)?.screenshot === 'function') {
+      return browser as unknown as Parameters<typeof attachLiveFrameCapture>[1];
+    }
+    try {
+      return activeSurface?.page();
+    } catch {
+      return undefined;
+    }
+  };
+  const liveFrames = await attachLiveFrameCapture(
+    playwrightContext,
+    () => resolvePlaywrightPage() as never,
+    { outputDir: process.env.E2E_OUTPUT },
+  );
+  const sensor = await createE2ePerfMemorySensor(playwrightContext, resolvePlaywrightPage(), planInfo.projectId);
   const continueOnAssert = planInfo.continueOnAssertionFailure === true;
   const softFailures: string[] = [];
   try {
@@ -208,6 +232,7 @@ async function executePlanSteps(
       throw new Error(`Soft assertion failures (${softFailures.length}): ${softFailures.join('; ')}`);
     }
   } finally {
+    await liveFrames.stop().catch(() => {});
     sensor.flushToOutputDir();
   }
 }

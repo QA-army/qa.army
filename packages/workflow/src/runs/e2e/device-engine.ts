@@ -17,6 +17,7 @@ import { buildContains, type CommitGraph, type Containment, type Outcome, Proven
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunBuildPin, type RunJob } from '../engine.ts';
 import type { EvidenceStore } from '../evidence.ts';
+import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../live-frame.ts';
 import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
 import { DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
 import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
@@ -462,6 +463,7 @@ export class E2eDeviceEngine implements Engine {
       throw new EngineError('MODEL_PREFLIGHT_FAILED', `The model check before the lease failed (${preflight.code}): ${preflight.message}`, { stage: 'setup', retryable: true });
     }
     const session = await farm.prepare(job, build);
+    await publishSessionLiveCapability(this.#o.evidence, job, context, session);
     // The phone asked for, until the farm says which one the session ran on (collect): then that one.
     let device: FarmDevice = session.device;
     // A phone on the public network (Device Farm's) reaches no TEST, and the run's words say so.
@@ -580,32 +582,44 @@ export class E2eDeviceEngine implements Engine {
       let lastLine = '';
       // Strict replay: a recording that no longer replays fails its step REPLAY_STALE, with no model call, and the cache is never written.
       const args = ['e2e', 'run', '--target', session.target, '--workers', '1', '--retries', '0', '--ai-trace', ...(job.strictReplay ? ['--strict-cache'] : []), relative(mobile, testFile)];
-      const exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
-        cwd: mobile,
-        env: {
-          ...farm.scrubEnv({ ...process.env, ...this.#o.env }),
-          // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off'.
-          QAARMY_VIDEO: 'on',
-          ...session.env,
-          E2E_OUTPUT: outDir,
-          ...(cacheDir ? { E2E_CACHE_DIR: cacheDir } : {}),
-          // The package e2e launches: the build's own, so one target serves every app.
-          ...(build.package ? { APP_ID: build.package } : {}),
-          ...(plan ? { QAARMY_PLAN_FILE: planFile } : {}),
-          ...(user ? { QAARMY_USER_EMAIL: user.email, QAARMY_USER_PASSWORD: user.password, ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}) } : {}),
-          E2E_TELEMETRY_DISABLED: '1',
-          DO_NOT_TRACK: '1',
-        },
-        signal: context.signal,
-        logFile: join(logDir, 'runner.log'),
-        graceMs: this.#o.graceMs ?? 30_000,
-        stallMs: this.#o.stallMs ?? 6 * 60_000,
-        leaseMs: this.#o.leaseMs ?? 4 * 60_000,
-        onLine: (line) => {
-          lastLine = line;
-          context.onProgress?.(line);
-        },
+      const liveForwarder = startDirLiveFrameForwarder({
+        outDir,
+        evidence: this.#o.evidence,
+        teamId: job.teamId,
+        runId: job.runId,
+        attempt: context.attempt ?? 1,
       });
+      let exit: number;
+      try {
+        exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
+          cwd: mobile,
+          env: {
+            ...farm.scrubEnv({ ...process.env, ...this.#o.env }),
+            // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off'.
+            QAARMY_VIDEO: 'on',
+            ...session.env,
+            E2E_OUTPUT: outDir,
+            ...(cacheDir ? { E2E_CACHE_DIR: cacheDir } : {}),
+            // The package e2e launches: the build's own, so one target serves every app.
+            ...(build.package ? { APP_ID: build.package } : {}),
+            ...(plan ? { QAARMY_PLAN_FILE: planFile } : {}),
+            ...(user ? { QAARMY_USER_EMAIL: user.email, QAARMY_USER_PASSWORD: user.password, ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}) } : {}),
+            E2E_TELEMETRY_DISABLED: '1',
+            DO_NOT_TRACK: '1',
+          },
+          signal: context.signal,
+          logFile: join(logDir, 'runner.log'),
+          graceMs: this.#o.graceMs ?? 30_000,
+          stallMs: this.#o.stallMs ?? 6 * 60_000,
+          leaseMs: this.#o.leaseMs ?? 4 * 60_000,
+          onLine: (line) => {
+            lastLine = line;
+            context.onProgress?.(line);
+          },
+        });
+      } finally {
+        await liveForwarder.stop().catch(() => {});
+      }
       if (context.signal.aborted) throw new EngineError('CANCELLED', 'The run was cancelled', { stage: 'execute' });
       // The watchdog interrupted a child that had stopped making progress: the run's failure, retried.
       if (exit === STALLED_EXIT) {
@@ -703,6 +717,7 @@ export class E2eDeviceEngine implements Engine {
       if (ephemeralCacheDir && cacheDir) {
         await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
       }
+      await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
       // A session a crash left open would keep billing one of the farm's devices.
       await farm.sweep(job.runId);
     }

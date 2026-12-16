@@ -13,6 +13,7 @@ import { previewBuild } from '../../devices/local-chromium/farm.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunJob } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import { publishSessionLiveCapability, startPageLiveFramePublisher } from '../live-frame.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../e2e/evidence.ts';
 import { scrubSecrets } from '../e2e/substeps.ts';
 import {
@@ -175,6 +176,7 @@ export class MidsceneDeviceEngine implements Engine {
     }
 
     const session: FarmSession = await this.#o.farm.prepare(job, previewBuild(job));
+    await publishSessionLiveCapability(this.#o.evidence, job, context, session);
     const device = session.device;
     const backend = this.#o.backend ?? 'PR preview';
     const attemptStartedMs = Date.now();
@@ -218,6 +220,7 @@ export class MidsceneDeviceEngine implements Engine {
     let browser: Browser | undefined;
     let browserContext: BrowserContext | undefined;
     let agent: MidsceneAgentLike | undefined;
+    let livePublisher: { stop(): Promise<void> } | undefined;
     let modelCalls = 0;
     const stepPngBuffers: Buffer[] = [];
     const storedSteps: StoredStep[] = [];
@@ -267,6 +270,14 @@ export class MidsceneDeviceEngine implements Engine {
         });
       }
       const page = await browserContext.newPage();
+      livePublisher = await startPageLiveFramePublisher({
+        context: browserContext as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['context'],
+        page: page as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['page'],
+        evidence: this.#o.evidence,
+        teamId: job.teamId,
+        runId: job.runId,
+        attempt: context.attempt ?? 1,
+      });
       if (typeof page.on === 'function') {
         page.on('console', (msg) => {
           if (consoleLines.length >= 2000) return;
@@ -580,6 +591,8 @@ export class MidsceneDeviceEngine implements Engine {
       }
 
       // Close Playwright resources before transcoding WebM -> video.mp4 so the recording flushes completely.
+      await livePublisher?.stop().catch(() => {});
+      livePublisher = undefined;
       await Promise.resolve(agent?.destroy()).catch(() => {});
       agent = undefined;
       await browserContext.close().catch(() => {});
@@ -620,11 +633,13 @@ export class MidsceneDeviceEngine implements Engine {
       };
       return { output, stepResults };
     } finally {
+      await livePublisher?.stop().catch(() => {});
       await uploadDebuggerLogs().catch(() => {});
       await Promise.resolve(agent?.destroy()).catch(() => {});
       await browserContext?.close().catch(() => {});
       await browser?.close().catch(() => {});
       await rm(attemptDir, { recursive: true, force: true }).catch(() => {});
+      await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
       await this.#o.farm.sweep(job.runId).catch(() => {});
     }
   }
