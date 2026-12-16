@@ -28,6 +28,19 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/** Page size for this web run. Matches the platform browser allocator default. */
+function webViewport(job: RunJob): { width: number; height: number } {
+  const viewport = job.viewport;
+  if (
+    viewport && Number.isInteger(viewport.width) && Number.isInteger(viewport.height)
+    && viewport.width >= 320 && viewport.width <= 3840
+    && viewport.height >= 320 && viewport.height <= 2160
+  ) {
+    return { width: viewport.width, height: viewport.height };
+  }
+  return { width: 1440, height: 900 };
+}
+
 export interface MidsceneAgentLike {
   aiAct(prompt: string, opt?: { abortSignal?: AbortSignal }): Promise<unknown>;
   aiAssert(assertion: string, msg?: string, opt?: unknown): Promise<unknown>;
@@ -254,14 +267,16 @@ export class MidsceneDeviceEngine implements Engine {
       context.signal.throwIfAborted();
       if (cdpEndpoint) {
         browser = await launcher.connectOverCDP(cdpEndpoint);
+        const viewport = webViewport(job);
         browserContext = await browser.newContext({
-          viewport: { width: 1440, height: 900 },
+          viewport,
           ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
         });
       } else {
         browser = await launcher.launch({ headless: true });
+        const viewport = webViewport(job);
         browserContext = await browser.newContext({
-          viewport: { width: 1440, height: 900 },
+          viewport,
           recordVideo: { dir: videoDir, size: { width: 800, height: 450 } },
           ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
         });

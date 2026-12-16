@@ -37,6 +37,11 @@ export interface RunJob {
   projectEnvironmentId?: string;
   /** Optional specialist runner selection ('e2e' default, 'midscene' vision runner, or 'hermes' macOS/desktop runner). */
   runner?: 'e2e' | 'midscene' | 'hermes';
+  /**
+   * CSS viewport for a web run. The Midscene runner opens this size.
+   * Unset, or a size outside 320–3840 by 320–2160, uses 1440×900.
+   */
+  viewport?: { width: number; height: number };
   /** Optional desktop target metadata (`desktop-macos-arm64`, `desktop-linux-1440x900`, or custom desktop fields). */
   desktopTarget?: {
     profileId?: 'desktop-linux-1440x900' | 'desktop-macos-arm64';
