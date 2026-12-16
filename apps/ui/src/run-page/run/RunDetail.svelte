@@ -147,6 +147,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
         : (projectRunMediaKind(events, mediaAttempt) === 'native' ? 'native' : 'browser'),
   );
   let liveViewReady = $derived(run ? (strictTruth ? projectRunActivity(run, events).liveViewReady : events.some(event => (event.kind === 'browser.state' || event.kind === 'device.state') && event.type === 'LIVE_VIEW_READY')) : false);
+  let activeAttempt = $derived(Math.max(1, ...events.map(event => event.attempt ?? 0)));
   let timeline = $derived(projectRunTimeline(events, test?.steps));
   let mediaTimeline = $derived(terminal && typeof mediaAttempt === 'number' ? projectRunTimeline(events.filter(event => event.attempt === mediaAttempt), test?.steps) : timeline);
   let selectedId = $derived.by(() => {
@@ -437,7 +438,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
         {#if terminal && !hasRecording}
           <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} />
         {:else}
-          <RunMedia mediaKind={resolvedMediaKind} nativeDevice={resolvedNativeDevice} {cancellationRequested} recording={recordingAvailability} evidenceRevision={events.filter(event => event.kind === 'evidence.ready' && event.safePayload.evidence_kind === 'REPLAY').map(event => event.eventId).join(':')} runs={client} runId={run.id} {terminal} {awaitingFinalResult} {liveViewReady} selectedOffsetMs={mediaSelection?.replayOffsetMs ?? initialSeekMs ?? null} selectedStepId={mediaSelection?.correlation.stepId ?? null} seekVersion={selection.seekVersion} timeline={mediaTimeline} totalSteps={page.capturedPlan !== false && test?.steps ? test.steps.filter(step => step.enabled).length : steps.filter(step => step.enabled).length} elapsedMs={duration} viewport={recordedViewport} onSelect={select} onPlayback={follow} onPlayhead={receivePlayhead} onRecording={receiveRecording} />
+          <RunMedia mediaKind={resolvedMediaKind} nativeDevice={resolvedNativeDevice} attempt={activeAttempt} {cancellationRequested} recording={recordingAvailability} evidenceRevision={events.filter(event => event.kind === 'evidence.ready' && event.safePayload.evidence_kind === 'REPLAY').map(event => event.eventId).join(':')} runs={client} runId={run.id} {terminal} {awaitingFinalResult} {liveViewReady} selectedOffsetMs={mediaSelection?.replayOffsetMs ?? initialSeekMs ?? null} selectedStepId={mediaSelection?.correlation.stepId ?? null} seekVersion={selection.seekVersion} timeline={mediaTimeline} totalSteps={page.capturedPlan !== false && test?.steps ? test.steps.filter(step => step.enabled).length : steps.filter(step => step.enabled).length} elapsedMs={duration} viewport={recordedViewport} onSelect={select} onPlayback={follow} onPlayhead={receivePlayhead} onRecording={receiveRecording} />
         {/if}
       </section>
       {/snippet}

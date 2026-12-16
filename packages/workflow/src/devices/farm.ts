@@ -21,6 +21,15 @@ export interface FarmDevice {
   kind: DeviceKind;
 }
 
+export type LiveViewProvider = 'hyperbrowser' | 'kernel' | 'browserbase' | 'steel' | 'local-chromium';
+
+export interface FarmSessionLiveView {
+  readonly provider: LiveViewProvider;
+  readonly sessionId?: string;
+  readonly url?: string;
+  readonly viewport?: { readonly width: number; readonly height: number };
+}
+
 /** What the engine needs to open a session on the farm for one attempt. */
 export interface FarmSession {
   /** The e2e target whose DeviceProvider leases this farm's devices. */
@@ -32,6 +41,8 @@ export interface FarmSession {
   appRef: string;
   /** Set when the phone is on the public internet and reaches no TEST (Device Farm): the run's backend is then unknown. */
   network?: 'public';
+  /** Optional Live View metadata for the current attempt. Never log `url` as it may contain a bearer token. */
+  liveView?: FarmSessionLiveView;
 }
 
 export interface FarmCollectInput {

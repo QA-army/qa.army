@@ -6,8 +6,9 @@
 // (src/devices/local-chromium/farm.ts) names the target and sets QAARMY_TARGET_URL.
 // Web engine and app.url: https://e2e.com/docs/web . Agents and models: https://e2e.com/docs/agents .
 import type { E2EConfig } from 'e2e';
-import { web } from '@e2e-dev/web';
+import { surfaceOf, web } from '@e2e-dev/web';
 import { qaArmyAgent, qaArmyFastAgent } from './lib/agent.ts';
+import { setActiveWebSurface } from './lib/live-frame-capture.ts';
 import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 
 /** The e2e target the local Chromium farm hands the engine (FarmSession.target). */
@@ -42,11 +43,14 @@ const secrets: Record<string, string> = {
   ...(cdpEndpoint ? { 'qaarmy-cdp-endpoint': cdpEndpoint } : {}),
 };
 
+const webEngine = web(Object.keys(webOptions).length > 0 ? webOptions : undefined);
+setActiveWebSurface(() => surfaceOf(webEngine));
+
 export default {
   targets: [
     {
       name: WEB_TARGET,
-      engine: web(Object.keys(webOptions).length > 0 ? webOptions : undefined),
+      engine: webEngine,
       // The model preflight (e2e doctor --check-model) runs before the farm sets a URL; it starts no app.
       app: { url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9' },
     },

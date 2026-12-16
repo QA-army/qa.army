@@ -170,6 +170,12 @@ export type {
 export { compileExploreTests } from './runs/e2e/compile-explore-tests.ts';
 export type { CompileExploreTestsInput } from './runs/e2e/compile-explore-tests.ts';
 export type {
+  FarmDevice,
+  FarmSession,
+  FarmSessionLiveView,
+  LiveViewProvider,
+} from './devices/farm.ts';
+export type {
   PreviewHeaderResolver,
   PreviewHeadersResult,
 } from './devices/local-chromium/farm.ts';
