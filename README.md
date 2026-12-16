@@ -27,6 +27,8 @@
 <p align="center">
   <br />
   <a href="https://docs.qa.army" rel="dofollow"><strong>Explore the docs »</strong></a>
+  ·
+  <a href="https://www.qa.army/benchmarks"><strong>Benchmarks Observatory »</strong></a>
   <br />
 </p>
 
@@ -185,6 +187,14 @@ The local stdio MCP server (`apps/cli/local-mcp.mjs`) and `npm run pr:test` CLI 
    ```
 
 </details>
+
+## 📊 Benchmarks
+
+QA.army separates benchmark evidence into three strict tiers across the [Benchmarks Observatory](https://www.qa.army/benchmarks) and [Docs Reference](https://docs.qa.army/reference/benchmarks):
+
+- **Deterministic Capability Model (`qa-bench`):** Reproducible 12-scenario matrix (`bench/runner.mjs`) comparing `qa-army-adr007` (`1.000` F1, `0` FP, `100%` 0-LLM repeat replay savings, `1`-wave 5,000-slot burst model, `Pinned + Receipt + Scrub`, Verified Fix) against `e2e-vanilla` and `vostride-agent-qa`. See [bench/README.md](bench/README.md).
+- **Hardware-Measured (`desktop-macos-arm64` Boot):** Recorded on Apple Silicon (`darwin/arm64`) across Temporal, Hermes Agent, `e2e` + Chromium, Midscene, and `odr sweep` — cutting stack iteration from `1,401.95 ms` cold to `774.70 ms` warm median p50 (`-44.7%`). See [bench/MACOS_BOOT_BENCH.md](bench/MACOS_BOOT_BENCH.md).
+- **CI-Verified Live Runs (`OpenDeviceRouter`):** `85` public GitHub Actions samples across mobile sessions (`48.0 s` Android, `162.4 s` iOS median to first frame, `0` dropped / `0` missed screenshots across `303` frames) and cold boots (`33.2 s` Android, `89.3 s` iOS). See [opendevicerouter.com/bench](https://opendevicerouter.com/bench).
 
 ## Support QA.army
 
