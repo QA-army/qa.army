@@ -667,7 +667,7 @@ export class E2eDeviceEngine implements Engine {
 
       if (e2eCache && cacheDir && job.testId && !job.strictReplay && result.verdict === 'PASS') {
         try {
-          const packed = await packE2eCacheDir(cacheDir, { testId: job.testId });
+          const packed = await packE2eCacheDir(cacheDir, { testId: job.testId, skipSecretFiles: true });
           if (packed.fileCount > 0 && packed.sha256 !== loadedCacheSha) {
             await e2eCache.save({
               workspaceId: job.teamId,

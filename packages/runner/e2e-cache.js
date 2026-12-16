@@ -11,7 +11,10 @@ const MAX_CACHE_FILES = 256;
 const MAX_CACHE_BYTES = 16 * 1024 * 1024;
 const SECRET_PATTERNS = [
   /bearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
-  /(?:api[_-]?key|access[_-]?token|password|secret)["']?\s*[:=]\s*["'][^"']{4,}["']/gi,
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{5,})?/g,
+  /(?:AKIA|ASIA)[0-9A-Z]{16}/g,
+  /(?:qa_live_|qa_test_|sk-[A-Za-z0-9_-]{16,})/g,
+  /(?:api[_-]?key|access[_-]?token|secret|password)["']?\s*[:=]\s*["'][A-Za-z0-9._~+/=-]{16,}["']/gi,
   /wss?:\/\/[^\s"']+[?&](?:token|jwt|key)=[^\s"']+/gi,
 ];
 
@@ -58,26 +61,51 @@ async function walkFiles(rootDir, currentDir = rootDir, acc = []) {
 
 /**
  * Packs a directory of `.e2e/cache/` JSON entries into a deterministic, secret-scrubbed bundle
- * ready for S3 upload (`test_e2e_caches`).
+ * ready for S3 upload (`test_e2e_caches`). When entries exceed `MAX_CACHE_FILES` or
+ * `MAX_CACHE_BYTES`, keeps the newest entries by `mtimeMs` (tie-broken by path).
  */
 export async function packE2eCacheDir(cacheDir, metadata = {}) {
   const relPaths = await walkFiles(cacheDir);
-  if (relPaths.length > MAX_CACHE_FILES) {
-    throw new Error(`.e2e/cache exceeds ${MAX_CACHE_FILES} file ceiling (${relPaths.length}).`);
-  }
-  let totalBytes = 0;
-  const files = [];
+  const stated = [];
   for (const rel of relPaths) {
     const safe = safeRelPath(rel);
     const info = await stat(join(cacheDir, safe));
-    totalBytes += info.size;
-    if (totalBytes > MAX_CACHE_BYTES) {
-      throw new Error(`.e2e/cache exceeds ${MAX_CACHE_BYTES} byte ceiling.`);
+    stated.push({ safe, size: info.size, mtimeMs: info.mtimeMs });
+  }
+  const overLimit =
+    stated.length > MAX_CACHE_FILES ||
+    stated.reduce((sum, entry) => sum + entry.size, 0) > MAX_CACHE_BYTES;
+  if (overLimit) {
+    stated.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.safe.localeCompare(b.safe));
+  }
+  const selected = [];
+  let selectedBytes = 0;
+  for (const entry of stated) {
+    if (selected.length >= MAX_CACHE_FILES) break;
+    if (entry.size > MAX_CACHE_BYTES) continue;
+    if (selectedBytes + entry.size > MAX_CACHE_BYTES) continue;
+    selected.push(entry);
+    selectedBytes += entry.size;
+  }
+  selected.sort((a, b) => a.safe.localeCompare(b.safe));
+
+  const skipSecretFiles = metadata.skipSecretFiles === true;
+  let skippedSecretFiles = 0;
+  const files = [];
+  for (const entry of selected) {
+    const content = await readFile(join(cacheDir, entry.safe), "utf8");
+    if (skipSecretFiles) {
+      try {
+        assertCacheSecretFree(content, entry.safe);
+      } catch {
+        skippedSecretFiles += 1;
+        continue;
+      }
+    } else {
+      assertCacheSecretFree(content, entry.safe);
     }
-    const content = await readFile(join(cacheDir, safe), "utf8");
-    assertCacheSecretFree(content, safe);
     files.push({
-      path: safe,
+      path: entry.safe,
       sha256: sha256Hex(content),
       content,
     });
@@ -93,6 +121,7 @@ export async function packE2eCacheDir(cacheDir, metadata = {}) {
     sha256: sha256Hex(canonicalPayload),
     fileCount: files.length,
     totalBytes: Buffer.byteLength(canonicalPayload, "utf8"),
+    skippedSecretFiles,
   };
 }
 
