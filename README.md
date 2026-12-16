@@ -74,7 +74,7 @@
   <a href="https://github.com/QA-army/skills" title="GitHub Copilot"><img alt="GitHub Copilot" src=".github/agents/copilot.svg" width="32"></a>
   <a href="#test-this-diff-from-your-coding-agent" title="Hermes Agent"><img alt="Hermes Agent" src=".github/agents/hermes.svg" width="32"></a>
   <a href="https://github.com/QA-army/skills" title="OpenClaw"><img alt="OpenClaw" src=".github/agents/openclaw.svg" width="32"></a>
-  <a href="#test-this-diff-from-your-coding-agent" title="Local MCP Server"><img alt="Local MCP Server" src=".github/agents/mcp-server.svg" width="32"></a>
+  <a href="https://mcp.qa.army/mcp" title="MCP Server"><img alt="MCP Server" src=".github/agents/mcp-server.svg" width="32"></a>
   <a href="https://github.com/QA-army/cli" title="qa-army CLI"><img alt="qa-army CLI" src=".github/agents/qa-army-cli.svg" width="32"></a>
 </div>
 
@@ -82,7 +82,7 @@
 
 ## 🔌 See the leading QA.army features
 
-https://github.com/user-attachments/assets/b2d56614-f01d-4f1e-bf54-4db7933f2730
+https://github.com/user-attachments/assets/bb749132-b69f-4361-a49c-48ae956f197c
 
 ## ✨ Features
 
