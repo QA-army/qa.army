@@ -82,7 +82,7 @@
 
 ## 🔌 See the leading QA.army features
 
-https://github.com/user-attachments/assets/8d526988-c9e0-407e-a9ac-789e491e4063
+https://github.com/user-attachments/assets/b2d56614-f01d-4f1e-bf54-4db7933f2730
 
 ## ✨ Features
 
