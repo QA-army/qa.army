@@ -23,7 +23,11 @@
   } = $props();
   type Panel = EvidencePanel['id'];
   type DebuggerPanel = 'console' | 'network';
-  let panel = $state<Panel>('console');
+  let panel = $state<Panel>(
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('open') === 'screengraph'
+      ? 'screengraph'
+      : 'console',
+  );
   let visiblePanel = $derived(panels.some(item => item.id === panel) ? panel : panels[0]?.id ?? 'console');
   let debuggerRecords = $state.raw<Record<DebuggerPanel, readonly BrowserDebuggerRecord[] | null>>({ console: null, network: null });
   let debuggerFailures = $state.raw<Record<DebuggerPanel, string | null>>({ console: null, network: null });

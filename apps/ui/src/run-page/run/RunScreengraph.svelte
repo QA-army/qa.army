@@ -1,56 +1,200 @@
 <script lang="ts">
-  // The Screengraph tab (spec §8, §9, §18.6): the compact view in the pane, the stage that grows out of it, the detail
-  // aside and the fallback notes. Geometry, words and click targets come from screengraph-layout.ts (tested there).
-  import { onDestroy, tick } from 'svelte';
+  // The Screengraph tab (spec §8, §9, §18.6): compact view in the Run pane + glowing Liquid Glass
+  // expanded stage over the Run popup with interactive pan/zoom/drag, Sushi Menu lenses, Bottom Timeline,
+  // CopilotKit bar, Knowledge Node Studio & Subtle UI Polish generator, and Journeys & Intel.
+  import { onDestroy, onMount, tick } from 'svelte';
   import RunScreenshots from './RunScreenshots.svelte';
   import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
-  import type { RunAppMapView, RunAppMove, RunAppScreen, RunClient, RunEvent, RunScreengraph as Graph, RunScreengraphMove, RunScreengraphScreen } from './model';
-  import type { TranscriptPlanStep } from './run-transcript';
+  import ScreengraphNodeStudio from './ScreengraphNodeStudio.svelte';
+  import StepKindBadge from './StepKindBadge.svelte';
+  import OutcomeIcon from './OutcomeIcon.svelte';
+  import { stepKind, type StepKind } from './step-kind';
+  import { projectTranscript, type TranscriptPlanStep } from './run-transcript';
+  import { substepRow } from './substep-row';
+  import { judgedFromText } from './judged-from';
+  import { formatDuration } from './run-detail-model';
+  import type {
+    RunAppMapView,
+    RunAppMove,
+    RunAppScreen,
+    RunClient,
+    RunEvent,
+    RunScreengraph as Graph,
+    RunScreengraphMove,
+    RunScreengraphScreen,
+  } from './model';
   import {
-    EDGE_DASH, EDGE_DOT, NODE_HEIGHT, NODE_WIDTH,
-    basisWords, compactSubset, coverageWords, drawnIdOf, edgeId, endWords, eventForMove, eventForScreen, highlightRun,
-    insetFrom, isThin, journeyWords, layoutAppMap, layoutRunGraph, nextScreen, noScreensWords, notPlacedWhy, screenOfStep,
-    screenWords, viewBoxOf,
+    DESKTOP_LAYOUT_DIMS,
+    EDGE_DASH,
+    EDGE_DOT,
+    MOBILE_LAYOUT_DIMS,
+    NODE_HEIGHT,
+    NODE_WIDTH,
+    basisWords,
+    compactSubset,
+    coverageWords,
+    drawnIdOf,
+    edgeId,
+    endWords,
+    eventForMove,
+    eventForScreen,
+    highlightRun,
+    insetFrom,
+    isThin,
+    journeyWords,
+    layoutAppMap,
+    layoutRunGraph,
+    nextScreen,
+    noScreensWords,
+    notPlacedWhy,
+    screenOfStep,
+    screenWords,
+    viewBoxOf,
   } from './screengraph-layout';
+  import {
+    AREA_COLORS,
+    BUILD_REVISIONS,
+    COPILOT_SUGGESTIONS,
+    CRITICAL_JOURNEYS,
+    CUTLINE_TIERS,
+    DEFAULT_LENS_FLAGS,
+    ROLE_META,
+    STUDIO_PERSONAS,
+    buildCopilotAnswer,
+    buildScreenProfiles,
+    mapProductJourneysToCutlineItems,
+    mergeLivePersonas,
+    type CutlineTier,
+    type DeviceSurface,
+    type JourneyCutlineItem,
+    type LensFlags,
+    type PersonaId,
+    type ScreenPrimitiveSummary,
+    type StudioPersona,
+  } from './screengraph-studio-data';
+  import {
+    screenGraphV0ToRunScreengraph,
+    type CopilotActionName,
+    type CriticalJourneysOutput,
+    type PersonasOutput,
+    type PlanSnapshot,
+    type QuotaProblem,
+    type ScreenGraphActionOutput,
+    type ScreenGraphV0,
+    type ScreenNodeDetailV0,
+    type ScreenNodeV0,
+  } from './screengraph-contracts';
 
-  let { runs, runId, events, terminal, selectedStepId, onSelect, graph, graphFailure = null, appMap, appMapFailure = null, onRetry, viewport = null, planSteps = [] }: {
-    runs: RunClient; runId: string; events: readonly RunEvent[]; terminal: boolean; selectedStepId: string | null; onSelect: (eventId: string) => void;
+  let {
+    runs,
+    runId,
+    events,
+    terminal,
+    selectedStepId,
+    onSelect,
+    graph,
+    graphFailure = null,
+    appMap,
+    appMapFailure = null,
+    onRetry,
+    viewport = null,
+    planSteps = [],
+  }: {
+    runs: RunClient;
+    runId: string;
+    events: readonly RunEvent[];
+    terminal: boolean;
+    selectedStepId: string | null;
+    onSelect: (eventId: string) => void;
     /** undefined while loading; null when the run has none. */
-    graph: Graph | null | undefined; graphFailure?: string | null;
+    graph: Graph | null | undefined;
+    graphFailure?: string | null;
     /** undefined while loading; null when the run isn't on a map (or it couldn't be loaded: appMapFailure says why). */
-    appMap: RunAppMapView | null | undefined; appMapFailure?: string | null;
-    onRetry: () => void; viewport?: { width: number; height: number } | null; planSteps?: readonly TranscriptPlanStep[];
+    appMap: RunAppMapView | null | undefined;
+    appMapFailure?: string | null;
+    onRetry: () => void;
+    viewport?: { width: number; height: number } | null;
+    planSteps?: readonly TranscriptPlanStep[];
   } = $props();
 
   type Mode = 'compact' | 'stage';
+  type StageTab = 'graph' | 'studio' | 'intel';
+  type TimelineMode = 'persona' | 'builds';
   type Taking = RunScreengraphMove['taken'][number];
+
   interface NodeInfo {
-    id: string; index: number; name: string; caption: string; basis: RunScreengraphScreen['basis']; setup: boolean;
-    own: RunScreengraphScreen[]; app: RunAppScreen | null; positions: number[]; weak: boolean; stays: number;
-    shot: { runId: string; shot: string } | null; anchors: string[]; label: string;
+    id: string;
+    index: number;
+    name: string;
+    caption: string;
+    basis: RunScreengraphScreen['basis'];
+    setup: boolean;
+    own: RunScreengraphScreen[];
+    app: RunAppScreen | null;
+    positions: number[];
+    weak: boolean;
+    stays: number;
+    shot: { runId: string; shot: string } | null;
+    anchors: string[];
+    label: string;
   }
 
   const EASE = 'cubic-bezier(.2,0,0,1)';
   const ANCHOR_CHIPS = 8;
   const NO_GRAPH = "This run has no screengraph. Screens are mapped from the element trees kept with each step; runs from before Screengraph, and runs on other lanes, don't have them. Its screenshots, in order:";
-  const FOOTNOTE = "Screens are grouped by the app's element ids, not by pixels: the same layout with different content is one screen. A game's own canvas isn't in the element tree, so different games can share one 'In game' screen. Identity qa-army-tree v1.";
+  const FOOTNOTE = "Screens are grouped by the app's element ids, not by pixels: the same layout with different content is one screen. Identity qa-army-tree v1.";
 
   const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
   const quietMotion = () => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  function detectInitialSurface(): DeviceSurface {
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('surface');
+      if (param === 'mobile' || param === 'desktop') return param;
+      if (window.innerWidth <= 820) return 'mobile';
+    }
+    if (viewport && viewport.height > viewport.width) return 'mobile';
+    return 'desktop';
+  }
+  let deviceSurface = $state<DeviceSurface>(detectInitialSurface());
+  let surfacePinnedByUser = $state(
+    typeof window !== 'undefined' && ['mobile', 'desktop'].includes(new URLSearchParams(window.location.search).get('surface') ?? ''),
+  );
+  let activeDims = $derived(deviceSurface === 'mobile' ? MOBILE_LAYOUT_DIMS : DESKTOP_LAYOUT_DIMS);
+
+  // --- Live #537/#538/#541 Backend State (hydrates seamlessly when hosted bridge is attached) ---
+  const PROJECT_ID_RE = /^prj_[a-f0-9]{32}$/;
+  const CRAWL_SCREEN_ID_RE = /^scr_[a-f0-9]{32}$/;
+  let graphSource = $state<'run' | 'crawl'>('run');
+  let crawlGraph = $state<ScreenGraphV0 | null>(null);
+  let crawlEventsSeen = $state(0);
+  let crawlBusy = $state(false);
+  let crawlError = $state<string | null>(null);
+  let nodeDetails = $state<Record<string, ScreenNodeDetailV0>>({});
+  let livePersonas = $state<readonly StudioPersona[]>(STUDIO_PERSONAS);
+  let liveJourneys = $state<readonly JourneyCutlineItem[]>(CRITICAL_JOURNEYS);
+  let livePlan = $state<PlanSnapshot | null>(null);
+  let hydratedBackendProject = $state<string | null>(null);
+
+  let backendBridge = $derived(runs.screengraphBackend ?? null);
+  let crawlRunGraph = $derived(crawlGraph ? screenGraphV0ToRunScreengraph(crawlGraph) : null);
+  let renderGraph = $derived(graphSource === 'crawl' && crawlRunGraph ? crawlRunGraph : graph);
+
   // --- What is drawn ---
-  let drawable = $derived(terminal && !graphFailure && !!graph && graph.screens.length > 0);
-  let why = $derived(graph && graph.screens.length > 0 ? notPlacedWhy(graph, appMap ?? null, appMapFailure) : null);
-  /** The app map when the run is placed on it; null draws the run's own graph. */
-  let view = $derived(graph && appMap && why === null ? appMap : null);
-  let layout = $derived(!drawable || !graph ? null : view ? layoutAppMap(view.map) : layoutRunGraph(graph));
-  let lit = $derived(view && layout && graph ? highlightRun(layout, view, graph) : null);
+  let drawable = $derived(terminal && !graphFailure && ((!!graph && graph.screens.length > 0) || (graphSource === 'crawl' && !!crawlRunGraph && crawlRunGraph.screens.length > 0)));
+  let why = $derived(graphSource === 'crawl' ? null : (graph && graph.screens.length > 0 ? notPlacedWhy(graph, appMap ?? null, appMapFailure) : null));
+  /** The app map when the run is placed on it; null draws the run's own graph or crawled v0 graph. */
+  let view = $derived(graphSource === 'crawl' ? null : (graph && appMap && why === null ? appMap : null));
+  let layout = $derived(!drawable || !renderGraph ? null : view ? layoutAppMap(view.map, activeDims) : layoutRunGraph(renderGraph, activeDims));
+  let nodeW = $derived(layout?.nodeWidth ?? activeDims.nodeWidth);
+  let nodeH = $derived(layout?.nodeHeight ?? activeDims.nodeHeight);
+  let lit = $derived(view && layout && renderGraph ? highlightRun(layout, view, renderGraph) : null);
 
   let nodes = $derived.by(() => {
     const out = new Map<string, NodeInfo>();
-    if (!graph || !layout) return out;
+    if (!renderGraph || !layout) return out;
     const placedOn = new Map<string, RunScreengraphScreen[]>();
-    for (const screen of graph.screens) {
+    for (const screen of renderGraph.screens) {
       const drawn = drawnIdOf(view, screen.id);
       if (drawn === null) continue;
       placedOn.set(drawn, [...(placedOn.get(drawn) ?? []), screen]);
@@ -64,10 +208,15 @@
       const name = app?.name ?? first?.name ?? node.id;
       const positions = own.flatMap(screen => screen.visits.map(visit => visit.position));
       out.set(node.id, {
-        id: node.id, index, name, caption: node.id.toUpperCase(),
+        id: node.id,
+        index,
+        name,
+        caption: node.id.toUpperCase(),
         basis: app?.basis ?? first?.basis ?? 'testids',
         setup: own.length > 0 && own.every(screen => screen.setupOnly),
-        own, app, positions,
+        own,
+        app,
+        positions,
         weak: lit?.screens.get(node.id)?.weak ?? false,
         stays: own.reduce((sum, screen) => sum + screen.stays, 0),
         shot: first ? { runId, shot: first.example.shot } : app?.example ? { runId: app.example.runId, shot: app.example.shot } : null,
@@ -78,10 +227,29 @@
     return out;
   });
 
+  // Studio profiles enrich each node with controls, roles, variants, build drift & subtle UI polishes.
+  let profiles = $derived.by(() => {
+    const ids = layout?.nodes.map(n => n.id) ?? [];
+    const meta = new Map<string, { name: string; anchors: readonly string[]; setupOnly: boolean; hasFailedEnd?: boolean }>();
+    const endFrom = renderGraph?.end ? drawnIdOf(view, renderGraph.end.from) : null;
+    for (const id of ids) {
+      const info = nodes.get(id);
+      if (info) {
+        meta.set(id, {
+          name: info.name,
+          anchors: info.anchors,
+          setupOnly: info.setup,
+          hasFailedEnd: !!renderGraph?.end?.failed && endFrom === id,
+        });
+      }
+    }
+    return buildScreenProfiles(renderGraph, ids, meta);
+  });
+
   /** The run's moves on each drawn path (through the placements on the app map). */
   let runMoves = $derived.by(() => {
     const out = new Map<string, RunScreengraphMove[]>();
-    for (const move of graph?.moves ?? []) {
+    for (const move of renderGraph?.moves ?? []) {
       const from = drawnIdOf(view, move.from), to = drawnIdOf(view, move.to);
       if (from === null || to === null || from === to) continue;
       const id = edgeId(from, to);
@@ -99,10 +267,10 @@
     return out;
   });
 
-  /** The screen the replay is on, and the move into it, in drawn ids (a* on the app map). */
+  /** The screen the replay is on, and the move into it, in drawn ids. */
   let playing = $derived.by(() => {
-    if (!graph || !layout) return null;
-    const at = screenOfStep(graph, selectedStepId);
+    if (!renderGraph || !layout) return null;
+    const at = screenOfStep(renderGraph, selectedStepId);
     if (!at) return null;
     const screen = drawnIdOf(view, at.screen);
     let edge: string | null = null;
@@ -117,19 +285,21 @@
   let compact = $derived(layout ? (lit ? compactSubset(layout, new Set(lit.screens.keys())) : { ids: new Set(layout.nodes.map(node => node.id)), hidden: 0 }) : null);
   let entry = $derived(layout?.nodes.find(node => node.column === 1) ?? null);
   let ending = $derived.by(() => {
-    if (!graph || !layout) return null;
-    const words = endWords(graph);
-    const from = graph.end ? drawnIdOf(view, graph.end.from) : null;
+    if (!renderGraph || !layout) return null;
+    const words = endWords(renderGraph);
+    const from = renderGraph.end ? drawnIdOf(view, renderGraph.end.from) : null;
     const node = from === null ? undefined : layout.nodes.find(item => item.id === from);
-    return words && node ? { ...words, id: node.id, x: node.x + NODE_WIDTH / 2, y: node.y + NODE_HEIGHT + 24 } : null;
+    return words && node ? { ...words, id: node.id, x: node.x + nodeW / 2, y: node.y + nodeH + 24 } : null;
   });
-  let journey = $derived(graph ? journeyWords(graph) : []);
-  let headline = $derived(!graph ? '' : view && lit
-    ? `This run: ${lit.screens.size} of ${plural(view.map.screens.length, 'app screen')} · ${plural(graph.moves.length, 'move')}`
-    : `${plural(graph.screens.length, 'screen')} · ${plural(graph.moves.length, 'move')}`);
-  let stageTitle = $derived(!graph ? 'Screengraph' : view && lit
-    ? `Screengraph · ${plural(view.map.screens.length, 'app screen')} · this run: ${plural(lit.screens.size, 'screen')} · ${plural(graph.moves.length, 'move')}`
-    : `Screengraph · ${plural(graph.screens.length, 'screen')} · ${plural(graph.moves.length, 'move')}`);
+  let journey = $derived(renderGraph ? journeyWords(renderGraph) : []);
+  let headline = $derived(!renderGraph ? '' : view && lit
+    ? `This run: ${lit.screens.size} of ${plural(view.map.screens.length, 'app screen')} · ${plural(renderGraph.moves.length, 'move')}`
+    : `${plural(renderGraph.screens.length, 'screen')} · ${plural(renderGraph.moves.length, 'move')}`);
+  let stageTitle = $derived(!renderGraph ? 'Screengraph' : graphSource === 'crawl' && crawlGraph
+    ? `ScreenGraph v0 · ${plural(crawlGraph.coverage.screens, 'screen')} · ${plural(crawlGraph.coverage.edges, 'edge')} · ${crawlGraph.status}`
+    : view && lit
+      ? `Screengraph · ${plural(view.map.screens.length, 'app screen')} · this run: ${plural(lit.screens.size, 'screen')} · ${plural(renderGraph.moves.length, 'move')}`
+      : `Screengraph · ${plural(renderGraph.screens.length, 'screen')} · ${plural(renderGraph.moves.length, 'move')}`);
 
   function shownIn(mode: Mode): ReadonlySet<string> | null {
     return mode === 'compact' && compact && compact.hidden > 0 ? compact.ids : null;
@@ -139,20 +309,677 @@
     return viewBoxOf(layout, shownIn(mode));
   }
 
-  // --- Sizes: the compact view fits the pane's height and scrolls sideways; the stage fits or shows 100% ---
+  // --- Sizes, Interactive Zoom, Pan, and Node Drag ---
   let compactHeight = $state(0);
   let stageWidth = $state(0);
   let stageHeight = $state(0);
   let fit = $state(true);
-  function scaleOf(mode: Mode): number {
+  let userZoom = $state(1);
+  let pan = $state({ x: 0, y: 0 });
+  let nodeOffsets = $state<Record<string, { dx: number; dy: number }>>({});
+  let draggingNode = $state<{ id: string; startX: number; startY: number; origDx: number; origDy: number; moved: boolean } | null>(null);
+  let panning = $state<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  function baseFitScale(mode: Mode): number {
     const box = boxOf(mode);
     if (box.width <= 0 || box.height <= 0) return 1;
     if (mode === 'compact') return compactHeight > 0 ? Math.max(0.15, Math.min(1, (compactHeight - 12) / box.height)) : 0.4;
     if (!fit || stageWidth <= 0 || stageHeight <= 0) return 1;
-    return Math.min(1, stageWidth / box.width, stageHeight / box.height);
+    const padW = Math.max(180, stageWidth - 24);
+    const padH = Math.max(160, stageHeight - 96);
+    const fitted = Math.max(0.2, Math.min(1, padW / box.width, padH / box.height));
+    return stageWidth <= 520 ? Math.max(0.56, fitted) : fitted;
   }
 
-  // --- Screenshots: one call for the run's own example shots; other runs' examples load when the aside asks ---
+  function scaleOf(mode: Mode): number {
+    const base = baseFitScale(mode);
+    if (mode === 'compact') return base;
+    return Math.max(0.2, Math.min(1.65, base * userZoom));
+  }
+
+  function nodePos(node: { id: string; x: number; y: number }, mode: Mode) {
+    if (mode === 'compact') return { x: node.x, y: node.y };
+    const off = nodeOffsets[node.id];
+    return off ? { x: node.x + off.dx, y: node.y + off.dy } : { x: node.x, y: node.y };
+  }
+
+  function stepZoom(delta: number) {
+    fit = false;
+    userZoom = Math.max(0.45, Math.min(1.75, Number((userZoom + delta).toFixed(2))));
+  }
+  function resetView() {
+    fit = true;
+    userZoom = 1;
+    pan = { x: 0, y: 0 };
+    nodeOffsets = {};
+  }
+
+  function beginNodeDrag(event: PointerEvent, id: string, mode: Mode) {
+    if (mode !== 'stage' || event.button !== 0) return;
+    const cur = nodeOffsets[id] ?? { dx: 0, dy: 0 };
+    draggingNode = { id, startX: event.clientX, startY: event.clientY, origDx: cur.dx, origDy: cur.dy, moved: false };
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+  }
+  function moveCanvasPointer(event: PointerEvent) {
+    if (draggingNode) {
+      const s = scaleOf('stage') || 1;
+      const dx = (event.clientX - draggingNode.startX) / s;
+      const dy = (event.clientY - draggingNode.startY) / s;
+      if (Math.hypot(dx, dy) > 4) draggingNode.moved = true;
+      if (draggingNode.moved) {
+        nodeOffsets = { ...nodeOffsets, [draggingNode.id]: { dx: draggingNode.origDx + dx, dy: draggingNode.origDy + dy } };
+      }
+      return;
+    }
+    if (panning) {
+      pan = {
+        x: panning.origX + (event.clientX - panning.startX),
+        y: panning.origY + (event.clientY - panning.startY),
+      };
+    }
+  }
+  function endCanvasPointer() {
+    if (draggingNode) {
+      const justMoved = draggingNode.moved;
+      draggingNode = null;
+      if (justMoved) suppressClickOnce = true;
+    }
+    panning = null;
+  }
+  let suppressClickOnce = false;
+  function beginPan(event: PointerEvent) {
+    if (event.button !== 0 || draggingNode) return;
+    if ((event.target as HTMLElement | null)?.closest('button')) return;
+    panning = { startX: event.clientX, startY: event.clientY, origX: pan.x, origY: pan.y };
+  }
+
+  // --- Stage Experience State (Tabs, Persona, Sushi Menu, Bottom Timeline, Copilot, Inspector) ---
+  function detectInitialTab(): StageTab {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab');
+      if (tab === 'studio' || tab === 'intel' || tab === 'graph') return tab;
+    }
+    return 'graph';
+  }
+  let stageTab = $state<StageTab>(detectInitialTab());
+  let activePersona = $state<PersonaId>(
+    detectInitialSurface() === 'mobile' ? 'persona_product_designer_experience' : 'persona_solo_founder_coding_agents',
+  );
+  let cutline = $state<CutlineTier>(5);
+  let lenses = $state<LensFlags>({ ...DEFAULT_LENS_FLAGS });
+  let sushiOpen = $state(false);
+  let timelineMode = $state<TimelineMode>('persona');
+  let timelineStep = $state(0);
+  let buildStep = $state(0);
+  let timelinePlaying = $state(false);
+  let variantByScreen = $state<Record<string, number>>({});
+  let asideOpen = $state(typeof window !== 'undefined' ? window.innerWidth > 900 : true);
+
+  function moveKindToStepKind(move: RunScreengraphMove['move']): StepKind {
+    if (move === 'login') return 'LOGIN';
+    if (move === 'assert') return 'ASSERT';
+    return 'ACT';
+  }
+
+  let transcript = $derived(projectTranscript(events, planSteps));
+
+  let screenPrimitives = $derived.by(() => {
+    const map = new Map<string, ScreenPrimitiveSummary>();
+    if (!layout) return map;
+
+    const byPos = new Map(transcript.map(s => [s.position, s]));
+    const byId = new Map(transcript.map(s => [s.stepId, s]));
+    const shotEvents = new Map<string, RunEvent>();
+    for (const ev of events) {
+      if (ev.kind === 'evidence.ready' && ev.safePayload.evidence_kind === 'SCREENSHOT' && typeof ev.safePayload.evidence_id === 'string') {
+        shotEvents.set(ev.safePayload.evidence_id, ev);
+      }
+    }
+
+    const endFrom = renderGraph?.end ? drawnIdOf(view, renderGraph.end.from) : null;
+
+    for (const node of layout.nodes) {
+      const info = nodes.get(node.id);
+      if (!info) continue;
+
+      const kinds: StepKind[] = [];
+      const pushKind = (k: StepKind | null | undefined) => {
+        if (k && !kinds.includes(k)) kinds.push(k);
+      };
+
+      const stepNums: number[] = [];
+      const substepTags: string[] = [];
+      let judged: string | null = null;
+      let firstOffsetMs: number | null = null;
+      let outcome: ScreenPrimitiveSummary['outcome'] = 'UNEXECUTED';
+
+      for (const s of info.own) {
+        for (const v of s.visits) {
+          const shotEv = shotEvents.get(v.shot);
+          if (shotEv && firstOffsetMs === null && shotEv.replayOffsetMs !== null) {
+            firstOffsetMs = shotEv.replayOffsetMs;
+          }
+          const tStep = (shotEv?.correlation.stepId ? byId.get(shotEv.correlation.stepId) : undefined) ?? byPos.get(v.position);
+          if (tStep) {
+            if (!stepNums.includes(tStep.position)) stepNums.push(tStep.position);
+            pushKind(stepKind(tStep.stepType));
+            const att = tStep.attempts.at(-1);
+            if (att) {
+              if (firstOffsetMs === null && att.replayOffsetMs !== null) firstOffsetMs = att.replayOffsetMs;
+              if (att.outcome === 'FAILED') outcome = 'FAILED';
+              else if (att.outcome === 'ERROR' && outcome !== 'FAILED') outcome = 'ERROR';
+              else if (att.outcome === 'PASSED' && outcome === 'UNEXECUTED') outcome = 'PASSED';
+              else if (att.outcome === 'STARTED' && outcome === 'UNEXECUTED') outcome = 'STARTED';
+              for (const act of att.activities) {
+                const row = substepRow(act.substep, act.outcome);
+                if (row.tag && !substepTags.includes(row.tag)) substepTags.push(row.tag);
+                if (!judged && act.verification?.judgedFrom) {
+                  judged = judgedFromText(act.verification.judgedFrom);
+                }
+              }
+            }
+          }
+          if (shotEv) pushKind('SCREENSHOT');
+        }
+      }
+
+      if (stepNums.length === 0) {
+        for (const p of info.positions) {
+          if (!stepNums.includes(p)) stepNums.push(p);
+        }
+      }
+      stepNums.sort((a, b) => a - b);
+
+      for (const m of renderGraph?.moves ?? []) {
+        if (drawnIdOf(view, m.to) === node.id) pushKind(moveKindToStepKind(m.move));
+      }
+      for (const m of view?.map.moves ?? []) {
+        if (m.to === node.id) pushKind(moveKindToStepKind(m.move));
+      }
+      if (info.stays > 0) pushKind('ASSERT');
+
+      if (info.own.length > 0 && outcome === 'UNEXECUTED') {
+        if (renderGraph?.end?.failed && endFrom === node.id) outcome = 'FAILED';
+        else if (terminal) outcome = 'PASSED';
+        else outcome = 'STARTED';
+      } else if (info.own.length === 0 && info.app && info.app.runs > 0) {
+        outcome = 'PASSED';
+      }
+
+      if (kinds.length === 0) {
+        pushKind(info.app && info.app.starts > 0 ? 'LOGIN' : 'ACT');
+      }
+
+      map.set(node.id, {
+        outcome,
+        primaryKind: kinds[0]!,
+        stepKinds: kinds,
+        stepNumbers: stepNums,
+        firstOffsetMs,
+        substepTags,
+        judgedFrom: judged,
+        basis: info.basis,
+      });
+    }
+    return map;
+  });
+
+  function selectSurface(surface: DeviceSurface) {
+    surfacePinnedByUser = true;
+    deviceSurface = surface;
+    resetView();
+  }
+
+  interface CopilotAnswerView {
+    summary: string;
+    citations: readonly string[];
+    actionLabel?: string;
+    actionKind?:
+      | 'polish-mobile'
+      | 'locate-billing'
+      | 'open-journeys'
+      | 'draft-pr'
+      | 'start-crawl'
+      | 'file-bug'
+      | 'create-test'
+      | 'run-test'
+      | 'open-upgrade';
+    askActCost?: string;
+    copilotAction?: CopilotActionName;
+    upgradeUrl?: string;
+    contractStatus?: 'ok' | 'error' | 'planned';
+  }
+
+  let copilotInput = $state('');
+  let copilotAnswer = $state<CopilotAnswerView | null>(null);
+  let copilotOpen = $state(false);
+  let copilotBusy = $state(false);
+  let copilotDraftConfirmed = $state(false);
+
+  let persona = $derived(livePersonas.find(p => p.id === activePersona) ?? livePersonas[0] ?? STUDIO_PERSONAS[0]!);
+  let resolvedHops = $derived.by(() => {
+    const ids = layout?.nodes.map(n => n.id) ?? [];
+    if (ids.length === 0) return [];
+    return persona.hops.map((hop, idx) => {
+      const match = ids.find(id => id.toLowerCase().includes(hop.screenId)) ?? ids[Math.min(idx, ids.length - 1)]!;
+      return { ...hop, resolvedScreenId: match };
+    });
+  });
+  let safeTimelineStep = $derived(Math.min(timelineStep, Math.max(0, resolvedHops.length - 1)));
+  let currentHop = $derived(timelineMode === 'persona' ? (resolvedHops[safeTimelineStep] ?? resolvedHops[0] ?? null) : null);
+  let activeBuild = $derived(BUILD_REVISIONS[buildStep] ?? BUILD_REVISIONS[0]!);
+
+  let playTimer: number | null = null;
+  function stopTimelinePlay() {
+    timelinePlaying = false;
+    if (playTimer !== null) {
+      window.clearInterval(playTimer);
+      playTimer = null;
+    }
+  }
+  function toggleTimelinePlay() {
+    if (timelinePlaying) {
+      stopTimelinePlay();
+      return;
+    }
+    const maxIdx = timelineMode === 'persona' ? Math.max(0, resolvedHops.length - 1) : Math.max(0, BUILD_REVISIONS.length - 1);
+    if (maxIdx === 0) return;
+    timelinePlaying = true;
+    playTimer = window.setInterval(() => {
+      if (timelineMode === 'persona') {
+        if (timelineStep >= maxIdx) {
+          timelineStep = 0;
+        } else {
+          timelineStep += 1;
+        }
+        const hop = resolvedHops[timelineStep];
+        if (hop) selected = { kind: 'screen', id: hop.resolvedScreenId };
+      } else {
+        buildStep = buildStep >= maxIdx ? 0 : buildStep + 1;
+      }
+    }, 1500);
+  }
+
+  function stepTimeline(dir: -1 | 1) {
+    stopTimelinePlay();
+    if (timelineMode === 'persona') {
+      const max = Math.max(0, resolvedHops.length - 1);
+      timelineStep = Math.max(0, Math.min(max, timelineStep + dir));
+      const hop = resolvedHops[timelineStep];
+      if (hop) selected = { kind: 'screen', id: hop.resolvedScreenId };
+    } else {
+      const max = Math.max(0, BUILD_REVISIONS.length - 1);
+      buildStep = Math.max(0, Math.min(max, buildStep + dir));
+    }
+  }
+
+  function jumpToScreen(screenId: string, openStudio = false) {
+    const ids = layout?.nodes.map(n => n.id) ?? [];
+    const target = ids.find(id => id === screenId || id.toLowerCase().includes(screenId)) ?? ids[0];
+    if (target) {
+      selected = { kind: 'screen', id: target };
+      focusId = target;
+      if (openStudio) stageTab = 'studio';
+      else asideOpen = true;
+    }
+  }
+
+  function watchJourney(item: JourneyCutlineItem) {
+    activePersona = item.personaId;
+    timelineMode = 'persona';
+    timelineStep = 0;
+    stageTab = 'graph';
+    const first = resolvedHops[0]?.resolvedScreenId ?? layout?.nodes[0]?.id;
+    if (first) selected = { kind: 'screen', id: first };
+    if (!timelinePlaying) toggleTimelinePlay();
+  }
+
+  function toggleLens(key: keyof LensFlags) {
+    lenses = { ...lenses, [key]: !lenses[key] };
+  }
+
+  function variantOf(id: string): number {
+    return variantByScreen[id] ?? 0;
+  }
+  function cycleVariant(id: string, total: number, dir: -1 | 1) {
+    const cur = variantOf(id);
+    variantByScreen = { ...variantByScreen, [id]: (cur + dir + total) % total };
+  }
+
+  let activeScreenId = $derived.by(() => {
+    if (selected?.kind === 'screen' && nodes.has(selected.id)) return selected.id;
+    if (currentHop && nodes.has(currentHop.resolvedScreenId)) return currentHop.resolvedScreenId;
+    return layout?.nodes[0]?.id ?? '';
+  });
+  let activeScreenInfo = $derived(nodes.get(activeScreenId));
+  let activeProfile = $derived(profiles.get(activeScreenId));
+  let activeV0Compact = $derived<ScreenNodeV0 | null>(
+    crawlGraph?.screens.find(s => s.id === activeScreenId) ?? null,
+  );
+  let activeV0Screen = $derived<ScreenNodeV0 | ScreenNodeDetailV0 | null>(
+    nodeDetails[activeScreenId] ?? activeV0Compact,
+  );
+
+  function updateQuotaFromError(err: unknown) {
+    const maybe = err as { status?: number; problem?: QuotaProblem } | null;
+    if (maybe?.status === 402 || maybe?.problem?.code === 'BYOK_OR_UPGRADE_REQUIRED') {
+      const upgradeUrl = maybe.problem?.upgrade_url ?? '/dashboard';
+      copilotAnswer = {
+        summary: maybe.problem?.title || 'Plan Run or saved Test limit reached. Upgrade to continue.',
+        citations: ['402 BYOK_OR_UPGRADE_REQUIRED', maybe.problem?.reason ?? 'QUOTA_REACHED'],
+        actionLabel: 'Upgrade',
+        actionKind: 'open-upgrade',
+        upgradeUrl,
+        contractStatus: 'error',
+      };
+      copilotOpen = true;
+      return true;
+    }
+    return false;
+  }
+
+  async function pollUntilTerminalCrawl(initial: ScreenGraphV0) {
+    let current = initial;
+    crawlGraph = current;
+    for (const ev of current.events) {
+      if (ev.sequence > crawlEventsSeen) crawlEventsSeen = ev.sequence;
+    }
+    graphSource = 'crawl';
+    if (current.screens[0]) {
+      selected = { kind: 'screen', id: current.screens[0].id };
+      focusId = current.screens[0].id;
+    }
+    resetView();
+
+    let attempts = 0;
+    while (current.status === 'RUNNING' && attempts < 12 && alive) {
+      attempts += 1;
+      await new Promise(resolve => window.setTimeout(resolve, 400));
+      if (!alive || !backendBridge) break;
+      try {
+        if (backendBridge.getScreenGraph) {
+          current = await backendBridge.getScreenGraph(current.id);
+        } else {
+          const res = await backendBridge.runCopilotAction<ScreenGraphActionOutput>('get_screen_graph', { id: current.id });
+          if (res.result.ok && res.result.output.screen_graph) {
+            current = res.result.output.screen_graph;
+          } else {
+            break;
+          }
+        }
+        for (const ev of current.events) {
+          if (ev.sequence > crawlEventsSeen) crawlEventsSeen = ev.sequence;
+        }
+        crawlGraph = current;
+      } catch (err) {
+        crawlError = err instanceof Error ? err.message : 'Could not poll ScreenGraph crawl';
+        break;
+      }
+    }
+  }
+
+  async function hydrateBackendCatalog() {
+    if (!backendBridge?.runCopilotAction) return;
+    const projectId = backendBridge.projectId ?? '';
+    if (!PROJECT_ID_RE.test(projectId) || hydratedBackendProject === projectId) return;
+    hydratedBackendProject = projectId;
+    try {
+      const [personasExec, journeysExec] = await Promise.all([
+        backendBridge.runCopilotAction<PersonasOutput>('list_personas', { project_id: projectId }),
+        backendBridge.runCopilotAction<CriticalJourneysOutput>('list_critical_journeys', { project_id: projectId }),
+      ]);
+      if (!alive) return;
+      if (personasExec.snapshot?.plan) livePlan = personasExec.snapshot.plan;
+      else if (journeysExec.snapshot?.plan) livePlan = journeysExec.snapshot.plan;
+      if (personasExec.result.ok && Array.isArray(personasExec.result.output.personas) && personasExec.result.output.personas.length > 0) {
+        livePersonas = mergeLivePersonas(personasExec.result.output.personas);
+      }
+      if (journeysExec.result.ok && Array.isArray(journeysExec.result.output.journeys) && journeysExec.result.output.journeys.length > 0) {
+        liveJourneys = mapProductJourneysToCutlineItems(journeysExec.result.output.journeys, journeysExec.result.output.tiers);
+      }
+    } catch {
+      // Fall back cleanly to canonical compiled product catalog when backend routes are unavailable.
+    }
+  }
+
+  async function askCopilot(promptText?: string) {
+    const q = (promptText ?? copilotInput).trim();
+    if (!q) return;
+    copilotInput = q;
+    copilotDraftConfirmed = false;
+    const name = activeScreenInfo?.name ?? 'Checkout';
+    const lower = q.toLowerCase();
+    const projectId = backendBridge?.projectId ?? '';
+    const hasProjectId = PROJECT_ID_RE.test(projectId);
+
+    // Mutating actions stop on an Ask-vs-Act confirmation card before executing.
+    if (lower.includes('crawl') || lower.includes('web screengraph') || lower.includes('screen graph')) {
+      copilotAnswer = {
+        ...buildCopilotAnswer(q, name, activeScreenId || 'checkout'),
+        copilotAction: 'start_screen_graph',
+      };
+      copilotOpen = true;
+      return;
+    }
+    if (lower.includes('file bug') || lower.includes('retry') || lower.includes('integrat') || lower.includes('bug')) {
+      copilotAnswer = {
+        ...buildCopilotAnswer(q, name, activeScreenId || 'checkout'),
+        copilotAction: 'file_bug',
+      };
+      copilotOpen = true;
+      return;
+    }
+    if (lower.includes('create test') || lower.includes('plain english')) {
+      copilotAnswer = {
+        summary: `Save a plain-English ACT + ASSERT Test for "${name}" without creating a Run yet.`,
+        citations: ['create_test_from_intent', '2 Steps (ACT + ASSERT)'],
+        actionLabel: 'Confirm · Save Test (0 Runs)',
+        actionKind: 'create-test',
+        askActCost: 'Saves 1 Test in Project catalog (does not start a Run)',
+        copilotAction: 'create_test_from_intent',
+      };
+      copilotOpen = true;
+      return;
+    }
+
+    // Read-only actions invoke qa.army.copilot.v0 live when connected.
+    if (backendBridge?.runCopilotAction && hasProjectId) {
+      copilotBusy = true;
+      try {
+        if (lower.includes('readiness')) {
+          const exec = await backendBridge.runCopilotAction('get_agent_readiness_score', { project_id: projectId });
+          if (exec.snapshot?.plan) livePlan = exec.snapshot.plan;
+          copilotAnswer = {
+            summary: exec.result.ok
+              ? exec.assistantText || 'Agent readiness queried.'
+              : `${exec.result.error.message} (status: ${exec.result.error.code}).`,
+            citations: ['qa.army.copilot.v0', 'get_agent_readiness_score', exec.result.ok ? 'ok' : exec.result.error.code],
+            contractStatus: exec.result.ok ? 'ok' : (exec.result.error.code === 'planned' ? 'planned' : 'error'),
+          };
+          copilotOpen = true;
+          return;
+        }
+        if (lower.includes('persona')) {
+          const exec = await backendBridge.runCopilotAction<PersonasOutput>('list_personas', { project_id: projectId });
+          if (exec.snapshot?.plan) livePlan = exec.snapshot.plan;
+          if (exec.result.ok && exec.result.output.personas.length > 0) {
+            livePersonas = mergeLivePersonas(exec.result.output.personas);
+            copilotAnswer = {
+              summary: `Loaded ${exec.result.output.personas.length} canonical Personas from qa.army.copilot.v0 (${exec.result.output.personas.slice(0, 3).map(p => p.name).join(' · ')}…).`,
+              citations: ['list_personas', 'qa.army.copilot.v0', `${exec.result.output.personas.length} Personas`],
+              actionLabel: 'Open Journeys & Intel',
+              actionKind: 'open-journeys',
+              copilotAction: 'list_personas',
+              contractStatus: 'ok',
+            };
+            copilotOpen = true;
+            return;
+          }
+        }
+        if (lower.includes('journey') || lower.includes('top') || lower.includes('critical') || lower.includes('1/2/3') || lower.includes('25')) {
+          const exec = await backendBridge.runCopilotAction<CriticalJourneysOutput>('list_critical_journeys', { project_id: projectId });
+          if (exec.snapshot?.plan) livePlan = exec.snapshot.plan;
+          if (exec.result.ok && exec.result.output.journeys.length > 0) {
+            liveJourneys = mapProductJourneysToCutlineItems(exec.result.output.journeys, exec.result.output.tiers);
+            copilotAnswer = {
+              summary: `Loaded ${exec.result.output.journeys.length} ranked Critical Journeys across slots ${exec.result.output.slots.join(' / ')} from qa.army.copilot.v0.`,
+              citations: ['list_critical_journeys', 'Top 1..25 Cutlines', '6 Canonical Personas'],
+              actionLabel: 'Open Journeys & Intel',
+              actionKind: 'open-journeys',
+              copilotAction: 'list_critical_journeys',
+              contractStatus: 'ok',
+            };
+            copilotOpen = true;
+            return;
+          }
+        }
+      } catch (err) {
+        if (updateQuotaFromError(err)) return;
+      } finally {
+        copilotBusy = false;
+      }
+    }
+
+    copilotAnswer = buildCopilotAnswer(q, name, activeScreenId || 'checkout');
+    copilotOpen = true;
+  }
+
+  async function runCopilotAction() {
+    if (!copilotAnswer?.actionKind) return;
+    const projectId = backendBridge?.projectId ?? 'prj_d966c787cb19492e94961a21757301a1';
+
+    if (copilotAnswer.actionKind === 'open-upgrade') {
+      if (copilotAnswer.upgradeUrl && typeof window !== 'undefined') {
+        window.open(copilotAnswer.upgradeUrl, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
+    if (copilotAnswer.actionKind === 'start-crawl') {
+      if (!backendBridge?.runCopilotAction && !backendBridge?.startScreenGraph) return;
+      crawlBusy = true;
+      crawlError = null;
+      copilotBusy = true;
+      try {
+        let sg: ScreenGraphV0 | null = null;
+        if (backendBridge.runCopilotAction) {
+          const exec = await backendBridge.runCopilotAction<ScreenGraphActionOutput>('start_screen_graph', {
+            app_id: PROJECT_ID_RE.test(projectId) ? projectId : 'prj_d966c787cb19492e94961a21757301a1',
+            start_url: 'https://www.qa.army/',
+            platform: 'web',
+            max_depth: 2,
+            page_budget: 8,
+          });
+          if (exec.snapshot?.plan) livePlan = exec.snapshot.plan;
+          if (!exec.result.ok) {
+            crawlError = exec.result.error.message;
+            copilotAnswer = {
+              summary: `${exec.result.error.message} (${exec.result.error.code}).`,
+              citations: ['start_screen_graph', exec.result.error.code],
+              contractStatus: 'error',
+            };
+            return;
+          }
+          sg = exec.result.output.screen_graph;
+        } else if (backendBridge.startScreenGraph) {
+          const res = await backendBridge.startScreenGraph({
+            app_id: PROJECT_ID_RE.test(projectId) ? projectId : 'prj_d966c787cb19492e94961a21757301a1',
+            start_url: 'https://www.qa.army/',
+            platform: 'web',
+            max_depth: 2,
+            page_budget: 8,
+          });
+          sg = res.screen_graph;
+        }
+        if (sg) {
+          await pollUntilTerminalCrawl(sg);
+          copilotAnswer = {
+            summary: `Loaded screen-graph.v0 (${sg.id}) · ${sg.coverage.screens} screens & ${sg.coverage.edges} transitions across ${sg.start_url}.`,
+            citations: ['schema_version: screen-graph.v0', `${sg.coverage.screens} screens`, `${sg.coverage.edges} edges`],
+            contractStatus: 'ok',
+          };
+          stageTab = 'graph';
+        }
+      } catch (err) {
+        if (!updateQuotaFromError(err)) {
+          crawlError = err instanceof Error ? err.message : 'Crawl failed';
+        }
+      } finally {
+        crawlBusy = false;
+        copilotBusy = false;
+      }
+      return;
+    }
+    if (copilotAnswer.actionKind === 'file-bug' && backendBridge?.runCopilotAction && PROJECT_ID_RE.test(projectId)) {
+      copilotBusy = true;
+      try {
+        const exec = await backendBridge.runCopilotAction<{ bug_id: string; state: string; severity: string }>('file_bug', {
+          project_id: projectId,
+          run_id: runId,
+          title: 'Multi-Cloud BYOK provider retry banner lacks inline focus and aria-errormessage',
+          severity: 'P1',
+          summary: 'Captured from ScreenGraph friction finding #fr_integrations_retry.',
+        });
+        if (exec.result.ok) {
+          copilotAnswer = {
+            summary: `Bug ${exec.result.output.bug_id} recorded on Run ${runId} (${exec.result.output.severity} · ${exec.result.output.state}).`,
+            citations: ['file_bug', exec.result.output.bug_id, exec.result.output.state],
+            actionLabel: 'Open Journeys & Intel',
+            actionKind: 'open-journeys',
+            contractStatus: 'ok',
+          };
+        } else {
+          copilotAnswer = {
+            summary: exec.result.error.message,
+            citations: ['file_bug', exec.result.error.code],
+            contractStatus: 'error',
+          };
+        }
+      } catch (err) {
+        updateQuotaFromError(err);
+      } finally {
+        copilotBusy = false;
+      }
+      return;
+    }
+    if (copilotAnswer.actionKind === 'create-test' && backendBridge?.runCopilotAction && PROJECT_ID_RE.test(projectId)) {
+      copilotBusy = true;
+      try {
+        const exec = await backendBridge.runCopilotAction<{ test_id: string; name: string; step_count: number }>('create_test_from_intent', {
+          project_id: projectId,
+          intent: `Verify ${activeScreenInfo?.name ?? 'Screen'} renders key controls and preserves navigation`,
+          name: `${activeScreenInfo?.name ?? 'Screen'} Flow`,
+        });
+        if (exec.result.ok) {
+          copilotAnswer = {
+            summary: `Saved Test ${exec.result.output.test_id} ("${exec.result.output.name}", ${exec.result.output.step_count} steps).`,
+            citations: ['create_test_from_intent', exec.result.output.test_id],
+            contractStatus: 'ok',
+          };
+        }
+      } catch (err) {
+        updateQuotaFromError(err);
+      } finally {
+        copilotBusy = false;
+      }
+      return;
+    }
+    if (copilotAnswer.actionKind === 'polish-mobile') {
+      selectSurface('mobile');
+      timelineStep = 0;
+      stageTab = 'studio';
+      copilotOpen = false;
+    } else if (copilotAnswer.actionKind === 'locate-billing') {
+      jumpToScreen('upgrade_form', true);
+      copilotOpen = false;
+    } else if (copilotAnswer.actionKind === 'open-journeys') {
+      stageTab = 'intel';
+      copilotOpen = false;
+    } else if (copilotAnswer.actionKind === 'draft-pr') {
+      copilotDraftConfirmed = true;
+    }
+  }
+
+  // --- Screenshots ---
   let urls = $state.raw<Record<string, string>>({});
   const made: string[] = [];
   const asked = new Set<string>();
@@ -172,7 +999,6 @@
         const screenshots = Array.isArray(loaded) ? loaded : (loaded as { readonly screenshots: readonly import('./model').RunScreenshot[] }).screenshots;
         const next = { ...urls };
         for (const screenshot of screenshots) {
-          // Evidence hashes are verified by the client before rendering.
           const url = URL.createObjectURL(new Blob([screenshot.bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
           made.push(url);
           next[`${owner}/${screenshot.evidence.evidenceId}`] = url;
@@ -182,11 +1008,57 @@
     }
   }
   $effect(() => {
-    const own = [...nodes.values()].flatMap(info => info.own.length > 0 && info.shot ? [info.shot] : []);
+    const surface = deviceSurface;
+    const own = [...nodes.values()].flatMap(info => {
+      if (!(info.own.length > 0 || expanded) || !info.shot) return [];
+      const base = info.shot;
+      return surface === 'mobile' ? [base, { runId: base.runId, shot: `${base.shot}--mobile` }] : [base];
+    });
     if (own.length > 0) want(own);
   });
-  onDestroy(() => { alive = false; for (const url of made) URL.revokeObjectURL(url); });
-  const urlOf = (info: NodeInfo | undefined) => (info?.shot ? urls[shotKey(info.shot)] : undefined);
+  onMount(() => {
+    if (typeof window === 'undefined') return;
+    if (new URLSearchParams(window.location.search).get('open') === 'screengraph') {
+      openPending = true;
+    }
+    const handleResize = () => {
+      if (!surfacePinnedByUser) {
+        const next: DeviceSurface = window.innerWidth <= 820 ? 'mobile' : 'desktop';
+        if (next !== deviceSurface) {
+          deviceSurface = next;
+          resetView();
+        }
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  });
+  $effect(() => {
+    if (expanded) void hydrateBackendCatalog();
+  });
+  $effect(() => {
+    const sg = crawlGraph;
+    const readNode = backendBridge?.readScreenNode;
+    const sid = activeScreenId;
+    if (graphSource === 'crawl' && sg && readNode && CRAWL_SCREEN_ID_RE.test(sid) && !nodeDetails[sid]) {
+      void readNode(sg.id, sid).then(detail => {
+        if (!alive) return;
+        nodeDetails = { ...nodeDetails, [sid]: detail };
+      }).catch(() => {});
+    }
+  });
+  onDestroy(() => {
+    alive = false;
+    stopTimelinePlay();
+    for (const url of made) URL.revokeObjectURL(url);
+  });
+  const urlOf = (info: NodeInfo | undefined) => {
+    if (!info?.shot) return undefined;
+    if (deviceSurface === 'mobile') {
+      return urls[`${info.shot.runId}/${info.shot.shot}--mobile`] ?? urls[shotKey(info.shot)];
+    }
+    return urls[shotKey(info.shot)];
+  };
 
   // --- Selection and the replay ---
   let selected = $state<{ kind: 'screen' | 'move'; id: string } | null>(null);
@@ -199,9 +1071,14 @@
     return layout?.nodes.find(node => ok(node.id))?.id ?? null;
   }
   $effect(() => {
+    const surface = deviceSurface;
     const info = selected?.kind === 'screen' ? nodes.get(selected.id) : undefined;
     const ends = selected?.kind === 'move' ? selected.id.split('->').map(id => nodes.get(id)) : [];
-    const shots = [info, ...ends].flatMap(item => (item?.shot ? [item.shot] : []));
+    const shots = [info, ...ends].flatMap(item => {
+      if (!item?.shot) return [];
+      const base = item.shot;
+      return surface === 'mobile' ? [base, { runId: base.runId, shot: `${base.shot}--mobile` }] : [base];
+    });
     if (shots.length > 0) want(shots);
   });
 
@@ -211,21 +1088,27 @@
     return true;
   }
   const seekVisit = (visit: { shot: string }) => seek(eventForScreen(events, visit));
-  const seekTaking = (taking: Taking) => (graph ? seek(eventForMove(events, graph, taking)) : false);
+  const seekTaking = (taking: Taking) => (renderGraph ? seek(eventForMove(events, renderGraph, taking)) : false);
   function takingsOf(id: string): Array<{ move: RunScreengraphMove; taking: Taking }> {
     return (runMoves.get(id) ?? []).flatMap(move => move.taken.map(taking => ({ move, taking }))).sort((a, b) => a.taking.index - b.taking.index);
   }
-  /** A click on a screen: its example's evidence.ready (this run's own visit on the app map). */
   function pickScreen(id: string, mode: Mode) {
+    if (suppressClickOnce) {
+      suppressClickOnce = false;
+      return;
+    }
     selected = { kind: 'screen', id };
     focusId = id;
+    if (mode === 'stage' && typeof window !== 'undefined' && window.innerWidth > 900) {
+      asideOpen = true;
+    }
     const first = nodes.get(id)?.own[0];
     const seeked = first ? seekVisit(first.example) : false;
-    // A screen this run never reached has nothing to seek: the full view's aside says what it is.
     if (!seeked && mode === 'compact') void open();
   }
   function pickMove(id: string, mode: Mode) {
     selected = { kind: 'move', id };
+    if (mode === 'stage') asideOpen = true;
     const first = takingsOf(id)[0];
     const seeked = first ? seekTaking(first.taking) : false;
     if (!seeked && mode === 'compact') void open();
@@ -259,7 +1142,7 @@
     }
   });
 
-  /** Opens the full view: the tab's click (Enter, Space), "Open full view", or a compact click with nothing to seek. */
+  /** Opens the full view: the tab's click, "Open full view", or a compact click with nothing to seek. */
   export async function open() {
     if (graph === undefined || !terminal) {
       openPending = true;
@@ -271,16 +1154,23 @@
     await tick();
     if (!stage || stage.open) return;
     stage.showModal();
-    if (quietMotion() || !pane || typeof stage.animate !== 'function') { halo = true; return; }
+    if (!selected && layout?.nodes[0]) {
+      selected = { kind: 'screen', id: layout.nodes[0].id };
+    }
+    if (quietMotion() || !pane || typeof stage.animate !== 'function') {
+      halo = true;
+      return;
+    }
     const box = stage.getBoundingClientRect();
     const grow = stage.animate([{ clipPath: insetFrom(box, pane) }, { clipPath: 'inset(0)' }], { duration: 280, easing: EASE });
-    stageBody?.animate([{ opacity: 0.6 }, { opacity: 1 }], { duration: 280, easing: EASE });
+    stageBody?.animate([{ opacity: 0.65 }, { opacity: 1 }], { duration: 280, easing: EASE });
     try { await grow.finished; } catch { return; }
-    // clip-path would clip the shadow, so the halo comes after the grow.
     if (stage?.open && !closing) halo = true;
   }
   async function collapse() {
     if (!stage?.open || closing) return;
+    stopTimelinePlay();
+    sushiOpen = false;
     closing = true;
     halo = false;
     const pane = paneRect();
@@ -293,14 +1183,13 @@
   }
   function cancelled(event: Event) {
     if (event.target !== stage) return;
-    // Not cancelable: the browser closes it, and the close event below still resets everything.
     if (!event.cancelable) return;
     event.preventDefault();
     void collapse();
   }
-  /** The close event is the source of truth, however the stage closed. */
   function closed(event: Event) {
     if (event.target !== stage) return;
+    stopTimelinePlay();
     for (const animation of stage?.getAnimations() ?? []) animation.cancel();
     closing = false;
     halo = false;
@@ -321,44 +1210,154 @@
     {@const shown = shownIn(mode)}
     {@const roving = rovingIn(mode)}
     {@const isShown = (id: string) => shown === null || shown.has(id)}
-    <div class="sg-canvas" style:width="{Math.ceil(box.width * scale)}px" style:height="{Math.ceil(box.height * scale)}px">
-      <div class="sg-layer" class:is-map={view !== null} style:width="{layout.width}px" style:height="{layout.height}px" style:transform="scale({scale}) translate({-box.x}px, {-box.y}px)">
+    <div class="sg-canvas"
+      class:is-panning={!!panning}
+      style:width={mode === 'compact' ? `${Math.ceil(box.width * scale)}px` : '100%'}
+      style:height={mode === 'compact' ? `${Math.ceil(box.height * scale)}px` : '100%'}>
+      <div class="sg-layer" class:is-map={view !== null}
+        style:width="{layout.width}px" style:height="{layout.height}px"
+        style:transform={mode === 'compact'
+          ? `scale(${scale}) translate(${-box.x}px, ${-box.y}px)`
+          : `translate(${pan.x + Math.max(12, (stageWidth - box.width * scale) / 2)}px, ${pan.y + 16}px) scale(${scale}) translate(${-box.x}px, ${-box.y}px)`}>
+
         <svg class="sg-edges" aria-hidden="true" width={layout.width} height={layout.height} viewBox="0 0 {layout.width} {layout.height}">
           <defs>
             <marker id="sg-arrow-{mode}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--muted)" /></marker>
             <marker id="sg-arrow-lit-{mode}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--accent-strong)" /></marker>
           </defs>
           {#if layout.start && entry && isShown(entry.id)}
-            <line class="sg-start-line" x1={layout.start.x + 30} y1={layout.start.y} x2={entry.x} y2={layout.start.y} marker-end="url(#sg-arrow-{mode})" />
+            {@const entryP = nodePos(entry, mode)}
+            <line class="sg-start-line" x1={layout.start.x + 30} y1={layout.start.y} x2={entryP.x} y2={entryP.y + nodeH / 2} marker-end="url(#sg-arrow-{mode})" />
           {/if}
           {#each layout.edges as edge (edgeId(edge.from, edge.to))}
             {#if isShown(edge.from) && isShown(edge.to)}
               {@const id = edgeId(edge.from, edge.to)}
               {@const inRun = view === null || !!lit?.moves.has(id)}
-              <path d={edge.path} class="sg-edge" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun} class:is-playing={playing?.edge === id} class:is-selected={selected?.kind === 'move' && selected.id === id}
+              {@const fromOff = mode === 'stage' ? nodeOffsets[edge.from] : undefined}
+              {@const toOff = mode === 'stage' ? nodeOffsets[edge.to] : undefined}
+              {@const fn = layout.nodes.find(n => n.id === edge.from)}
+              {@const tn = layout.nodes.find(n => n.id === edge.to)}
+              {@const d = (fromOff || toOff) && fn && tn
+                ? `M ${fn.x + (fromOff?.dx ?? 0) + nodeW} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2} C ${fn.x + (fromOff?.dx ?? 0) + nodeW + 60} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0) - 60} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0)} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}`
+                : edge.path}
+              <path d={d} class="sg-edge" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
+                class:is-playing={playing?.edge === id} class:is-selected={selected?.kind === 'move' && selected.id === id}
                 stroke-dasharray={edge.dotted ? EDGE_DOT : edge.dashed ? EDGE_DASH : undefined}
                 marker-end="url(#{view !== null && inRun ? `sg-arrow-lit-${mode}` : `sg-arrow-${mode}`})" />
             {/if}
           {/each}
         </svg>
+
         {#if layout.start && entry && isShown(entry.id)}<span class="sg-start" aria-hidden="true" style:left="{layout.start.x}px" style:top="{layout.start.y}px">Start</span>{/if}
         {#if layout.unreached.length > 0}
           {@const first = layout.nodes.find(node => node.id === layout?.unreached[0])}
           {#if first && isShown(first.id)}<span class="sg-column-head" aria-hidden="true" style:left="{first.x}px" style:top="{Math.max(4, first.y - 26)}px">Not reached from the start</span>{/if}
         {/if}
+
         {#each layout.nodes as node (node.id)}
           {#if isShown(node.id)}
             {@const info = nodes.get(node.id)}
             {#if info}
+              {@const pos = nodePos(node, mode)}
               {@const inRun = info.own.length > 0}
-              <div class="sg-node" class:is-thin={isThin(info.basis)} class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun} class:is-playing={playing?.screen === node.id}
-                style:left="{node.x}px" style:top="{node.y}px" style:width="{NODE_WIDTH}px" style:height="{NODE_HEIGHT}px">
-                <button id="sg-{mode}-{node.id}" type="button" class="sg-node__button" class:is-selected={selected?.kind === 'screen' && selected.id === node.id}
-                  tabindex={roving === node.id ? 0 : -1} aria-label={info.label} aria-current={playing?.screen === node.id ? 'step' : undefined}
+              {@const prof = profiles.get(node.id)}
+              {@const prim = screenPrimitives.get(node.id)}
+              {@const role = prof ? ROLE_META[prof.role] : ROLE_META.hub}
+              {@const isHopTarget = mode === 'stage' && currentHop?.resolvedScreenId === node.id}
+              {@const vIdx = variantOf(node.id)}
+              <div class="sg-node" class:sg-node--stage={mode === 'stage'} class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'} class:is-thin={isThin(info.basis)}
+                class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
+                class:is-playing={playing?.screen === node.id || isHopTarget}
+                data-surface={deviceSurface}
+                style:left="{pos.x}px" style:top="{pos.y}px" style:width="{nodeW}px" style:height="{nodeH}px"
+                style:--role-accent={role.accent}
+                style:--area-color={prof ? (AREA_COLORS[prof.area] ?? '#6d71ed') : '#6d71ed'}>
+
+                {#if mode === 'stage' && isHopTarget && currentHop}
+                  <div class="sg-persona-bubble" style:--p-color={persona.color} role="status">
+                    <span class="sg-persona-bubble__head">
+                      <span class="sg-p-orb" style:background={persona.color}></span>
+                      <strong>{persona.shortName}</strong>
+                      <span class="sg-hop-status is-{currentHop.status}">{currentHop.stepLabel}</span>
+                    </span>
+                    <p>{currentHop.thought}</p>
+                  </div>
+                {/if}
+
+                <button id="sg-{mode}-{node.id}" type="button" class="sg-node__button"
+                  class:is-selected={selected?.kind === 'screen' && selected.id === node.id}
+                  tabindex={roving === node.id ? 0 : -1} aria-label={info.label}
+                  aria-current={playing?.screen === node.id ? 'step' : undefined}
+                  onpointerdown={event => beginNodeDrag(event, node.id, mode)}
                   onclick={() => pickScreen(node.id, mode)} onkeydown={event => roam(event, mode, node.id)} onfocus={() => { focusId = node.id; }}>
-                  <span class="sg-thumb">{@render thumb(info, '')}</span>
-                  <span class="sg-caption" style:font-size={mode === 'compact' ? `${Math.min(36, Math.max(12, 12 / scale))}px` : undefined}>{mode === 'compact' ? info.caption : info.name}</span>
+                  {#if prim}
+                    <span class="sg-node-top">
+                      <span class="sg-node-top__left">
+                        <OutcomeIcon outcome={prim.outcome} />
+                        <span class="sg-node-step">
+                          {#if prim.stepNumbers.length === 1}
+                            Step {prim.stepNumbers[0]}
+                          {:else if prim.stepNumbers.length > 1}
+                            Steps {prim.stepNumbers[0]}–{prim.stepNumbers[prim.stepNumbers.length - 1]}
+                          {:else if info.app}
+                            Map · {info.app.runs}r
+                          {:else}
+                            Screen
+                          {/if}
+                        </span>
+                      </span>
+                      <span class="sg-node-top__marks">
+                        <StepKindBadge type={prim.primaryKind} reveal={mode === 'compact' ? 'icon' : 'full'} />
+                        {#if mode === 'stage'}
+                          {#each prim.stepKinds.slice(1, 3) as extraKind (extraKind)}
+                            <StepKindBadge type={extraKind} reveal="icon" />
+                          {/each}
+                        {/if}
+                      </span>
+                    </span>
+                  {/if}
+                  <span class="sg-thumb" class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'}>
+                    {#if mode === 'stage'}
+                      <span class="sg-thumb-chrome" aria-hidden="true">{deviceSurface === 'mobile' ? '9:41 · Mobile' : '●●● Desktop 1280×720'}</span>
+                    {/if}
+                    {@render thumb(info, '')}
+                    {#if mode === 'stage' && prim?.firstOffsetMs !== null && prim?.firstOffsetMs !== undefined}
+                      <span class="sg-node-seek" aria-hidden="true">▶ {formatDuration(prim.firstOffsetMs)}</span>
+                    {/if}
+                  </span>
+                  <span class="sg-caption" style:font-size={mode === 'compact' ? `${Math.min(36, Math.max(12, 12 / scale))}px` : undefined}>
+                    {#if mode === 'compact'}
+                      {info.caption}
+                    {:else}
+                      <span class="sg-caption__name">{info.name}</span>
+                      {#if prim?.substepTags.length}
+                        <span class="substep-tag">{prim.substepTags[0]}</span>
+                      {/if}
+                    {/if}
+                  </span>
                 </button>
+
+                {#if mode === 'stage' && prof}
+                  <div class="sg-node-foot">
+                    {#if lenses.variants}
+                      <div class="sg-mini-variants">
+                        <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Previous state for {info.name}"
+                          onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, -1); }}>‹</button>
+                        <span>{vIdx + 1}/{prof.variants.length}</span>
+                        <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Next state for {info.name}"
+                          onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, 1); }}>›</button>
+                      </div>
+                    {/if}
+                    <span class="sg-ctrl-count">{prof.controls.length} ctrl</span>
+                    {#if lenses.ar}<span class="sg-node-ar">AR {prof.arScore}</span>{/if}
+                    {#if lenses.drift}<span class="sg-drift-chip">Δ{prof.drift.visualDeltaPct.toFixed(1)}%</span>{/if}
+                    {#if lenses.rbac}<span class="sg-rbac-chip">RBAC</span>{/if}
+                    {#if lenses.code}<span class="sg-code-chip">Code</span>{/if}
+                    <button type="button" class="sg-lg-btn sg-polish-jump" title="Open Knowledge Node Studio"
+                      onclick={(e) => { e.stopPropagation(); selected = { kind: 'screen', id: node.id }; stageTab = 'studio'; }}>✦</button>
+                  </div>
+                {/if}
+
                 {#if view !== null && inRun}<span class="sg-badge" aria-hidden="true">This run · {info.positions.length}</span>{/if}
                 {#if info.setup}<span class="sg-tag sg-tag--node" aria-hidden="true">Setup</span>{/if}
                 {#if info.stays > 0 && mode === 'stage'}<span class="sg-stays" aria-hidden="true">{plural(info.stays, 'check')} here</span>{/if}
@@ -366,12 +1365,17 @@
             {/if}
           {/if}
         {/each}
+
         {#each layout.edges as edge (edgeId(edge.from, edge.to))}
           {#if edge.label.text && isShown(edge.from) && isShown(edge.to)}
             {@const id = edgeId(edge.from, edge.to)}
             {@const inRun = view === null || !!lit?.moves.has(id)}
+            {@const rawMove = runMoves.get(id)?.[0]?.move ?? mapMoves.get(id)?.[0]?.move ?? 'act'}
             <button type="button" tabindex="-1" class="sg-edge-label" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun} class:is-selected={selected?.kind === 'move' && selected.id === id}
-              style:left="{edge.label.x}px" style:top="{edge.label.y}px" onclick={() => pickMove(id, mode)}>{edge.label.text}</button>
+              style:left="{edge.label.x}px" style:top="{edge.label.y}px" onclick={() => pickMove(id, mode)}>
+              <StepKindBadge type={moveKindToStepKind(rawMove)} reveal="icon" />
+              <span>{edge.label.text}</span>
+            </button>
           {/if}
         {/each}
         {#if ending && isShown(ending.id)}<span class="sg-end" class:is-failed={ending.failed} aria-hidden="true" style:left="{ending.x}px" style:top="{ending.y}px">{ending.text}</span>{/if}
@@ -398,10 +1402,59 @@
 {/snippet}
 
 {#snippet asideScreen(info: NodeInfo)}
-  <h3>{info.name}{#if info.setup} <span class="sg-tag">Setup</span>{/if}</h3>
-  <p class="sg-muted">{basisWords(info.basis) ?? "Grouped by the app's element ids"}</p>
+  {@const prof = profiles.get(info.id)}
+  {@const prim = screenPrimitives.get(info.id)}
+  <div class="sg-aside-head-row">
+    <h3>{info.name}{#if info.setup} <span class="sg-tag">Setup</span>{/if}</h3>
+    <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close inspector" onclick={() => { asideOpen = false; }}>×</button>
+  </div>
+  {#if prim}
+    <div class="sg-aside-prims" aria-label="Run Page primitives">
+      <span class="sg-aside-outcome"><OutcomeIcon outcome={prim.outcome} /><span>{prim.outcome}</span></span>
+      {#each prim.stepKinds as k (k)}
+        <StepKindBadge type={k} reveal="full" />
+      {/each}
+      {#each prim.substepTags as tag (tag)}
+        <span class="substep-tag">{tag}</span>
+      {/each}
+      <span class="sg-surface-pill">{deviceSurface === 'mobile' ? 'Mobile 390×844' : 'Desktop 1280×720'}</span>
+    </div>
+    {#if prim.judgedFrom}
+      <p class="sg-aside-judged">{prim.judgedFrom}</p>
+    {/if}
+  {/if}
+  <p class="sg-muted">{basisWords(info.basis) ?? "Grouped by the app's element ids"} · <code>{info.basis}</code></p>
   {#if info.weak}<p class="sg-muted">Matched by layout, not exact</p>{/if}
-  <figure class="sg-shot">{@render thumb(info, `Example screenshot of ${info.name}`)}</figure>
+  <figure class="sg-shot" class:is-mobile={deviceSurface === 'mobile'}>{@render thumb(info, `Example screenshot of ${info.name}`)}</figure>
+
+  {#if prof}
+    <div class="sg-aside-cta-row">
+      <button type="button" class="sg-lg-btn sg-aside-studio-btn" onclick={() => { stageTab = 'studio'; }}>
+        ✦ Open Node Studio ({prof.controls.length} ctrl · 1/{prof.variants.length})
+      </button>
+    </div>
+  {/if}
+
+  {#if graphSource === 'crawl' && activeV0Screen && activeV0Screen.id === info.id}
+    <div class="sg-v0-card" data-testid="sg-v0-node-detail">
+      <div class="sg-aside-head-row">
+        <span class="sg-eyebrow">screen-graph.v0 Node</span>
+        <code>{activeV0Screen.route}</code>
+      </div>
+      <p class="sg-muted">Fingerprint <code>{activeV0Screen.fingerprint.value.slice(0, 14)}…</code> · {activeV0Screen.interactive_elements.length} controls</p>
+      {#if activeV0Screen.model_note}
+        <div class="sg-v0-note">
+          <strong>{activeV0Screen.model_note.screen_class}</strong> ({Math.round(activeV0Screen.model_note.confidence * 100)}%) — {activeV0Screen.model_note.next_action}
+        </div>
+      {/if}
+      {#if 'elements' in activeV0Screen}
+        <p class="sg-muted">
+          Collections: {activeV0Screen.elements.items.length} elements · {activeV0Screen.states.items.length} states · {activeV0Screen.journeys.items.length} journeys · {activeV0Screen.personas.items.length} personas
+        </p>
+      {/if}
+    </div>
+  {/if}
+
   {#if info.own.length > 0}
     <h4>Reached at</h4>
     <ul class="sg-list">
@@ -409,7 +1462,7 @@
         <li><button type="button" onclick={() => seekVisit(visit)}>Step {visit.position} · {visit.title}</button></li>
       {/each}
     </ul>
-    <button type="button" class="sg-action" onclick={() => showInReplay(() => seekVisit(info.own[0]!.example))}>Show in replay</button>
+    <button type="button" class="sg-action sg-lg-btn" onclick={() => showInReplay(() => seekVisit(info.own[0]!.example))}>Show in replay</button>
   {:else}
     <p class="sg-muted">This run didn't reach this screen.</p>
   {/if}
@@ -433,7 +1486,10 @@
   {@const to = nodes.get(toId)}
   {@const edge = layout?.edges.find(item => edgeId(item.from, item.to) === id)}
   {@const takings = takingsOf(id)}
-  <h3>{from?.name ?? fromId} → {to?.name ?? toId}</h3>
+  <div class="sg-aside-head-row">
+    <h3>{from?.name ?? fromId} → {to?.name ?? toId}</h3>
+    <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close inspector" onclick={() => { asideOpen = false; }}>×</button>
+  </div>
   {#if edge}<p class="sg-muted">{edge.label.text}</p>{/if}
   <div class="sg-pair">
     <figure class="sg-shot">{@render thumb(from, `From ${from?.name ?? fromId}`)}<figcaption><button type="button" onclick={() => { selected = { kind: 'screen', id: fromId }; }}>{from?.name ?? fromId}</button></figcaption></figure>
@@ -443,8 +1499,8 @@
     <h4>Taken in this run</h4>
     <ul class="sg-list">
       {#each takings as { move, taking } (taking.index)}
-        {@const title = graph?.screens.find(screen => screen.id === move.to)?.visits.find(visit => visit.index === taking.index)?.title ?? move.label}
-        <li class="sg-taking"><span>Step {taking.position} · {title}{#if taking.untracked > 0} ({plural(taking.untracked, 'step')} not mapped){/if}</span><button type="button" class="sg-action" onclick={() => showInReplay(() => seekTaking(taking))}>Show in replay</button></li>
+        {@const title = renderGraph?.screens.find(screen => screen.id === move.to)?.visits.find(visit => visit.index === taking.index)?.title ?? move.label}
+        <li class="sg-taking"><span>Step {taking.position} · {title}{#if taking.untracked > 0} ({plural(taking.untracked, 'step')} not mapped){/if}</span><button type="button" class="sg-action sg-lg-btn" onclick={() => showInReplay(() => seekTaking(taking))}>Show in replay</button></li>
       {/each}
     </ul>
   {:else}
@@ -485,38 +1541,252 @@
     </div>
     {@render journeyList(`sg-journey-${runId}`)}
 
-    <dialog bind:this={stage} class="sg-stage" class:sg-stage--halo={halo} aria-label={stageTitle} oncancel={cancelled} onclose={closed}>
+    <dialog bind:this={stage} class="sg-stage" class:sg-stage--halo={halo} data-surface={deviceSurface} aria-label={stageTitle} oncancel={cancelled} onclose={closed}>
       {#if expanded}
         <div class="sg-stage__body" bind:this={stageBody}>
-          <button type="button" class="sg-collapse" onclick={() => { void collapse(); }}>Collapse</button>
-          <header class="sg-stage__head">
-            <h2>{stageTitle}</h2>
-            <p class="sg-muted">{coverageWords(graph)}{#if graph.end?.failed && !graph.screens.every(screen => screen.setupOnly)}. The screen at the failed step isn't mapped yet{/if}</p>
-            {#if why}<p class="sg-muted">Not on the app map yet: {why}.</p>{/if}
-            <ul class="sg-legend" aria-label="Legend">
-              <li><svg aria-hidden="true" width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" /></svg>first visit</li>
-              <li><svg aria-hidden="true" width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" stroke-dasharray={EDGE_DASH} /></svg>any other move (a revisit, a back or a skip)</li>
-              <li><svg aria-hidden="true" width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" stroke-dasharray={EDGE_DOT} /></svg>steps not mapped</li>
-              <li><span class="sg-legend__frame" aria-hidden="true"></span>grouped by layout only or kept after a swipe</li>
-              {#if view}<li><span class="sg-legend__lit" aria-hidden="true"></span>in this run (badged "This run")</li>{/if}
-            </ul>
-            <button type="button" class="sg-fit" aria-pressed={fit} onclick={() => { fit = !fit; }}>{fit ? 'Fit' : '100%'}</button>
-          </header>
-          <div class="sg-stage__main">
-            <div class="sg-stage__canvas" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
-              {@render canvas('stage')}
+          <!-- Top Aligned Liquid-Glass Header Bar -->
+          <header class="sg-topbar">
+            <div class="sg-topbar__left">
+              <div class="sg-brand-pill">
+                <span class="sg-halo-dot" aria-hidden="true"></span>
+                <span class="sg-topbar__title">{stageTitle}</span>
+              </div>
+              <div class="sg-surface-toggle" data-testid="sg-surface-toggle" role="group" aria-label="Target device surface">
+                <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'desktop'}
+                  aria-pressed={deviceSurface === 'desktop'} onclick={() => selectSurface('desktop')}>Desktop</button>
+                <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'mobile'}
+                  aria-pressed={deviceSurface === 'mobile'} onclick={() => selectSurface('mobile')}>Mobile</button>
+              </div>
+              <label class="sg-persona-select">
+                <span class="visually-hidden">Persona lens</span>
+                <select bind:value={activePersona} onchange={() => { timelineStep = 0; }}>
+                  {#each livePersonas as p (p.id)}
+                    <option value={p.id}>{p.shortName} · {p.roleTag}</option>
+                  {/each}
+                </select>
+              </label>
             </div>
-            <aside class="sg-aside" aria-live="polite" aria-label="Details">
-              {#if selected?.kind === 'screen' && nodes.get(selected.id)}
-                {@render asideScreen(nodes.get(selected.id)!)}
-              {:else if selected?.kind === 'move'}
-                {@render asideMove(selected.id)}
-              {:else}
-                <p class="sg-muted">Pick a screen or a move.</p>
-              {/if}
-              <p class="sg-footnote">{FOOTNOTE}</p>
-            </aside>
+
+            <nav class="sg-stage-tabs" aria-label="Screengraph views">
+              <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'graph'} onclick={() => { stageTab = 'graph'; }}>Graph</button>
+              <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'studio'} onclick={() => { stageTab = 'studio'; }}>Node Studio ✦</button>
+              <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'intel'} onclick={() => { stageTab = 'intel'; }}>Journeys &amp; Intel</button>
+            </nav>
+
+            <div class="sg-topbar__right">
+              <div class="sg-sushi-wrap">
+                <button type="button" class="sg-lg-btn sg-sushi-trigger" aria-expanded={sushiOpen} aria-haspopup="true"
+                  onclick={() => { sushiOpen = !sushiOpen; }}>
+                  ☰ Lenses
+                </button>
+                {#if sushiOpen}
+                  <div class="sg-sushi-menu" role="menu" aria-label="Screengraph lenses and cutlines">
+                    <span class="sg-sushi-title">Knowledge Lenses</span>
+                    <div class="sg-sushi-checks">
+                      <label><input type="checkbox" checked={lenses.areas} onchange={() => toggleLens('areas')} /> Product Areas</label>
+                      <label><input type="checkbox" checked={lenses.variants} onchange={() => toggleLens('variants')} /> 1/N Variants</label>
+                      <label><input type="checkbox" checked={lenses.ar} onchange={() => toggleLens('ar')} /> Agent Readiness</label>
+                      <label><input type="checkbox" checked={lenses.drift} onchange={() => toggleLens('drift')} /> Build Drift</label>
+                      <label><input type="checkbox" checked={lenses.rbac} onchange={() => toggleLens('rbac')} /> RBAC Guards</label>
+                      <label><input type="checkbox" checked={lenses.code} onchange={() => toggleLens('code')} /> Code Lineage</label>
+                    </div>
+                    <span class="sg-sushi-title">Journey Cutline</span>
+                    <div class="sg-sushi-tiers">
+                      {#each CUTLINE_TIERS as tier (tier)}
+                        <button type="button" class="sg-lg-btn sg-tier-chip" class:is-active={cutline === tier}
+                          onclick={() => { cutline = tier; }}>{tier}</button>
+                      {/each}
+                    </div>
+                    <div class="sg-sushi-actions">
+                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { resetView(); sushiOpen = false; }}>Reset Canvas</button>
+                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = !asideOpen; sushiOpen = false; }}>
+                        {asideOpen ? 'Hide Inspector' : 'Show Inspector'}
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              <button type="button" class="sg-lg-btn sg-collapse" onclick={() => { void collapse(); }}>Collapse</button>
+            </div>
+          </header>
+
+          <!-- Main Stage Viewport -->
+          <div class="sg-stage__workspace">
+            {#if stageTab === 'graph'}
+              <div class="sg-stage__main" class:has-aside={asideOpen}>
+                <div class="sg-stage__canvas-wrap">
+                  <!-- Compact Legend & Coverage Strip inside Canvas Top -->
+                  <div class="sg-canvas-meta">
+                    <span class="sg-muted">
+                      {#if graphSource === 'crawl' && crawlGraph}
+                        {crawlGraph.coverage.screens} screens · {crawlGraph.coverage.edges} edges · depth {crawlGraph.coverage.depth_reached} · {crawlEventsSeen} events
+                      {:else if renderGraph}
+                        {coverageWords(renderGraph)}{#if renderGraph.end?.failed && !renderGraph.screens.every(screen => screen.setupOnly)} · Failed step flagged{/if}
+                      {/if}
+                    </span>
+                    {#if backendBridge}
+                      <div class="sg-source-toggle" data-testid="sg-source-toggle" role="group" aria-label="Graph data source">
+                        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'run'}
+                          onclick={() => { graphSource = 'run'; resetView(); }}>Run Map</button>
+                        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'crawl'}
+                          onclick={() => {
+                            if (crawlGraph) { graphSource = 'crawl'; resetView(); }
+                            else { void askCopilot('Crawl Web ScreenGraph'); }
+                          }}>
+                          {crawlBusy ? 'Crawling…' : crawlGraph ? `Web Crawl (${crawlGraph.coverage.screens})` : 'Start Web Crawl'}
+                        </button>
+                      </div>
+                    {/if}
+                    {#if livePlan}
+                      <span class="sg-step-pill" data-testid="sg-plan-pill">{livePlan.name} · {livePlan.max_saved_tests ?? '∞'} Tests · {livePlan.included_runs} Runs</span>
+                    {/if}
+                    {#if crawlError}
+                      <span class="sg-fail-mark" role="alert">{crawlError}</span>
+                    {/if}
+                    <ul class="sg-legend" aria-label="Legend">
+                      <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" /></svg>first visit</li>
+                      <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" stroke-dasharray={EDGE_DASH} /></svg>revisit</li>
+                      {#if view}<li><span class="sg-legend__lit" aria-hidden="true"></span>this run</li>{/if}
+                    </ul>
+                    {#if !asideOpen}
+                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = true; }}>Inspector</button>
+                    {/if}
+                  </div>
+
+                  <!-- Pan / Zoom / Drag Surface -->
+                  <div class="sg-stage__canvas" role="application" aria-label="Interactive Screengraph canvas" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}
+                    onpointerdown={beginPan} onpointermove={moveCanvasPointer} onpointerup={endCanvasPointer} onpointercancel={endCanvasPointer}>
+                    {@render canvas('stage')}
+                  </div>
+
+                  <!-- Floating CopilotKit Compact Bar -->
+                  <div class="sg-copilot" role="region" aria-label="Screengraph Copilot">
+                    {#if copilotOpen && copilotAnswer}
+                      <div class="sg-copilot__answer">
+                        <div class="sg-copilot__answer-top">
+                          <span class="sg-copilot__tag">QA.army Copilot{copilotAnswer.copilotAction ? ` · ${copilotAnswer.copilotAction}` : ''}</span>
+                          <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close Copilot answer" onclick={() => { copilotOpen = false; }}>×</button>
+                        </div>
+                        <p>{copilotAnswer.summary}</p>
+                        <div class="sg-copilot__cites">
+                          {#each copilotAnswer.citations as cite (cite)}<span>{cite}</span>{/each}
+                        </div>
+                        <div class="sg-copilot__act">
+                          {#if copilotAnswer.askActCost}
+                            <span class="sg-copilot__cost">{copilotAnswer.askActCost}</span>
+                          {/if}
+                          {#if copilotAnswer.actionLabel}
+                            <button type="button" class="sg-lg-btn sg-lg-btn--primary" disabled={copilotBusy} onclick={() => { void runCopilotAction(); }}>
+                              {copilotBusy ? 'Working…' : copilotDraftConfirmed ? '✓ Draft PR #543 Queued (5 Runs)' : copilotAnswer.actionLabel}
+                            </button>
+                          {/if}
+                        </div>
+                      </div>
+                    {/if}
+
+                    <div class="sg-copilot__chips">
+                      {#each COPILOT_SUGGESTIONS as s (s)}
+                        <button type="button" class="sg-lg-btn sg-chip-btn" onclick={() => { void askCopilot(s); }}>{s}</button>
+                      {/each}
+                    </div>
+                    <form class="sg-copilot__form" onsubmit={(e) => { e.preventDefault(); void askCopilot(); }}>
+                      <input type="text" class="sg-copilot__input" bind:value={copilotInput}
+                        placeholder="Ask Copilot about failures, personas, or UI polish…" aria-label="Ask Screengraph Copilot" />
+                      <button type="submit" class="sg-lg-btn sg-copilot__send" disabled={copilotBusy}>{copilotBusy ? '…' : 'Ask'}</button>
+                    </form>
+                  </div>
+                </div>
+
+                {#if asideOpen}
+                  <aside class="sg-aside" aria-live="polite" aria-label="Details">
+                    {#if selected?.kind === 'screen' && nodes.get(selected.id)}
+                      {@render asideScreen(nodes.get(selected.id)!)}
+                    {:else if selected?.kind === 'move'}
+                      {@render asideMove(selected.id)}
+                    {:else}
+                      <p class="sg-muted">Pick a screen or move to inspect its receipt, controls, and Studio polish.</p>
+                    {/if}
+                    <p class="sg-footnote">{FOOTNOTE}</p>
+                  </aside>
+                {/if}
+              </div>
+            {:else if activeProfile}
+              <ScreengraphNodeStudio
+                mode={stageTab === 'studio' ? 'node' : 'intel'}
+                screenId={activeScreenId}
+                screenName={activeScreenInfo?.name ?? 'Screen'}
+                screenshotUrl={urlOf(activeScreenInfo)}
+                profile={activeProfile}
+                {activePersona}
+                {deviceSurface}
+                {cutline}
+                selectedVariantIdx={variantOf(activeScreenId)}
+                primitives={screenPrimitives.get(activeScreenId)}
+                allPrimitives={screenPrimitives}
+                personas={livePersonas}
+                journeys={liveJourneys}
+                v0Screen={activeV0Screen}
+                onSelectPersona={(id) => {
+                  activePersona = id;
+                  timelineStep = 0;
+                }}
+                onSelectSurface={selectSurface}
+                onSelectCutline={(tier) => { cutline = tier; }}
+                onSelectVariant={(idx) => { variantByScreen = { ...variantByScreen, [activeScreenId]: idx }; }}
+                onSelectScreen={jumpToScreen}
+                onWatchJourney={watchJourney}
+              />
+            {/if}
           </div>
+
+          <!-- Compact Bottom Timeline & Zoom Bar -->
+          <footer class="sg-timeline" aria-label="Persona and Build Timeline">
+            <div class="sg-timeline__play">
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Previous step" onclick={() => stepTimeline(-1)}>⏮</button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs sg-watch-btn" onclick={toggleTimelinePlay}>
+                {timelinePlaying ? '⏸ Pause' : '▶ Watch'}
+              </button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Next step" onclick={() => stepTimeline(1)}>⏭</button>
+            </div>
+
+            <div class="sg-timeline__modes" role="group" aria-label="Timeline mode">
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'persona'}
+                onclick={() => { timelineMode = 'persona'; stopTimelinePlay(); }}>Persona</button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'builds'}
+                onclick={() => { timelineMode = 'builds'; stopTimelinePlay(); }}>Builds</button>
+            </div>
+
+            <div class="sg-timeline__scrub">
+              {#if timelineMode === 'persona'}
+                <input type="range" min="0" max={Math.max(0, resolvedHops.length - 1)} bind:value={timelineStep}
+                  oninput={() => { const h = resolvedHops[timelineStep]; if (h) selected = { kind: 'screen', id: h.resolvedScreenId }; }}
+                  aria-label="Scrub persona journey steps" />
+                <span class="sg-timeline__caption">
+                  {#if currentHop}
+                    <strong>{safeTimelineStep + 1}/{resolvedHops.length}</strong>
+                    <span class="sg-hop-name">{currentHop.stepLabel}</span>
+                    {#if currentHop.status === 'failed'}<span class="sg-fail-mark">▲ Fail</span>{/if}
+                  {/if}
+                </span>
+              {:else}
+                <input type="range" min="0" max={Math.max(0, BUILD_REVISIONS.length - 1)} bind:value={buildStep}
+                  aria-label="Scrub build revisions" />
+                <span class="sg-timeline__caption">
+                  <strong>{activeBuild.label}</strong>
+                  <span>· Δ {activeBuild.driftCount} · AR {activeBuild.arScore}</span>
+                </span>
+              {/if}
+            </div>
+
+            <div class="sg-timeline__zoom">
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom out" onclick={() => stepZoom(-0.15)}>−</button>
+              <span class="sg-zoom-readout">{Math.round(scaleOf('stage') * 100)}%</span>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom in" onclick={() => stepZoom(0.15)}>+</button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={fit} aria-pressed={fit} onclick={resetView}>Fit</button>
+            </div>
+          </footer>
+
           {@render journeyList(`sg-stage-journey-${runId}`)}
         </div>
       {/if}
@@ -525,91 +1795,393 @@
 </div>
 
 <style>
+  /* Compact pane preserves square QA.army rules verbatim */
   .sg { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--text); }
   .sg-note { margin: 8px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
   .sg-head { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 4px; }
   .sg-head p { margin: 0; font: 11px var(--font-mono); color: var(--muted); }
-  .sg-open, .sg-fit, .sg-collapse, .sg-action { padding: 6px 10px; background: var(--surface-raised); color: var(--text); font: 600 11px var(--font-mono); cursor: pointer; }
-  .sg-open:hover, .sg-fit:hover, .sg-collapse:hover, .sg-action:hover { color: var(--ink); background: var(--paper-soft); }
+  .sg-open, .sg-action { padding: 6px 10px; background: var(--surface-raised); color: var(--text); font: 600 11px var(--font-mono); cursor: pointer; }
+  .sg-open:hover, .sg-action:hover { color: var(--ink); background: var(--paper-soft); }
   .sg-compact { flex: 1 1 auto; min-height: 140px; overflow: auto hidden; border: 1px solid var(--line-soft); background: var(--stage-canvas); }
   .sg-compact:focus-visible, .sg :global(button:focus-visible) { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+  .sg-stage :global(button:focus-visible) { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
 
-  /* The canvas: an SVG of edges under absolutely placed HTML nodes, scaled from the top left. */
+  /* Canvas geometry & edges */
   .sg-canvas { position: relative; overflow: hidden; }
+  .sg-canvas.is-panning { cursor: grabbing; }
   .sg-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   .sg-edges { position: absolute; inset: 0; overflow: visible; }
   .sg-edges path, .sg-start-line, .sg-legend line { fill: none; stroke: var(--muted); stroke-width: 1.5; }
   .sg-edges path.is-lit { stroke: var(--accent-strong); stroke-width: 2.5; }
   .sg-edges path.is-dim, .sg-edge-label.is-dim, .sg-node.is-dim { opacity: .4; }
-  .sg-edges path.is-playing { stroke: var(--accent-strong); stroke-width: 4; opacity: 1; }
+  .sg-edges path.is-playing { stroke: var(--accent-strong); stroke-width: 3.5; opacity: 1; }
   .sg-edges path.is-selected { stroke: var(--ink); stroke-width: 3; opacity: 1; }
-  .sg-start { position: absolute; transform: translate(-50%, -50%); padding: 4px 10px; border: 1px solid var(--line-soft); background: var(--surface-raised); font: 600 11px var(--font-mono); text-transform: uppercase; }
+  .sg-start { position: absolute; transform: translate(-50%, -50%); padding: 4px 10px; border: 1px solid var(--line-soft); background: var(--surface-raised); font: 600 10.5px var(--font-mono); text-transform: uppercase; }
   .sg-column-head { position: absolute; white-space: nowrap; color: var(--muted); font: 11px var(--font-mono); }
-  .sg-node { position: absolute; box-sizing: border-box; border: 1px solid var(--line-soft); background: var(--surface-raised); transition: opacity .2s; }
-  .sg-node.is-thin { border: 1px dashed var(--muted); }
+
+  /* Compact vs Stage Screen Cards */
+  .sg-node { position: absolute; box-sizing: border-box; border: 1px solid var(--line-soft); background: var(--surface-raised); transition: opacity .2s, box-shadow .2s; }
+  .sg-node--stage {
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--line-soft) 75%, var(--role-accent, #6d71ed) 25%);
+    background: rgba(255, 255, 255, 0.9);
+    box-shadow: 0 6px 20px rgba(15, 16, 30, 0.06);
+    cursor: grab;
+  }
+  .sg-node--stage.is-mobile {
+    border-radius: 16px;
+  }
+  :global(:root[data-theme='dark']) .sg-node--stage { background: rgba(26, 26, 34, 0.92); }
+  .sg-node.is-thin { border-style: dashed; border-color: var(--muted); }
   .sg-node.is-lit { box-shadow: 0 0 0 2px var(--accent); }
-  .sg-node.is-playing { box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px color-mix(in srgb, var(--accent-strong) 45%, transparent); opacity: 1; }
+  .sg-node.is-playing { box-shadow: 0 0 0 2px var(--accent-strong), 0 0 0 6px color-mix(in srgb, var(--accent) 32%, transparent); opacity: 1; }
   .sg .sg-node__button { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; padding: 0; background: transparent; color: var(--text); cursor: pointer; text-align: left; }
+  .sg-node--stage .sg-node__button { padding-bottom: 24px; border-radius: 10px !important; overflow: hidden; }
+  .sg-node--stage.is-mobile .sg-node__button { border-radius: 16px !important; }
   .sg .sg-node__button.is-selected { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
-  .sg-thumb { display: block; width: 100%; height: 260px; background: var(--stage-canvas); overflow: hidden; }
-  .sg-thumb img, .sg-shot img { display: block; width: 100%; height: 100%; object-fit: contain; }
-  .sg-thumb__empty { display: grid; place-items: center; width: 100%; height: 100%; min-height: 96px; color: var(--muted); }
+
+  .sg-node-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    padding: 3px 6px; border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
+    background: rgba(247, 245, 241, 0.78); font: 600 9.5px var(--font-mono);
+    min-height: 24px; box-sizing: border-box;
+  }
+  .sg-node-top__left { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+  .sg-node-step { font: 700 9.5px var(--font-mono); color: var(--ink); white-space: nowrap; }
+  .sg-node-top__marks { display: inline-flex; align-items: center; gap: 2px; min-width: 0; flex-shrink: 0; }
+  .sg-node-top :global(.step-kind-badge) { padding: 2px 4px; font-size: 8.5px; }
+  .sg-node-top :global(.step-kind-badge svg) { width: 13px; height: 13px; flex-basis: 13px; }
+  .sg-node.is-mobile .sg-node-top { padding: 3px 5px; }
+  .sg-node.is-mobile .sg-node-top__marks :global(.step-kind-badge:nth-child(n + 2)) { display: none; }
+  .sg-node-ar { color: #145c36; white-space: nowrap; }
+
+  .sg-thumb { position: relative; display: flex; flex-direction: column; width: 100%; flex: 1 1 auto; min-height: 0; background: var(--stage-canvas); overflow: hidden; }
+  .sg-thumb-chrome {
+    flex: 0 0 auto; height: 14px; padding: 0 6px;
+    display: flex; align-items: center; justify-content: space-between;
+    font: 600 8px var(--font-mono); color: var(--muted);
+    background: rgba(247, 245, 241, 0.88);
+    border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 55%, transparent);
+  }
+  .sg-thumb.is-mobile .sg-thumb-chrome { justify-content: center; background: rgba(242, 240, 236, 0.94); }
+  .sg-thumb img { display: block; width: 100%; flex: 1 1 auto; min-height: 0; object-fit: cover; object-position: top center; }
+  .sg-shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+  .sg-node-seek {
+    position: absolute; right: 5px; bottom: 5px; z-index: 2;
+    padding: 1px 5px; border-radius: 4px;
+    background: rgba(11, 11, 14, 0.78); color: #ffffff;
+    font: 600 8.5px var(--font-mono); pointer-events: none;
+  }
+  .sg-thumb__empty { display: grid; place-items: center; width: 100%; flex: 1 1 auto; min-height: 76px; color: var(--muted); }
   .sg-thumb__empty svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; }
-  .sg-caption { display: block; height: 40px; padding: 4px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px / 32px var(--font-body); }
-  .sg-badge, .sg-stays, .sg-tag--node { position: absolute; left: 4px; padding: 2px 5px; font: 600 10px var(--font-mono); pointer-events: none; }
-  .sg-badge { top: 4px; background: var(--accent); color: var(--ink); }
+  .sg-caption {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    height: 30px; padding: 0 7px; font: 600 11px/1 var(--font-body); color: var(--ink);
+  }
+  .sg-caption__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .sg-node-foot {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 3px;
+    padding: 0 5px; border-top: 1px solid color-mix(in srgb, var(--line-soft) 75%, transparent);
+    background: rgba(255, 255, 255, 0.92); border-radius: 0 0 9px 9px;
+    font: 600 9px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden;
+  }
+  .sg-node.is-mobile .sg-node-foot { font-size: 8px; gap: 2px; padding: 0 4px; border-radius: 0 0 15px 15px; }
+  .sg-node.is-mobile .sg-node-foot .sg-node-ar { display: none; }
+  .sg-node.is-mobile .sg-badge { top: 44px; }
+  .sg-mini-variants { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .sg-ctrl-count { color: var(--text); white-space: nowrap; }
+  .sg-drift-chip { color: #b45309; }
+  .sg-rbac-chip { color: #4338ca; }
+  .sg-code-chip { color: #0f766e; }
+
+  /* Persona Live Thought Bubble anchored above node during replay */
+  .sg-persona-bubble {
+    position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%);
+    width: 218px; padding: 7px 9px; border-radius: 9px;
+    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px);
+    border: 1px solid color-mix(in srgb, var(--p-color, #6d71ed) 48%, var(--line-soft));
+    box-shadow: 0 8px 24px rgba(15, 16, 30, 0.14);
+    z-index: 5; pointer-events: none;
+  }
+  .sg-persona-bubble__head { display: flex; align-items: center; gap: 5px; font-size: 10px; margin-bottom: 3px; }
+  .sg-p-orb { width: 7px; height: 7px; border-radius: 99px; flex-shrink: 0; }
+  .sg-hop-status { margin-left: auto; font: 600 9px var(--font-mono); text-transform: uppercase; color: #145c36; }
+  .sg-hop-status.is-friction { color: #b45309; }
+  .sg-hop-status.is-failed { color: var(--run-failed); }
+  .sg-persona-bubble p { margin: 0; font-size: 10.5px; line-height: 1.3; color: var(--text); }
+
+  .sg-badge, .sg-stays, .sg-tag--node { position: absolute; left: 4px; padding: 2px 5px; font: 600 9.5px var(--font-mono); pointer-events: none; }
+  .sg-badge { top: 28px; background: var(--accent); color: var(--ink); border-radius: 5px; }
   :global(:root[data-theme='dark']) .sg-badge { color: var(--paper); }
-  .sg-tag--node { top: 26px; }
-  .sg-stays { bottom: 44px; background: var(--surface-raised); color: var(--muted); border: 1px solid var(--line-soft); }
+  .sg-tag--node { top: 50px; }
+  .sg-stays { bottom: 60px; left: 6px; background: rgba(255, 255, 255, 0.92); color: var(--muted); border: 1px solid var(--line-soft); border-radius: 5px; }
   .sg-tag { display: inline-block; padding: 1px 5px; border: 1px solid var(--line-soft); background: var(--paper-soft); color: var(--muted); font: 600 10px var(--font-mono); text-transform: uppercase; vertical-align: middle; }
-  .sg .sg-edge-label { position: absolute; transform: translate(-50%, -50%); max-width: 180px; min-height: 0; padding: 2px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface-raised); color: var(--muted); font: 11px var(--font-body); cursor: pointer; }
+  .sg .sg-edge-label {
+    position: absolute; transform: translate(-50%, -50%);
+    display: inline-flex; align-items: center; gap: 4px;
+    max-width: 196px; min-height: 0; padding: 2px 6px 2px 3px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: var(--surface-raised); color: var(--muted); font: 10.5px var(--font-body); cursor: pointer;
+    border-radius: 5px; border: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
+  }
+  .sg .sg-edge-label :global(.step-kind-badge) { padding: 1px 2px; }
+  .sg .sg-edge-label :global(.step-kind-badge svg) { width: 12px; height: 12px; flex-basis: 12px; }
+  .sg .sg-edge-label span:last-child { overflow: hidden; text-overflow: ellipsis; }
   .sg .sg-edge-label.is-lit { color: var(--ink); }
   .sg .sg-edge-label.is-selected { outline: 2px solid var(--accent-strong); outline-offset: 2px; opacity: 1; }
   .sg-end { position: absolute; transform: translateX(-50%); white-space: nowrap; color: var(--muted); font: 600 11px var(--font-mono); }
   .sg-end.is-failed { color: var(--run-failed); }
 
-  /* The stage copies the run popup's box (RunOverlay .run-overlay) and sits over it in the top layer. */
+  /* Slightly-curved Liquid Glass Expanded Stage with Glowing Halo over the Run Page */
   .sg-stage {
-    position: fixed; inset: 0; margin: auto; width: calc(100vw - 64px); max-width: 1920px; height: calc(100dvh - 64px); max-height: none;
-    padding: 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line-soft)); border-radius: 0;
-    background: var(--surface); color: var(--text); box-shadow: none; transition: none;
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: calc(100vw - 40px);
+    max-width: 1680px;
+    height: calc(100dvh - 40px);
+    max-height: none;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--accent-strong) 42%, var(--line-soft));
+    border-radius: 12px;
+    background: rgba(247, 245, 241, 0.92);
+    backdrop-filter: blur(22px) saturate(150%);
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+    color: var(--text);
+    box-shadow: none;
+    transition: none;
   }
-  .sg-stage::backdrop { background: transparent; }
+  :global(:root[data-theme='dark']) .sg-stage {
+    background: rgba(18, 18, 24, 0.94);
+    border-color: rgba(138, 141, 255, 0.36);
+  }
+  .sg-stage::backdrop {
+    background: rgba(247, 245, 241, 0.42);
+    backdrop-filter: blur(4px);
+  }
+  :global(:root[data-theme='dark']) .sg-stage::backdrop {
+    background: rgba(10, 10, 15, 0.56);
+  }
   .sg-stage--halo {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 56px 10px color-mix(in srgb, var(--accent) 26%, transparent), 0 0 140px 40px color-mix(in srgb, var(--accent) 12%, transparent);
+    box-shadow:
+      0 0 0 1px rgba(109, 113, 237, 0.28),
+      0 18px 48px rgba(15, 16, 30, 0.14),
+      0 0 68px 14px rgba(138, 141, 255, 0.36),
+      0 0 160px 44px rgba(138, 141, 255, 0.18);
     transition: box-shadow 360ms ease-out;
   }
   :global(:root[data-theme='dark']) .sg-stage--halo {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 56px 10px color-mix(in srgb, var(--accent) 34%, transparent), 0 0 140px 40px color-mix(in srgb, var(--accent) 16%, transparent);
+    box-shadow:
+      0 0 0 1px rgba(138, 141, 255, 0.32),
+      0 20px 60px rgba(0, 0, 0, 0.55),
+      0 0 72px 14px rgba(138, 141, 255, 0.38),
+      0 0 160px 44px rgba(138, 141, 255, 0.2);
   }
-  .sg-stage__body { position: relative; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
-  .sg-collapse { position: absolute; z-index: 2; right: 14px; top: 17px; }
-  .sg-stage__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding: 14px 120px 12px 20px; border-bottom: 1px solid var(--line-soft); }
-  .sg-stage__head h2 { flex-basis: 100%; margin: 0; font: 700 14px var(--font-body); }
-  .sg-stage__head p { margin: 0; }
-  .sg-fit { margin-left: auto; }
-  .sg-fit[aria-pressed='true'] { outline: 1px solid var(--line-soft); }
-  .sg-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; list-style: none; color: var(--muted); font: 11px var(--font-body); }
-  .sg-legend li { display: inline-flex; align-items: center; gap: 6px; }
-  .sg-legend__frame, .sg-legend__lit { display: inline-block; width: 14px; height: 18px; border: 1px dashed var(--muted); }
-  .sg-legend__lit { border: 1px solid var(--line-soft); box-shadow: 0 0 0 2px var(--accent); }
-  .sg-stage__main { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
-  .sg-stage__canvas { min-width: 0; min-height: 0; overflow: auto; background: radial-gradient(ellipse at 50% 42%, color-mix(in srgb, var(--accent) 10%, var(--surface)) 0%, var(--surface) 68%); }
-  .sg-aside { min-height: 0; overflow: auto; padding: 16px; border-left: 1px solid var(--line-soft); background: var(--surface-raised); font-size: 12px; line-height: 1.5; }
-  .sg-aside h3 { margin: 0 0 6px; font: 700 14px var(--font-body); }
-  .sg-aside h4 { margin: 14px 0 6px; font: 700 11px var(--font-mono); text-transform: uppercase; color: var(--muted); }
+
+  /* Scoped Liquid Glass Button Overrides inside .sg-stage ONLY (does not affect .run-shell outside) */
+  :global(.run-shell) .sg-stage button.sg-lg-btn,
+  .sg-stage button.sg-lg-btn {
+    min-height: 0;
+    border: 1px solid var(--line-soft) !important;
+    border-radius: 7px !important;
+    background: rgba(255, 255, 255, 0.78);
+    color: var(--text);
+    font: 600 11px/1.2 var(--font-body);
+    padding: 5px 10px;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(15, 16, 30, 0.04) !important;
+  }
+  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-lg-btn,
+  :global(:root[data-theme='dark']) .sg-stage button.sg-lg-btn {
+    background: rgba(34, 34, 44, 0.85);
+    border-color: rgba(255, 255, 255, 0.15) !important;
+  }
+  :global(.run-shell) .sg-stage button.sg-lg-btn:hover,
+  .sg-stage button.sg-lg-btn:hover {
+    border-color: var(--accent-strong) !important;
+    background: color-mix(in srgb, var(--accent) 10%, #ffffff);
+  }
+  :global(.run-shell) .sg-stage button.sg-lg-btn.is-active,
+  .sg-stage button.sg-lg-btn.is-active {
+    background: color-mix(in srgb, var(--accent) 16%, #ffffff) !important;
+    border-color: var(--accent-strong) !important;
+    color: var(--ink) !important;
+  }
+  :global(.run-shell) .sg-stage button.sg-lg-btn--primary,
+  .sg-stage button.sg-lg-btn--primary {
+    background: linear-gradient(180deg, #7f83f8, #6367e8) !important;
+    border-color: #5b5fe0 !important;
+    color: #ffffff !important;
+  }
+  :global(.run-shell) .sg-stage button.sg-lg-btn--xs,
+  .sg-stage button.sg-lg-btn--xs { padding: 3px 7px; font-size: 10px; border-radius: 6px !important; }
+  :global(.run-shell) .sg-stage button.sg-mini-step,
+  .sg-stage button.sg-mini-step,
+  :global(.run-shell) .sg-stage button.sg-polish-jump,
+  .sg-stage button.sg-polish-jump { padding: 1px 4px; font-size: 9.5px; border-radius: 5px !important; line-height: 1.1; flex-shrink: 0; }
+  :global(.run-shell) .sg-stage button.sg-polish-jump,
+  .sg-stage button.sg-polish-jump { color: var(--accent-strong); }
+
+  .sg-stage__body { position: relative; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+
+  /* Compact 44px Topbar */
+  .sg-topbar {
+    position: relative; z-index: 40;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 12px; border-bottom: 1px solid var(--line-soft);
+    background: rgba(255, 255, 255, 0.72); backdrop-filter: blur(14px);
+    min-height: 44px; box-sizing: border-box;
+  }
+  :global(:root[data-theme='dark']) .sg-topbar { background: rgba(24, 24, 30, 0.78); }
+  .sg-topbar__left, .sg-topbar__right, .sg-stage-tabs { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .sg-brand-pill { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+  .sg-halo-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--accent-strong); box-shadow: 0 0 10px var(--accent-strong); flex-shrink: 0; }
+  .sg-topbar__title { font: 700 12px var(--font-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px; }
+  .sg-persona-select select {
+    padding: 4px 8px; border: 1px solid var(--line-soft); border-radius: 7px;
+    background: rgba(255, 255, 255, 0.85); color: var(--text); font: 600 11px var(--font-body);
+  }
+  .sg-stage-tabs, .sg-surface-toggle, .sg-source-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(247, 245, 241, 0.85); border: 1px solid var(--line-soft); flex-shrink: 0; }
+  .sg-canvas-meta .sg-step-pill { padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 5px; background: rgba(255, 255, 255, 0.85); font: 600 10px var(--font-mono); color: var(--muted); }
+  .sg-v0-card { margin: 8px 0; padding: 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent-strong) 34%, var(--line-soft)); background: rgba(244, 245, 255, 0.72); display: grid; gap: 4px; }
+  .sg-v0-note { padding: 4px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.86); font-size: 10.5px; color: var(--ink); border: 1px solid var(--line-soft); }
+  :global(.run-shell) .sg-stage button.sg-tab-btn,
+  .sg-stage button.sg-tab-btn { min-height: 26px !important; border: 0 !important; box-shadow: none !important; padding: 4px 10px; border-radius: 6px !important; background: transparent; line-height: 1; }
+
+  /* Sushi Menu Popover */
+  .sg-sushi-wrap { position: relative; }
+  .sg-sushi-menu {
+    position: absolute; right: 0; top: calc(100% + 6px); width: 224px; padding: 10px; z-index: 30;
+    border-radius: 10px; border: 1px solid color-mix(in srgb, var(--accent-strong) 30%, var(--line-soft));
+    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(18px);
+    box-shadow: 0 12px 30px rgba(15, 16, 30, 0.14); display: grid; gap: 7px;
+  }
+  .sg-sushi-title { font: 700 9.5px var(--font-mono); text-transform: uppercase; color: var(--muted); }
+  .sg-sushi-checks { display: grid; gap: 5px; font-size: 11px; }
+  .sg-sushi-checks label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+  .sg-sushi-tiers { display: flex; flex-wrap: wrap; gap: 4px; }
+  :global(.run-shell) .sg-stage button.sg-tier-chip, .sg-stage button.sg-tier-chip { padding: 2px 6px; font-size: 10px; }
+  .sg-sushi-actions { display: flex; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-soft); }
+
+  /* Workspace & Main Graph Split */
+  .sg-stage__workspace { min-height: 0; height: 100%; overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); }
+  .sg-stage__main { height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .sg-stage__main.has-aside { grid-template-columns: minmax(0, 1fr) 296px; }
+  .sg-stage__canvas-wrap { position: relative; height: 100%; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .sg-canvas-meta {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+    padding: 6px 12px; border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
+    background: rgba(255, 255, 255, 0.56); font: 10.5px var(--font-body);
+  }
+  .sg-stage__canvas {
+    width: 100%; height: 100%; min-width: 0; min-height: 180px; overflow: hidden; position: relative; cursor: grab;
+    background:
+      radial-gradient(circle at 50% 42%, rgba(138, 141, 255, 0.14) 0%, rgba(247, 245, 241, 0.92) 72%),
+      radial-gradient(#d8d4cb 1px, transparent 1px);
+    background-size: auto, 18px 18px;
+  }
+
+  /* Legend */
+  .sg-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 0 auto; padding: 0; list-style: none; color: var(--muted); font: 10.5px var(--font-body); }
+  .sg-legend li { display: inline-flex; align-items: center; gap: 5px; }
+  .sg-legend__lit { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line-soft); box-shadow: 0 0 0 2px var(--accent); }
+
+  /* Floating CopilotKit Bar */
+  .sg-copilot {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+    width: min(560px, calc(100% - 24px)); z-index: 15; display: grid; gap: 5px;
+  }
+  .sg-copilot__answer {
+    padding: 9px 11px; border-radius: 10px;
+    background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(18px);
+    border: 1px solid color-mix(in srgb, var(--accent-strong) 36%, var(--line-soft));
+    box-shadow: 0 10px 28px rgba(15, 16, 30, 0.12); display: grid; gap: 6px;
+  }
+  .sg-copilot__answer-top { display: flex; justify-content: space-between; align-items: center; }
+  .sg-copilot__tag { font: 700 10px var(--font-mono); color: var(--accent-strong); text-transform: uppercase; }
+  .sg-copilot__answer p { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--ink); }
+  .sg-copilot__cites { display: flex; flex-wrap: wrap; gap: 4px; }
+  .sg-copilot__cites span { padding: 2px 6px; border-radius: 5px; background: rgba(138, 141, 255, 0.12); font: 600 9.5px var(--font-mono); color: #4338ca; }
+  .sg-copilot__act { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .sg-copilot__cost { font: 600 10px var(--font-mono); color: var(--muted); }
+
+  .sg-copilot__chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+  :global(.run-shell) .sg-stage button.sg-chip-btn,
+  .sg-stage button.sg-chip-btn { padding: 3px 8px; font-size: 10px; border-radius: 8px !important; background: rgba(255, 255, 255, 0.86); }
+  .sg-copilot__form {
+    display: flex; align-items: center; gap: 6px; padding: 4px 5px 4px 10px;
+    border-radius: 9px; background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(16px);
+    border: 1px solid color-mix(in srgb, var(--accent-strong) 30%, var(--line-soft));
+    box-shadow: 0 6px 20px rgba(15, 16, 30, 0.08);
+  }
+  .sg-copilot__input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink); font: 11.5px var(--font-body); outline: none; }
+  :global(.run-shell) .sg-stage button.sg-copilot__send, .sg-stage button.sg-copilot__send { padding: 4px 10px; border-radius: 6px !important; }
+
+  /* Right Inspector */
+  .sg-aside { min-height: 0; overflow: auto; padding: 12px; border-left: 1px solid var(--line-soft); background: rgba(255, 255, 255, 0.84); font-size: 11.5px; line-height: 1.45; }
+  .sg-aside-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sg-aside-prims { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
+  .sg-aside-outcome { display: inline-flex; align-items: center; gap: 4px; font: 700 10px var(--font-mono); color: var(--ink); }
+  .sg-surface-pill { padding: 1px 6px; border: 1px solid var(--line-soft); border-radius: 5px; background: var(--paper-soft); font: 600 9.5px var(--font-mono); color: var(--muted); }
+  .sg-aside-judged { margin: 4px 0; padding: 4px 7px; border-left: 2px solid var(--accent-strong); background: rgba(138, 141, 255, 0.08); font: 500 10px var(--font-mono); color: var(--text); }
+  .sg-aside h3 { margin: 0; font: 700 13px var(--font-body); color: var(--ink); }
+  .sg-aside h4 { margin: 12px 0 5px; font: 700 10px var(--font-mono); text-transform: uppercase; color: var(--muted); }
   .sg-aside a { color: var(--text); }
-  .sg-muted { color: var(--muted); }
-  .sg-shot { margin: 8px 0; height: 260px; background: var(--stage-canvas); border: 1px solid var(--line-soft); }
+  .sg-aside-cta-row { margin: 6px 0 8px; }
+  :global(.run-shell) .sg-stage button.sg-aside-studio-btn, .sg-stage button.sg-aside-studio-btn { width: 100%; justify-content: center; background: color-mix(in srgb, var(--accent) 13%, #fff); border-color: color-mix(in srgb, var(--accent-strong) 40%, var(--line-soft)) !important; color: #3639b5; }
+  .sg-muted { color: var(--muted); margin: 3px 0; }
+  .sg-shot { margin: 8px 0; width: 100%; aspect-ratio: 16 / 9; height: auto; max-height: 180px; background: var(--stage-canvas); border: 1px solid var(--line-soft); border-radius: 7px; overflow: hidden; }
+  .sg-shot.is-mobile { width: 132px; aspect-ratio: 390 / 844; max-height: 286px; margin: 8px auto; border-radius: 14px; border-width: 2px; }
   .sg-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .sg-pair .sg-shot { height: 220px; display: flex; flex-direction: column; }
+  .sg-pair .sg-shot { height: 180px; display: flex; flex-direction: column; }
   .sg-pair .sg-shot img, .sg-pair .sg-shot .sg-thumb__empty { flex: 1; min-height: 0; }
   .sg-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
-  .sg-list button, .sg-pair figcaption button { padding: 4px 6px; background: var(--paper-soft); color: var(--text); font: 12px var(--font-body); text-align: left; cursor: pointer; }
+  .sg-list button, .sg-pair figcaption button { padding: 4px 6px; background: var(--paper-soft); color: var(--text); font: 11px var(--font-body); text-align: left; cursor: pointer; border-radius: 6px; }
   .sg-taking { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .sg-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
-  .sg-chips li { padding: 2px 6px; background: var(--paper-soft); border: 1px solid var(--line-soft); font: 10px var(--font-mono); overflow-wrap: anywhere; }
-  .sg-footnote { margin-top: 20px; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 11px; }
+  .sg-chips li { padding: 2px 6px; background: var(--paper-soft); border: 1px solid var(--line-soft); border-radius: 5px; font: 9.5px var(--font-mono); overflow-wrap: anywhere; }
+  .sg-footnote { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 10.5px; }
+
+  /* Bottom Timeline Bar */
+  .sg-timeline {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-height: 38px; padding: 5px 12px; border-top: 1px solid var(--line-soft);
+    background: rgba(255, 255, 255, 0.82); backdrop-filter: blur(16px); box-sizing: border-box;
+  }
+  .sg-timeline__play, .sg-timeline__modes, .sg-timeline__zoom { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .sg-timeline__scrub { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .sg-timeline__scrub input { flex: 1; min-width: 60px; accent-color: var(--accent-strong); }
+  .sg-timeline__caption { display: inline-flex; align-items: center; gap: 5px; font: 500 10.5px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
+  .sg-fail-mark { padding: 1px 5px; border-radius: 4px; background: rgba(196, 51, 51, 0.14); color: var(--run-failed); font-weight: 700; }
+  .sg-zoom-readout { font: 600 10px var(--font-mono); color: var(--muted); min-width: 34px; text-align: center; }
+
+  /* Mobile (390px / <= 820px) Alignment */
+  @media (max-width: 820px) {
+    .sg-stage { width: calc(100vw - 12px); height: calc(100dvh - 12px); border-radius: 10px; }
+    .sg-topbar { flex-wrap: wrap; padding: 7px 9px; gap: 6px; }
+    .sg-topbar__left { flex: 1 1 auto; min-width: 0; gap: 4px; flex-wrap: wrap; align-items: center; }
+    .sg-topbar__right { gap: 5px; flex-shrink: 0; }
+    .sg-topbar__title { max-width: 82px; font-size: 10px; }
+    :global(.run-shell) .sg-stage button.sg-lg-btn { min-height: 28px !important; }
+    :global(.run-shell) .sg-stage .sg-surface-toggle button.sg-tab-btn { min-height: 24px !important; padding: 3px 7px; font-size: 10px; }
+    :global(.run-shell) .sg-stage button.sg-mini-step,
+    :global(.run-shell) .sg-stage button.sg-polish-jump { min-height: 16px !important; }
+    .sg-persona-select select { max-width: 96px; height: 28px; font-size: 10px; padding: 2px 4px; }
+    .sg-stage-tabs { order: 3; width: 100%; justify-content: space-between; }
+    .sg-stage-tabs button.sg-tab-btn { flex: 1; text-align: center; font-size: 10.5px; }
+    .sg-stage__canvas-wrap { grid-template-rows: minmax(0, 1fr); }
+    .sg-stage__main.has-aside { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 210px; }
+    .sg-aside { border-left: 0; border-top: 1px solid var(--line-soft); padding: 10px; }
+    .sg-canvas-meta { display: none; }
+    .sg-copilot__chips { display: none; }
+    .sg-copilot { width: calc(100% - 16px); bottom: 8px; }
+    .sg-timeline { flex-wrap: wrap; padding: 6px 8px; gap: 6px; }
+    .sg-timeline__scrub { order: 4; width: 100%; }
+    .sg-timeline__zoom { margin-left: auto; }
+  }
 
   @media (prefers-reduced-motion: reduce) {
     .sg-stage--halo, .sg-node { transition: none; }

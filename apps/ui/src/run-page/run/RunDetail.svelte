@@ -492,7 +492,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     .run-workbench { overflow: visible; }
     .run-transcript-pane, .run-visual-pane, .run-summary-pane, .run-screengraph-pane { height: auto; }
     .run-workbench > :global(.run-split) > :global(.run-split__pane:last-child) { order: -1; }
-    .run-screengraph-pane, :global(.run-split__pane:has(> .run-screengraph-pane)) { display: none; }
+    .run-screengraph-pane { border-top: 1px solid var(--line-soft); }
   }
 
   .run-title-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
