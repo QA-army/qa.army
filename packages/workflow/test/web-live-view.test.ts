@@ -8,6 +8,7 @@ import { deflateSync } from 'node:zlib';
 import { HybridBrowserFarm } from '../src/devices/hybrid-browser/farm.ts';
 import { previewBuild } from '../src/devices/local-chromium/farm.ts';
 import type { RunJob } from '../src/runs/engine.ts';
+import { screenshotReplayFilter } from '../src/runs/web-viewport.ts';
 import { LocalEvidenceStore, MemoryEvidenceStore } from '../src/runs/evidence.ts';
 import { startDirLiveFrameForwarder, startPageLiveFramePublisher } from '../src/runs/live-frame.ts';
 import { attachLiveFrameCapture } from '../e2e/web/lib/live-frame-capture.ts';
@@ -38,7 +39,7 @@ function pngAt(width: number, height: number, fill = 0): Buffer {
   ]);
 }
 
-function makeJob(runId: string): RunJob {
+function makeJob(runId: string, viewport: { width: number; height: number } = { width: 1440, height: 900 }): RunJob {
   return {
     runId,
     teamId: 'wsp_11111111111111111111111111111111',
@@ -50,6 +51,7 @@ function makeJob(runId: string): RunJob {
     deviceModel: 'desktop',
     executionMode: 'fast',
     targetUrl: 'https://example.test/',
+    viewport,
   };
 }
 
@@ -85,22 +87,31 @@ test('HybridBrowserFarm propagates liveView metadata for local and ODR cloud bro
       }) as never,
     });
 
-    const localJob = makeJob('run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    const localJob = makeJob('run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', { width: 1440, height: 900 });
     const localSession = await farm.prepare(localJob, previewBuild(localJob));
     assert.deepEqual(localSession.liveView, {
       provider: 'local-chromium',
-      viewport: { width: 1280, height: 720 },
+      viewport: { width: 1440, height: 900 },
     });
+    assert.equal(localSession.env.QAARMY_VIEWPORT, '1440x900');
 
     for (const provider of providers) {
-      const odrJob = makeJob(`run_${provider.slice(0, 2).padEnd(32, 'b')}`);
+      const odrJob = makeJob(`run_${provider.slice(0, 2).padEnd(32, 'b')}`, { width: 1440, height: 900 });
       const session = await farm.prepare(odrJob, previewBuild(odrJob));
       assert.equal(session.liveView?.provider, provider);
+      assert.deepEqual(session.liveView?.viewport, { width: 1440, height: 900 });
+      assert.equal(session.env.QAARMY_VIEWPORT, '1440x900');
       assert.ok(session.liveView?.url?.includes(`https://live.${provider}.example/`));
       assert.ok(session.liveView?.sessionId);
       await farm.sweep(odrJob.runId);
     }
     await farm.sweep(localJob.runId);
+
+    const phoneJob = makeJob('run_cccccccccccccccccccccccccccccccc', { width: 390, height: 844 });
+    const phoneSession = await farm.prepare(phoneJob, previewBuild(phoneJob));
+    assert.deepEqual(phoneSession.liveView?.viewport, { width: 390, height: 844 });
+    assert.equal(phoneSession.env.QAARMY_VIEWPORT, '390x844');
+    await farm.sweep(phoneJob.runId);
 
     for (const line of logs) {
       assert.equal(line.includes('secret-'), false, 'must never log liveViewUrl bearer tokens');
@@ -140,8 +151,29 @@ test('attachLiveFrameCapture captures CDP screencast PNGs, supports screenshot f
       outputDir: dir,
       minIntervalMs: 0,
       fallbackDelayMs: 5_000,
+      env: { QAARMY_VIEWPORT: '1440x900' },
     });
     assert.equal(sent[0]?.method, 'Page.startScreencast');
+    assert.equal(sent[0]?.params?.maxWidth, 1440);
+    assert.equal(sent[0]?.params?.maxHeight, 900);
+    const phoneSent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    await attachLiveFrameCapture({
+      async newCDPSession() {
+        return {
+          on() {},
+          async send(method: string, params?: Record<string, unknown>) {
+            phoneSent.push({ method, params });
+          },
+          async detach() {},
+        };
+      },
+    } as never, {} as never, {
+      outputDir: join(dir, 'phone'),
+      fallbackDelayMs: 5_000,
+      env: { QAARMY_VIEWPORT: '390x844' },
+    });
+    assert.equal(phoneSent[0]?.params?.maxWidth, 390);
+    assert.equal(phoneSent[0]?.params?.maxHeight, 844);
     listeners.get('Page.screencastFrame')?.({ sessionId: 42, data: png1.toString('base64') });
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(sent.some((m) => m.method === 'Page.screencastFrameAck' && m.params?.sessionId === 42));
@@ -177,6 +209,17 @@ test('attachLiveFrameCapture captures CDP screencast PNGs, supports screenshot f
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('screenshot replay filter uses the RunJob viewport', () => {
+  assert.equal(
+    screenshotReplayFilter({ width: 1440, height: 900 }),
+    'scale=1440:900:force_original_aspect_ratio=decrease,pad=1440:900:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p',
+  );
+  assert.equal(
+    screenshotReplayFilter({ width: 390, height: 844 }),
+    'scale=390:844:force_original_aspect_ratio=decrease,pad=390:844:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p',
+  );
 });
 
 test('MemoryEvidenceStore and LocalEvidenceStore isolate live frames/capabilities from finalized list()', async () => {

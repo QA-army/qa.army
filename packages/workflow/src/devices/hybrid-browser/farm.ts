@@ -21,6 +21,7 @@ import {
 } from '@qa-army/runner/odr-cloud-pool';
 import type { FetchedBuild } from '../../qa-army/builds.ts';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
+import { viewportFromRunJob, webViewportEnv } from '../../runs/web-viewport.ts';
 import type { EvidenceStore } from '../../runs/evidence.ts';
 import type { DeviceFarm, FarmCollectInput, FarmDevice, FarmSession } from '../farm.ts';
 import {
@@ -406,9 +407,15 @@ export class HybridBrowserFarm implements DeviceFarm {
           localCapacity: this.localCapacity,
           decisionMs: Date.now() - decisionStartMs,
         }));
+        const viewport = viewportFromRunJob(job);
         return {
           ...session,
-          liveView: session.liveView ?? { provider: 'local-chromium', viewport: { width: 1280, height: 720 } },
+          env: viewport ? { ...session.env, QAARMY_VIEWPORT: webViewportEnv(viewport) } : session.env,
+          liveView: {
+            provider: 'local-chromium',
+            ...session.liveView,
+            ...(viewport ? { viewport } : {}),
+          },
         };
       } catch (error) {
         this.#localActive.delete(job.runId);
@@ -471,11 +478,13 @@ export class HybridBrowserFarm implements DeviceFarm {
         acquired.provider === 'hyperbrowser' || acquired.provider === 'kernel' || acquired.provider === 'browserbase' || acquired.provider === 'steel'
           ? acquired.provider
           : 'local-chromium';
+      const viewport = viewportFromRunJob(job);
       return {
         target: WEB_TARGET,
         env: {
           QAARMY_TARGET_URL: job.targetUrl,
           QAARMY_CDP_ENDPOINT: acquired.lease.cdpEndpoint,
+          ...(viewport ? { QAARMY_VIEWPORT: webViewportEnv(viewport) } : {}),
           ...(bypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: bypassSecret } : {}),
         },
         device,
@@ -484,7 +493,7 @@ export class HybridBrowserFarm implements DeviceFarm {
           provider: liveProvider,
           sessionId: acquired.lease.id,
           ...(acquired.liveViewUrl ? { url: acquired.liveViewUrl } : {}),
-          viewport: { width: 1280, height: 720 },
+          ...(viewport ? { viewport } : {}),
         },
       };
     } catch (error) {

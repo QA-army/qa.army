@@ -17,6 +17,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { FetchedBuild } from '../../qa-army/builds.ts';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
+import { screenshotReplayFilter, viewportFromRunJob, webViewportEnv } from '../../runs/web-viewport.ts';
 import type { EvidenceStore } from '../../runs/evidence.ts';
 import { VIDEO_FILE } from '../../runs/e2e/evidence.ts';
 import type { SpawnRunner } from '../../runs/e2e/suite-engine.ts';
@@ -133,10 +134,12 @@ export class LocalChromiumFarm implements DeviceFarm {
       targetUrl: job.targetUrl,
     });
     const device: FarmDevice = { provider: 'e2e web (Playwright Chromium)', name: 'Chromium', os: `${platform()} ${arch()}`, kind: 'real' };
+    const viewport = viewportFromRunJob(job);
     return {
       target: WEB_TARGET,
       env: {
         QAARMY_TARGET_URL: job.targetUrl,
+        ...(viewport ? { QAARMY_VIEWPORT: webViewportEnv(viewport) } : {}),
         ...(bypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: bypassSecret } : {}),
       },
       device,
@@ -237,7 +240,7 @@ export class LocalChromiumFarm implements DeviceFarm {
           '-i',
           concatFile,
           '-vf',
-          'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p',
+          screenshotReplayFilter(viewportFromRunJob(job)),
           '-c:v',
           'libx264',
           '-pix_fmt',

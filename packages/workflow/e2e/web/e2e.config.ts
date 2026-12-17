@@ -10,6 +10,7 @@ import { surfaceOf, web } from '@e2e-dev/web';
 import { qaArmyAgent, qaArmyFastAgent } from './lib/agent.ts';
 import { setActiveWebSurface } from './lib/live-frame-capture.ts';
 import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
+import { viewportFromJobEnv } from './lib/run-job-viewport.ts';
 
 /** The e2e target the local Chromium farm hands the engine (FarmSession.target). */
 const WEB_TARGET = 'web-chromium';
@@ -43,7 +44,16 @@ const secrets: Record<string, string> = {
   ...(cdpEndpoint ? { 'qaarmy-cdp-endpoint': cdpEndpoint } : {}),
 };
 
-const webEngine = web(Object.keys(webOptions).length > 0 ? webOptions : undefined);
+const rawRunViewport = process.env.QAARMY_VIEWPORT;
+const runViewport = viewportFromJobEnv(rawRunViewport);
+if (rawRunViewport && !runViewport) {
+  throw new Error(`QAARMY_VIEWPORT ${rawRunViewport} is not a RunJob viewport`);
+}
+const engineOptions = {
+  ...webOptions,
+  ...(runViewport ? { viewport: runViewport } : {}),
+};
+const webEngine = web(Object.keys(engineOptions).length > 0 ? engineOptions : undefined);
 setActiveWebSurface(() => surfaceOf(webEngine));
 
 export default {

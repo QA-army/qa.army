@@ -33,14 +33,14 @@ export async function publishSessionLiveCapability(
   session: Pick<FarmSession, 'liveView'>,
 ): Promise<void> {
   const live = session.liveView;
-  if (!live?.url || live.provider === 'local-chromium' || !evidence.putLiveCapability) return;
+  if (!live?.url || live.provider === 'local-chromium' || !evidence.putLiveCapability || !live.viewport) return;
   await evidence
     .putLiveCapability(job.teamId, job.runId, {
       attempt: context.attempt ?? 1,
       provider: live.provider,
       sessionId: live.sessionId ?? job.runId,
       url: live.url,
-      viewport: live.viewport ?? { width: 1280, height: 720 },
+      viewport: live.viewport,
       expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
     })
     .catch(() => {});
@@ -174,8 +174,8 @@ export async function startPageLiveFramePublisher(options: {
     teamId,
     runId,
     attempt,
-    maxWidth = 1440,
-    maxHeight = 900,
+    maxWidth,
+    maxHeight,
     minIntervalMs = 750,
     fallbackDelayMs = 2_500,
     fallbackIntervalMs = 1_000,
@@ -279,8 +279,7 @@ export async function startPageLiveFramePublisher(options: {
       });
       await cdpSession.send('Page.startScreencast', {
         format: 'png',
-        maxWidth,
-        maxHeight,
+        ...(maxWidth !== undefined && maxHeight !== undefined ? { maxWidth, maxHeight } : {}),
         everyNthFrame: 2,
       });
       fallbackDelayTimer = setTimeout(() => {
