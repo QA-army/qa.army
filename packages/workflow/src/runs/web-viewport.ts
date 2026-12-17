@@ -4,8 +4,9 @@ export function viewportFromRunJob(job: {
 }): { readonly width: number; readonly height: number } | undefined {
   const width = job.viewport?.width;
   const height = job.viewport?.height;
+  if (typeof width !== 'number' || typeof height !== 'number') return undefined;
   if (!Number.isInteger(width) || !Number.isInteger(height)) return undefined;
-  if (width! < 320 || width! > 3840 || height! < 320 || height! > 2160) return undefined;
+  if (width < 320 || width > 3840 || height < 320 || height > 2160) return undefined;
   return { width, height };
 }
 
