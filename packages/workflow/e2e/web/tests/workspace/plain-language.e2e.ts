@@ -40,6 +40,8 @@ import {
   resolveHandoffUrlTemplate,
   upsertLedgerSnapshot,
   validateHandoffOutputValues,
+  verifySessionIdentityMatches,
+  type SessionIdentitySnapshot,
   type VerifiedHandoffContext,
 } from '../../lib/handoff-fixture.ts';
 
@@ -129,6 +131,45 @@ async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 
         'Log in: on the login screen (open it first if not already visible), enter the email {email} and enter the password {password} (continuing after email if it is a two-step form), then submit the sign-in form once. Do not wait in a loop if the button says "Signing in…": finish as soon as the sign-in form has been submitted or the login screen is gone.',
         { params: { email, password: secrets.get('qaarmy-user-password') } },
       );
+      return;
+    }
+    case 'signup': {
+      if (step.selector) {
+        await browser.locator(step.selector).tap();
+        return;
+      }
+      const email = process.env.QAARMY_USER_EMAIL;
+      const password = process.env.QAARMY_USER_PASSWORD;
+      if (email && password) {
+        await agent.act(`${step.title} using email {email} and password {password}.`, {
+          params: { email, password: secrets.get('qaarmy-user-password') },
+        });
+      } else {
+        await agent.act(step.title);
+      }
+      return;
+    }
+    case 'verify_otp': {
+      if (step.selector) {
+        await browser.locator(step.selector).tap();
+        return;
+      }
+      const otp = process.env.QAARMY_USER_OTP;
+      if (otp) {
+        await agent.act(`${step.title} using passcode {otp}.`, {
+          params: { otp: secrets.get('qaarmy-user-otp') },
+        });
+      } else {
+        await agent.act(step.title);
+      }
+      return;
+    }
+    case 'verify_link': {
+      if (step.selector) {
+        await browser.locator(step.selector).tap();
+        return;
+      }
+      await agent.act(step.title);
       return;
     }
   }
@@ -242,6 +283,173 @@ if (plan && plan.stepHandoff) {
   const handoffTest = test.extend<{ handoff: VerifiedHandoffContext }>({
     handoff: async ({ app, agent, browser, request }, use) => {
       const creationIntentId = intentIdFor(sh.runId, sh.attemptNo, sh.mappingId);
+      const activeSurface = getActiveWebSurface();
+      const resolvePage = () => {
+        try {
+          return activeSurface?.page();
+        } catch {
+          return undefined;
+        }
+      };
+      const resolveContext = () => {
+        const fromBrowser = maybePlaywrightContext(browser) as { clearCookies?: () => Promise<void> } | undefined;
+        if (fromBrowser) return fromBrowser;
+        try {
+          return activeSurface?.context();
+        } catch {
+          return undefined;
+        }
+      };
+
+      // Mode C: Session-identity-verified auth continuation (never treats "URL != /login" alone as signed-in).
+      let resolvedAuthContinuation: VerifiedHandoffContext['authContinuation'] | undefined;
+      if (sh.authContinuation) {
+        const ac = sh.authContinuation;
+        await app.open();
+        const page = resolvePage() as {
+          url?: () => string;
+          evaluate?: <T, Arg>(fn: (arg: Arg) => Promise<T> | T, arg: Arg) => Promise<T>;
+        } | undefined;
+        const currentUrl = (typeof page?.url === 'function' ? page.url() : undefined)
+          ?? (await safeObservedUrl(browser))
+          ?? process.env.QAARMY_TARGET_URL
+          ?? '';
+
+        let apiSnapshot: { authenticated?: boolean; signedIn?: boolean; origin?: string | null; accountId?: string | null; userId?: string | null; role?: string | null; userHint?: string | null } | null = null;
+        if (ac.sessionVerifyUrl && typeof page?.evaluate === 'function') {
+          apiSnapshot = await page.evaluate(async (verifyPath: string) => {
+            try {
+              const res = await fetch(verifyPath, { credentials: 'include' });
+              if (!res.ok) return { authenticated: false };
+              const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+              if (!data) return { authenticated: false };
+              return {
+                authenticated: data.authenticated === true || data.signedIn === true,
+                origin: typeof data.origin === 'string' ? data.origin : window.location.origin,
+                accountId: typeof data.accountId === 'string' ? data.accountId : (typeof data.userId === 'string' ? data.userId : null),
+                role: typeof data.role === 'string' ? data.role : null,
+                userHint: typeof data.userHint === 'string' ? data.userHint : null,
+              };
+            } catch {
+              return { authenticated: false };
+            }
+          }, ac.sessionVerifyUrl).catch(() => ({ authenticated: false }));
+        }
+
+        let hasExpectedSelector = false;
+        if (ac.expectedAuthenticatedSelector) {
+          hasExpectedSelector = await browser.locator(ac.expectedAuthenticatedSelector).isVisible().catch(() => false);
+        }
+
+        const snapshot: SessionIdentitySnapshot = {
+          currentUrl,
+          authenticated: Boolean(apiSnapshot?.authenticated || apiSnapshot?.signedIn || (!ac.sessionVerifyUrl && hasExpectedSelector)),
+          origin: apiSnapshot?.origin ?? null,
+          accountId: apiSnapshot?.accountId ?? null,
+          role: apiSnapshot?.role ?? null,
+          userHint: apiSnapshot?.userHint ?? null,
+          hasExpectedSelector,
+        };
+        const identityMatch = verifySessionIdentityMatches({
+          requiredOrigin: ac.requiredOrigin,
+          requiredAccountId: ac.requiredAccountId,
+          requiredAccountRole: ac.requiredAccountRole,
+          requiredUserHint: ac.requiredUserHint,
+          requiresIdentityCheck: Boolean(ac.sessionVerifyUrl || ac.expectedAuthenticatedSelector),
+          snapshot,
+        });
+
+        if (ac.strategy === 'REUSE_SESSION_IF_SIGNED_IN' && identityMatch.matches) {
+          resolvedAuthContinuation = {
+            strategy: ac.strategy,
+            status: 'REUSED_EXISTING_AUTH_STATE',
+            verifiedOrigin: ac.requiredOrigin,
+            verifiedAccountId: ac.requiredAccountId ?? null,
+            verifiedAccountRole: ac.requiredAccountRole ?? null,
+            skippedPrefixStepOrdinals: ac.skipPrefixStepOrdinals,
+            resetBeforeAuthPrefix: false,
+          };
+        } else {
+          // Signed out or identity mismatch: reset cookies/storage cleanly before executing auth prefix once.
+          const needsReset = Boolean(snapshot.authenticated) || (snapshot.origin !== null && snapshot.origin !== ac.requiredOrigin);
+          if (needsReset) {
+            const ctx = resolveContext() as { clearCookies?: () => Promise<void> } | undefined;
+            if (typeof ctx?.clearCookies === 'function') {
+              await ctx.clearCookies();
+            }
+            if (typeof page?.evaluate === 'function') {
+              await page.evaluate(() => {
+                try {
+                  localStorage.clear();
+                  sessionStorage.clear();
+                } catch {
+                  // Ignore storage access errors on opaque origins.
+                }
+              }).catch(() => {});
+            }
+            await app.open();
+          }
+
+          if (ac.authPrefixSteps && ac.authPrefixSteps.length > 0) {
+            await test.step(`Used ${sh.sourceTestName} auth prefix`, async () => {
+              for (const [idx, step] of ac.authPrefixSteps!.entries()) {
+                const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
+                await runStep(step, { app, agent, browser }, `auth-prefix-${idx + 1}-${words}`);
+              }
+            });
+          }
+
+          resolvedAuthContinuation = {
+            strategy: ac.strategy,
+            status: 'EXECUTED_AUTH_PREFIX',
+            verifiedOrigin: ac.requiredOrigin,
+            verifiedAccountId: ac.requiredAccountId ?? null,
+            verifiedAccountRole: ac.requiredAccountRole ?? null,
+            skippedPrefixStepOrdinals: ac.skipPrefixStepOrdinals,
+            resetBeforeAuthPrefix: needsReset,
+          };
+        }
+
+        // Pure auth-continuation handoff without entity creation/probe: preserve cookies/storage in same context.
+        if (!sh.existingStateProbe && sh.sourceSteps.length === 0) {
+          const authOutputs = validateHandoffOutputValues({
+            authState: resolvedAuthContinuation.status,
+            verifiedOrigin: resolvedAuthContinuation.verifiedOrigin,
+            ...(resolvedAuthContinuation.verifiedAccountId ? { accountId: resolvedAuthContinuation.verifiedAccountId } : {}),
+            ...(resolvedAuthContinuation.verifiedAccountRole ? { accountRole: resolvedAuthContinuation.verifiedAccountRole } : {}),
+          });
+          const continuationToken = continuationTokenFor(creationIntentId, resolvedAuthContinuation.verifiedOrigin);
+          const ledgerMode = resolvedAuthContinuation.status === 'REUSED_EXISTING_AUTH_STATE'
+            ? 'REUSED_EXISTING_STATE'
+            : 'EXECUTED_SOURCE_PREFIX';
+          upsertLedgerSnapshot(sh.ledgerFile, {
+            runId: sh.runId,
+            attemptNo: sh.attemptNo,
+            mappingId: sh.mappingId,
+            mode: ledgerMode,
+            creationIntentId,
+            provisionalEntityId: null,
+            ownershipConfirmedAt: null,
+            verifiedOutputs: authOutputs,
+            continuationToken,
+            continuationDispatchedCount: 1,
+            cleanupOwnerRunId: sh.runId,
+            cleanupStatus: 'NOT_NEEDED',
+            authContinuationStatus: resolvedAuthContinuation.status,
+            resetBeforeAuthPrefix: resolvedAuthContinuation.resetBeforeAuthPrefix,
+            updatedAt: new Date().toISOString(),
+          });
+          await use({
+            mode: ledgerMode,
+            outputs: authOutputs,
+            creationIntentId,
+            continuationToken,
+            cleanupOwnerRunId: sh.runId,
+            authContinuation: resolvedAuthContinuation,
+          });
+          return;
+        }
+      }
 
       // Mode A: verify whether compatible state already exists on the current target before mutating anything.
       if (sh.allowExistingStateReuse && sh.existingStateProbe) {
@@ -285,6 +493,7 @@ if (plan && plan.stepHandoff) {
               creationIntentId,
               continuationToken,
               cleanupOwnerRunId: sh.runId,
+              ...(resolvedAuthContinuation ? { authContinuation: resolvedAuthContinuation } : {}),
             });
             return;
           }
@@ -383,6 +592,7 @@ if (plan && plan.stepHandoff) {
           creationIntentId,
           continuationToken,
           cleanupOwnerRunId: sh.runId,
+          ...(resolvedAuthContinuation ? { authContinuation: resolvedAuthContinuation } : {}),
         });
       } finally {
         if (ownershipConfirmed && sh.cleanupDelete) {
@@ -422,7 +632,15 @@ if (plan && plan.stepHandoff) {
     `plain-language ${plan.key}`,
     { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) },
     async ({ app, agent, browser, handoff }) => {
-      const steps = plan.steps.map((rawStep) => ({ ...rawStep, title: resolveHandoffText(rawStep.title, handoff.outputs) }));
+      const authStatus = handoff.authContinuation?.status;
+      const skipOrdinals =
+        authStatus === 'REUSED_EXISTING_AUTH_STATE' || authStatus === 'EXECUTED_AUTH_PREFIX'
+          ? new Set(handoff.authContinuation?.skippedPrefixStepOrdinals ?? [])
+          : null;
+      const activeSteps = skipOrdinals
+        ? plan.steps.filter((_, idx) => !skipOrdinals.has(idx + 1))
+        : plan.steps;
+      const steps = activeSteps.map((rawStep) => ({ ...rawStep, title: resolveHandoffText(rawStep.title, handoff.outputs) }));
       await executePlanSteps(steps, { app, agent, browser }, plan);
     },
   );

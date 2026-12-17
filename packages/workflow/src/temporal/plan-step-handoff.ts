@@ -22,7 +22,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
 
 export const FORBIDDEN_SECRET_OUTPUT_PATTERN =
-  /(?:password|passwd|secret|token|cookie|otp|passcode|authorization|api[_-]?key|session|bearer|private[_-]?key|credential)/i;
+  /(?:password|passwd|secret|token|cookie|cookies|otp|passcode|authorization|api[_-]?key|session|bearer|private[_-]?key|credential|storage[_-]?state|disposable[_-]?inbox)/i;
 
 const SAFE_OUTPUT_NAME_PATTERN = /^[a-z][a-zA-Z0-9_]{0,63}$/;
 const SAFE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;

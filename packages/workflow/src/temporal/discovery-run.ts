@@ -2,7 +2,12 @@
 // under the strict 4-activity contract (acquireOdrSession -> executeExploreOrScout ->
 // persistDiscoveryArtifacts + keepScreengraph + placeOnAppMap -> releaseOdrSession in non-cancellable finally).
 import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
-import { CancellationScope, isCancellation, proxyActivities } from '@temporalio/workflow';
+import { CancellationScope, isCancellation, ParentClosePolicy, patched, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
+import {
+  INTENT_SYNTHESIS_WORKFLOW_TYPE,
+  intentSynthesisWorkflowId,
+  type IntentSynthesisTriggerInput,
+} from './intent-synthesis.ts';
 import { CONTROL_QUEUE, SOLDIER_QUEUE, dedicatedSoldierQueue } from './shared.ts';
 
 export type ExploreSafetyMode = 'read-only' | 'guarded';
@@ -181,6 +186,30 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
       projectId: input.projectId,
       result,
     });
+    if (patched('intent-synthesis-trigger-v1')) {
+      const synthInput: IntentSynthesisTriggerInput = {
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        trigger: 'DISCOVERY_COMPLETED',
+        sourceRef: {
+          exploreRunId: input.exploreRunId,
+          screensPlaced: result.screensPlaced,
+          newScreens: result.newScreens,
+        },
+      };
+      try {
+        await startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
+          workflowId: intentSynthesisWorkflowId(input.projectId),
+          taskQueue: CONTROL_QUEUE,
+          args: [synthInput],
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+        });
+      } catch (err) {
+        if (isCancellation(err)) throw err;
+        // Fail open: synthesis is debounced/deduplicated per project and must never break discovery.
+      }
+    }
     return result;
   } catch (err) {
     releaseOutcome = isCancellation(err) ? 'cancelled' : 'failed';

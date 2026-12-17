@@ -20,8 +20,10 @@ import { type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
 import type { VisionMode } from 'e2e';
 import { recordJudgedFrames } from './judged.ts';
 
+export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
+
 export interface PlainStep {
-  type: 'act' | 'assert' | 'login' | 'screenshot';
+  type: PlainStepType;
   title: string;
   /** One of the project's setup steps: its failure is the run's, not the product's. */
   setup?: boolean;
@@ -29,6 +31,21 @@ export interface PlainStep {
   evidence?: { dom: boolean; explore?: boolean };
   /** Optional deterministic selector hook used by offline CI verification without external LLM calls. */
   selector?: string;
+}
+
+export type WebPlanCapturePolicy = 'STANDARD' | 'SANITIZED_FULL_CHROME' | 'ENTIRE_ATTEMPT_NO_VIDEO';
+
+export interface WebPlanAuthContinuation {
+  strategy: 'REUSE_SESSION_IF_SIGNED_IN' | 'CONTINUE_IN_SAME_CONTEXT';
+  requiredOrigin: string;
+  requiredAccountId?: string | null;
+  requiredAccountRole?: string | null;
+  requiredUserHint?: string | null;
+  skipPrefixStepOrdinals: readonly number[];
+  authPrefixSteps?: readonly PlainStep[];
+  sessionVerifyUrl?: string;
+  expectedAuthenticatedSelector?: string;
+  capturePolicy?: WebPlanCapturePolicy;
 }
 
 /**
@@ -69,6 +86,10 @@ export interface WebPlanStepHandoff {
     headers?: Record<string, string>;
   };
   ledgerFile?: string;
+  handoffMode?: 'NONE' | 'REUSED_EXISTING_STATE' | 'EXECUTED_SOURCE_PREFIX' | 'AUTH_CONTINUATION';
+  skippedPrefixHash?: string;
+  capturePolicy?: WebPlanCapturePolicy;
+  authContinuation?: WebPlanAuthContinuation;
 }
 
 export interface Plan {
@@ -77,6 +98,7 @@ export interface Plan {
   steps: PlainStep[];
   projectId?: string;
   continueOnAssertionFailure?: boolean;
+  capturePolicy?: WebPlanCapturePolicy;
   stepHandoff?: WebPlanStepHandoff;
 }
 

@@ -19,14 +19,17 @@ import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-
 import type { DiscoveryExecutionResult, DiscoveryRunInput, DiscoveryRunWorkflow, ExploreFindingRecord, ObservedExploreStep } from './discovery-run.ts';
 import { baseVerificationId, type DynamicSubject, type DynamicValidation, validateDynamic } from './dynamic-validation.ts';
 import type { PrCheckActivities } from './pr-check-activities.ts';
-import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, PRIORITY, PRCHECK_DYNAMIC_EXPLORE_PATCH, PRCHECK_HERMES_CONTROL_QUEUE_PATCH, PRCHECK_HERMES_PLAN_FALLBACK_PATCH, PRCHECK_HERMES_PLAN_PATCH, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
+import type { PrCheckSelectionInput, PrCheckSelectionResult, PrCheckSelectionWorkflow } from './pr-check-selection.ts';
+import { INTENT_SYNTHESIS_WORKFLOW_TYPE, intentSynthesisWorkflowId, type IntentScreengraphSynthesisWorkflow, type IntentSynthesisTriggerInput } from './intent-synthesis.ts';
+import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, PRIORITY, PRCHECK_DYNAMIC_EXPLORE_PATCH, PRCHECK_HERMES_CONTROL_QUEUE_PATCH, PRCHECK_HERMES_PLAN_FALLBACK_PATCH, PRCHECK_HERMES_PLAN_PATCH, PRCHECK_SELECTION_WORKFLOW_PATCH, PR_CHECK_SELECTION_WORKFLOW_TYPE, type PrCheckSelectionConfig, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
 import { type PrCheckFixLink, requestVerifiedFixes, type VerifiedFixOptIn } from './verified-fix-trigger.ts';
 import type { testRunWorkflow } from './workflows.ts';
 
 export const PR_CHECK_WORKFLOW_TYPE = 'prCheckWorkflow';
+const PRCHECK_INTENT_SYNTHESIS_PATCH = 'prcheck-intent-synthesis-v1';
 
-/** The most children one check may start in this release (the sprint's concurrency cap). */
-export const PR_CHECK_MAX_TESTS = 25;
+/** The most children one check may start in this release (50 regression + 10 dynamic + 10 differential base + 5 explore). */
+export const PR_CHECK_MAX_TESTS = 75;
 
 export type Coverage = 'regression' | 'dynamic';
 
@@ -106,6 +109,8 @@ export interface PrCheckInput {
   planInWorkflow?: boolean;
   /** Optional pre-supplied goal-directed explore charters (behind PRCHECK_DYNAMIC_EXPLORE_PATCH). */
   exploreGoals?: PrCheckExploreGoal[];
+  /** Intelligent regression + dynamic selection config for PrCheckSelectionWorkflow. */
+  selectionConfig?: PrCheckSelectionConfig;
 }
 
 /** A repeat delivery of the event that started the check (Signal-With-Start). */
@@ -388,27 +393,58 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
     };
   };
 
-  // ADR-007 Seam: Seat 4's planPrCheck activity runs selection inside the parent when requested.
+  // ADR-007 Seam: Seat 4's planPrCheck activity or dedicated PrCheckSelectionWorkflow child runs selection inside the parent when requested.
   if (input.planInWorkflow === true && patched(PRCHECK_HERMES_PLAN_PATCH)) {
-    const runPlan = () =>
-      patched(PRCHECK_HERMES_CONTROL_QUEUE_PATCH)
+    const useControlQueue = patched(PRCHECK_HERMES_CONTROL_QUEUE_PATCH);
+    const applyPlanResult = (planned: PrCheckSelectionResult) => {
+      tests = planned.tests;
+      if (planned.dynamicSubjects !== undefined) {
+        resolvedDynamicSubjects = planned.dynamicSubjects;
+        if (!differential && resolvedDynamicSubjects.length > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH)) {
+          differential = true;
+        }
+      }
+      if (planned.exploreGoals !== undefined) exploreGoals = planned.exploreGoals;
+      if (planned.plannerSkipped !== undefined) plannerSkipped = planned.plannerSkipped;
+    };
+    const runPlan = async (): Promise<PrCheckSelectionResult> => {
+      if (patched(PRCHECK_SELECTION_WORKFLOW_PATCH)) {
+        const cfg = input.selectionConfig;
+        const rawReqReg = cfg?.requestedRegressionCount;
+        const rawMaxDyn = cfg?.maxDynamicTests;
+        const selectionInput: PrCheckSelectionInput = {
+          check: input,
+          target,
+          requestedRegressionCount: rawReqReg !== undefined && Number.isFinite(rawReqReg)
+            ? Math.max(0, Math.min(50, Math.floor(rawReqReg)))
+            : 5,
+          dynamicEnabled: cfg?.dynamicEnabled ?? true,
+          maxDynamicTests: rawMaxDyn !== undefined && Number.isFinite(rawMaxDyn)
+            ? Math.max(0, Math.min(10, Math.floor(rawMaxDyn)))
+            : 10,
+          autoSelectFromDiff: cfg?.autoSelectFromDiff ?? true,
+        };
+        const selectionChild = await startChild<typeof PrCheckSelectionWorkflow>(PR_CHECK_SELECTION_WORKFLOW_TYPE, {
+          workflowId: `prcheck:select:${input.verificationId}:${input.attempt}`,
+          taskQueue: CONTROL_QUEUE,
+          args: [selectionInput],
+          parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+          priority: { priorityKey: PRIORITY.prGate },
+          memo: { verificationId: input.verificationId, repo: input.repo, prNumber: input.prNumber },
+        });
+        return await selectionChild.result();
+      }
+      return useControlQueue
         ? hermesPlanControl.selectPrCheckTests({ check: input, target })
         : control.selectPrCheckTests({ check: input, target });
+    };
     if (patched(PRCHECK_HERMES_PLAN_FALLBACK_PATCH)) {
       try {
-        const planned = await runPlan();
-        tests = planned.tests;
-        if (planned.dynamicSubjects !== undefined) {
-          resolvedDynamicSubjects = planned.dynamicSubjects;
-          if (!differential && resolvedDynamicSubjects.length > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH)) {
-            differential = true;
-          }
-        }
-        if (planned.exploreGoals !== undefined) exploreGoals = planned.exploreGoals;
-        if (planned.plannerSkipped !== undefined) plannerSkipped = planned.plannerSkipped;
+        applyPlanResult(await runPlan());
       } catch (error) {
         if (isCancellation(error)) throw error;
-        log.warn('selectPrCheckTests failed; falling back to pre-selected regression tests', {
+        log.warn('PrCheckSelectionWorkflow / selectPrCheckTests failed; falling back to pre-selected regression tests', {
           verificationId: input.verificationId,
           error: error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240),
         });
@@ -422,16 +458,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
         }
       }
     } else {
-      const planned = await runPlan();
-      tests = planned.tests;
-      if (planned.dynamicSubjects !== undefined) {
-        resolvedDynamicSubjects = planned.dynamicSubjects;
-        if (!differential && resolvedDynamicSubjects.length > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH)) {
-          differential = true;
-        }
-      }
-      if (planned.exploreGoals !== undefined) exploreGoals = planned.exploreGoals;
-      if (planned.plannerSkipped !== undefined) plannerSkipped = planned.plannerSkipped;
+      applyPlanResult(await runPlan());
     }
   }
   const dynamicExplore = (exploreGoals.length > 0 || Boolean(plannerSkipped)) && patched(PRCHECK_DYNAMIC_EXPLORE_PATCH);
@@ -441,7 +468,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
     ? { ...input, headSha: input.baseSha, previewUrl: input.basePreviewUrl, verificationId: baseVerificationId(input.verificationId) }
     : null;
   const baseTests = baseCheck && resolvedDynamicSubjects
-    ? tests.filter((t) => t.coverage === 'dynamic' && resolvedDynamicSubjects.some((s) => s.testId === t.testId && s.revision === t.revision))
+    ? tests.filter((t) => t.coverage === 'dynamic' && resolvedDynamicSubjects!.some((s) => s.testId === t.testId && s.revision === t.revision))
     : [];
 
   // Over the cap: the whole check is refused up front, every Test named, none dropped and none run.
@@ -698,6 +725,34 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   // Seat 4's seam: fix jobs for FAILED items, each linked on its item; the conclusion is unchanged.
   if (input.verifiedFix !== undefined && patched(VERIFIED_FIX_PATCH)) await requestVerifiedFixes(input, input.verifiedFix, summary);
   await control.publishPrCheck(summary);
+  if (patched(PRCHECK_INTENT_SYNTHESIS_PATCH)) {
+    const synthInput: IntentSynthesisTriggerInput = {
+      workspaceId: input.teamId,
+      projectId: input.projectId,
+      trigger: 'PR_CHECK_COMPLETED',
+      sourceRef: {
+        verificationId: input.verificationId,
+        prNumber: input.prNumber,
+        headSha: target.headSha,
+        aggregate: summary.aggregate,
+        conclusion: summary.conclusion,
+      },
+    };
+    try {
+      const activityRes = await control.onPrCheckCompleted(synthInput);
+      if (!activityRes?.dispatched) {
+        await startChild<typeof IntentScreengraphSynthesisWorkflow>(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
+          workflowId: intentSynthesisWorkflowId(input.projectId),
+          taskQueue: CONTROL_QUEUE,
+          args: [synthInput],
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+        });
+      }
+    } catch (err) {
+      if (isCancellation(err)) throw err;
+    }
+  }
   return summary;
 }
 

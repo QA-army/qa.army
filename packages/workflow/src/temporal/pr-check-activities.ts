@@ -15,8 +15,19 @@ import { asEvidenceFacts, statusOfRun } from '../status/run-status.ts';
 import type { ProjectRecord, RunRecord, Store } from '../store/store.ts';
 import type { DynamicSubject } from './dynamic-validation.ts';
 import type { ExploreFindingRecord } from './discovery-run.ts';
+import type { IntentSynthesisTriggerInput } from './intent-synthesis.ts';
 import { prCheckAdmissionKey } from './pr-check.ts';
 import type { AdmitPrCheckRunInput, AdmittedRun, AssertionResult, EngineReceipt, PrCheckExploreGoal, PrCheckInput, PrCheckItem, PrCheckPlannerSkipped, PrCheckSummary, PrCheckTest, PrTarget, PublishedCheck } from './pr-check.ts';
+import {
+  scoreRegressionCandidatesDeterministically,
+  type PrCheckSelectionInput,
+  type PrCheckSelectionResult,
+  type PrSelectionActivities,
+  type PrSelectionCandidates,
+  type PrSelectionCandidateTest,
+  type PrSelectionDynamicPlan,
+  type PrSelectionRegressionPlan,
+} from './pr-check-selection.ts';
 
 /** The e2e Web lane's original recording (devices/local-chromium/farm.ts WEB_RECORDING_FILE). */
 const ORIGINAL_RECORDING = 'recording.webm';
@@ -53,6 +64,14 @@ export interface PrCheckPorts {
     goal: PrCheckExploreGoal;
     finding: ExploreFindingRecord;
   }): Promise<PrCheckTest | null>;
+  /**
+   * Child workflow activities for PrCheckSelectionWorkflow on CONTROL_QUEUE.
+   */
+  selectionActivities?: Partial<PrSelectionActivities>;
+  /**
+   * Trigger IntentScreengraphSynthesisWorkflow when a PR check finishes cleanly (`PR_CHECK_COMPLETED`).
+   */
+  onPrCheckCompleted?(input: IntentSynthesisTriggerInput): Promise<{ readonly dispatched: boolean } | void>;
 }
 
 /** The hosted admission's refusal: a code (TEST_NOT_FOUND, TEST_DISABLED, PLATFORM_UNSUPPORTED, TEST_REVISION_CHANGED, WALLET_EXHAUSTED, …) and no Run. */
@@ -347,6 +366,14 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
       });
       return { testId, revision: ts, coverage: 'dynamic' };
     },
+
+    async onPrCheckCompleted(input: IntentSynthesisTriggerInput): Promise<{ readonly dispatched: boolean }> {
+      if (!deps.ports?.onPrCheckCompleted) {
+        return { dispatched: false };
+      }
+      const res = await deps.ports.onPrCheckCompleted(input);
+      return { dispatched: Boolean(res && typeof res === 'object' && 'dispatched' in res && res.dispatched) };
+    },
   };
 }
 
@@ -379,3 +406,135 @@ async function engineReceipt(evidence: EvidenceStore, run: RunRecord): Promise<E
 }
 
 export type PrCheckActivities = ReturnType<typeof createPrCheckActivities>;
+
+export function createPrCheckSelectionActivities(deps: PrCheckDeps): PrSelectionActivities {
+  const { store } = deps;
+  const ports = deps.ports?.selectionActivities;
+  const legacySelect = deps.ports?.selectPrCheckTests;
+
+  return {
+    async loadPrSelectionCandidates(input: PrCheckSelectionInput): Promise<PrSelectionCandidates> {
+      if (ports?.loadPrSelectionCandidates) {
+        return ports.loadPrSelectionCandidates(input);
+      }
+      const listed = await store.listTests(input.check.teamId, input.check.projectId, { limit: 100 });
+      const heldIds = new Set(input.check.tests.filter((t) => t.coverage === 'regression').map((t) => t.testId));
+      const savedTests: PrSelectionCandidateTest[] = listed.items
+        .filter((t) => t.enabled && t.platform === 'web')
+        .map((t, index) => ({
+          testId: t.id,
+          revision: t.updatedAt,
+          name: t.title,
+          priority: 'P1' as const,
+          rank: index + 1,
+          routes: [],
+          boundFiles: [],
+          alreadyHeld: heldIds.has(t.id),
+        }));
+      return {
+        verificationId: input.check.verificationId,
+        projectId: input.check.projectId,
+        headSha: input.target.headSha,
+        ...(input.check.baseSha ? { baseSha: input.check.baseSha } : {}),
+        preselectedRegression: input.check.tests.filter((t) => t.coverage === 'regression'),
+        prDiffRef: input.prDiffRef
+          ? { ...input.prDiffRef, changedPaths: [], changeSurface: 'UNCERTAIN' }
+          : { filesChangedCount: 0, contextHash: input.target.headSha, changedPaths: [], changeSurface: 'UNCERTAIN' },
+        savedTests,
+        catalogJourneys: [],
+        impactedRoutes: [],
+        handoffMappings: [],
+        effectiveConfig: {
+          requestedRegressionCount: Number.isFinite(input.requestedRegressionCount)
+            ? Math.max(0, Math.min(50, Math.floor(input.requestedRegressionCount)))
+            : 5,
+          dynamicEnabled: input.dynamicEnabled,
+          maxDynamicTests: Number.isFinite(input.maxDynamicTests)
+            ? Math.max(0, Math.min(10, Math.floor(input.maxDynamicTests)))
+            : 10,
+          autoSelectFromDiff: input.autoSelectFromDiff,
+        },
+      };
+    },
+
+    async selectIntelligentRegressionTests(input: {
+      readonly selection: PrCheckSelectionInput;
+      readonly candidates: PrSelectionCandidates;
+    }): Promise<PrSelectionRegressionPlan> {
+      if (ports?.selectIntelligentRegressionTests) {
+        return ports.selectIntelligentRegressionTests(input);
+      }
+      const scored = scoreRegressionCandidatesDeterministically({
+        savedTests: input.candidates.savedTests,
+        changedPaths: input.candidates.prDiffRef.changedPaths,
+        impactedRoutes: input.candidates.impactedRoutes,
+        requestedRegressionCount: input.candidates.effectiveConfig.requestedRegressionCount,
+      });
+      return {
+        selectedRegression: scored.selected,
+        selectedJourneyIds: [],
+        mode: 'deterministic-fallback',
+        rationale: scored.rationale,
+      };
+    },
+
+    async authorDynamicPrTests(input: {
+      readonly selection: PrCheckSelectionInput;
+      readonly candidates: PrSelectionCandidates;
+      readonly selectedRegression: readonly PrCheckTest[];
+    }): Promise<PrSelectionDynamicPlan> {
+      if (ports?.authorDynamicPrTests) {
+        return ports.authorDynamicPrTests(input);
+      }
+      if (!input.candidates.effectiveConfig.dynamicEnabled || input.candidates.effectiveConfig.maxDynamicTests <= 0) {
+        return { dynamicTests: [] };
+      }
+      if (legacySelect) {
+        const legacy = await legacySelect({
+          check: { ...input.selection.check, tests: [...input.selectedRegression] },
+          target: input.selection.target,
+        });
+        return {
+          dynamicTests: legacy.tests.filter((t) => t.coverage === 'dynamic').slice(0, input.candidates.effectiveConfig.maxDynamicTests),
+          ...(legacy.dynamicSubjects ? { dynamicSubjects: legacy.dynamicSubjects } : {}),
+          ...(legacy.exploreGoals ? { exploreGoals: legacy.exploreGoals } : {}),
+          ...(legacy.plannerSkipped ? { plannerSkipped: legacy.plannerSkipped } : {}),
+        };
+      }
+      return {
+        dynamicTests: input.selection.check.tests
+          .filter((t) => t.coverage === 'dynamic')
+          .slice(0, input.candidates.effectiveConfig.maxDynamicTests),
+        ...(input.selection.check.dynamicSubjects ? { dynamicSubjects: input.selection.check.dynamicSubjects } : {}),
+        ...(input.selection.check.exploreGoals ? { exploreGoals: input.selection.check.exploreGoals } : {}),
+      };
+    },
+
+    async persistPrSelectionPlan(input: {
+      readonly selection: PrCheckSelectionInput;
+      readonly candidates: PrSelectionCandidates;
+      readonly regressionPlan: PrSelectionRegressionPlan;
+      readonly dynamicPlan: PrSelectionDynamicPlan;
+    }): Promise<PrCheckSelectionResult> {
+      if (ports?.persistPrSelectionPlan) {
+        return ports.persistPrSelectionPlan(input);
+      }
+      const seen = new Set<string>();
+      const tests: PrCheckTest[] = [];
+      for (const item of [...input.regressionPlan.selectedRegression, ...input.dynamicPlan.dynamicTests]) {
+        if (seen.has(item.testId)) continue;
+        seen.add(item.testId);
+        tests.push(item);
+      }
+      return {
+        tests,
+        ...(input.dynamicPlan.dynamicSubjects ? { dynamicSubjects: input.dynamicPlan.dynamicSubjects } : {}),
+        ...(input.dynamicPlan.exploreGoals ? { exploreGoals: input.dynamicPlan.exploreGoals } : {}),
+        ...(input.dynamicPlan.plannerSkipped ? { plannerSkipped: input.dynamicPlan.plannerSkipped } : {}),
+        selectionMode: input.regressionPlan.mode,
+        selectedJourneyIds: input.regressionPlan.selectedJourneyIds,
+        rationale: input.regressionPlan.rationale,
+      };
+    },
+  };
+}

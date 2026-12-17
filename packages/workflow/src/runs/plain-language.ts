@@ -21,13 +21,14 @@
 // An assert whose title starts "Watch:" is judged from a burst of frames, not one settled screenshot
 // (e2e/mobile/lib/watch.ts), and its frames land on its row (e2e/watch.ts). One whose settings.verify
 // entry has explore scrolls to its content first, then is judged (e2e/mobile/lib/explore.ts).
+import { createHash } from 'node:crypto';
 import type { TestStep, VerifyEvidence } from '@qa-army-platform/contracts';
-import { EngineError, type RunJob } from './engine.ts';
+import { EngineError, type RunJob, type WebPlanCapturePolicy, type WebPlanStepHandoff } from './engine.ts';
 
 /** The generic test, relative to e2e/mobile. */
 export const PLAIN_LANGUAGE_TEST = 'tests/workspace/plain-language.e2e.ts';
 
-export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot';
+export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
 
 export interface PlainStep {
   type: PlainStepType;
@@ -52,9 +53,20 @@ export interface PlainLanguagePlan {
   key: string;
   context: string | null;
   steps: PlainStep[];
+  projectId?: string;
+  capturePolicy?: WebPlanCapturePolicy;
+  stepHandoff?: WebPlanStepHandoff;
 }
 
-const RUNNABLE: ReadonlySet<string> = new Set<PlainStepType>(['act', 'assert', 'login', 'screenshot']);
+const RUNNABLE: ReadonlySet<string> = new Set<PlainStepType>([
+  'act',
+  'assert',
+  'login',
+  'screenshot',
+  'signup',
+  'verify_otp',
+  'verify_link',
+]);
 
 /**
  * The test's enabled steps as plain-language steps; null when it has none. Throws for a step type the
@@ -65,17 +77,31 @@ function plainSteps(steps: readonly TestStep[] | undefined, verify: readonly Ver
   const out: PlainStep[] = [];
   for (const [index, step] of (steps ?? []).entries()) {
     if (step.disabled) continue;
-    if (!RUNNABLE.has(step.type)) {
-      throw new EngineError('STEP_UNSUPPORTED', `A "${step.type}" step can't run as plain language yet (act, assert, login and screenshot can)`, { stage: 'dispatch' });
+    const stepType = String(step.type).toLowerCase();
+    if (!RUNNABLE.has(stepType)) {
+      throw new EngineError('STEP_UNSUPPORTED', `A "${step.type}" step can't run as plain language yet (act, assert, login, screenshot, signup, verify_otp and verify_link can)`, { stage: 'dispatch' });
     }
     const title = (step.title ?? '').trim();
     // A login step needs no words; every other step is its words.
-    if (!title && step.type !== 'login') throw new EngineError('STEP_UNSUPPORTED', `A "${step.type}" step has no instruction`, { stage: 'dispatch' });
-    const entry = step.type === 'assert' ? verify.find((v) => v.position === index + 1) : undefined;
+    if (!title && stepType !== 'login') throw new EngineError('STEP_UNSUPPORTED', `A "${step.type}" step has no instruction`, { stage: 'dispatch' });
+    const entry = stepType === 'assert' ? verify.find((v) => v.position === index + 1) : undefined;
     const evidence = entry ? { dom: entry.dom === true, ...(entry.explore === true ? { explore: true } : {}) } : undefined;
-    out.push({ type: step.type as PlainStepType, title: title || 'Log in with the test user', ...(evidence ? { evidence } : {}) });
+    out.push({ type: stepType as PlainStepType, title: title || 'Log in with the test user', ...(evidence ? { evidence } : {}) });
   }
   return out;
+}
+
+export function computeSkippedPrefixHash(handoff: Pick<WebPlanStepHandoff, 'sourceTestId' | 'sourceTestVersion' | 'includedStepOrdinalEnd' | 'authContinuation'>): string {
+  const skipOrdinals = [...(handoff.authContinuation?.skipPrefixStepOrdinals ?? [])].sort((a, b) => a - b);
+  const payload = JSON.stringify({
+    sourceTestId: handoff.sourceTestId,
+    sourceTestVersion: handoff.sourceTestVersion,
+    includedStepOrdinalEnd: handoff.includedStepOrdinalEnd,
+    strategy: handoff.authContinuation?.strategy ?? null,
+    requiredOrigin: handoff.authContinuation?.requiredOrigin ?? null,
+    skipOrdinals,
+  });
+  return createHash('sha256').update(payload).digest('hex').slice(0, 12);
 }
 
 /** Whether the job is a plain-language run: no e2e binding, and at least one step to run. */
@@ -88,5 +114,51 @@ export function plainLanguagePlan(job: RunJob): PlainLanguagePlan {
   const steps = [...plainSteps(job.setup).map((s) => ({ ...s, setup: true })), ...plainSteps(job.steps, job.verify)];
   if (steps.length === 0) throw new EngineError('E2E_BINDING_MISSING', 'This test has no settings.e2e and no steps, so there is nothing to run', { stage: 'dispatch' });
   const context = job.agentContext?.trim() || null;
-  return { key: job.testId ?? 'command', context, steps };
+  const baseKey = job.testId ?? 'command';
+  if (!job.stepHandoff) {
+    return {
+      key: baseKey,
+      context,
+      steps,
+      ...(job.projectId ? { projectId: job.projectId } : {}),
+      ...(job.capturePolicy ? { capturePolicy: job.capturePolicy } : {}),
+    };
+  }
+  const handoffMode =
+    job.stepHandoff.handoffMode ??
+    (job.stepHandoff.authContinuation
+      ? 'AUTH_CONTINUATION'
+      : job.stepHandoff.allowExistingStateReuse
+        ? 'REUSED_EXISTING_STATE'
+        : 'EXECUTED_SOURCE_PREFIX');
+  const skippedPrefixHash = job.stepHandoff.skippedPrefixHash ?? computeSkippedPrefixHash(job.stepHandoff);
+  const capturePolicy = job.capturePolicy ?? job.stepHandoff.capturePolicy ?? job.stepHandoff.authContinuation?.capturePolicy;
+  const stepHandoff: WebPlanStepHandoff = {
+    ...job.stepHandoff,
+    handoffMode,
+    skippedPrefixHash,
+    ...(capturePolicy ? { capturePolicy } : {}),
+  };
+  const modeCode =
+    handoffMode === 'AUTH_CONTINUATION'
+      ? 'ac'
+      : handoffMode === 'REUSED_EXISTING_STATE'
+        ? 'rs'
+        : handoffMode === 'EXECUTED_SOURCE_PREFIX'
+          ? 'ep'
+          : 'sh';
+  const safeBase =
+    baseKey
+      .replace(/[^A-Za-z0-9_-]/g, '_')
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .slice(0, 48) || 'cmd';
+  const safeHash = skippedPrefixHash.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16) || '0';
+  return {
+    key: `${safeBase}__${modeCode}__${safeHash}`,
+    context,
+    steps,
+    ...(job.projectId ? { projectId: job.projectId } : {}),
+    ...(capturePolicy ? { capturePolicy } : {}),
+    stepHandoff,
+  };
 }

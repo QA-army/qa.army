@@ -136,6 +136,9 @@ const appMaps = proxyActivities<Pick<RunActivities, 'placeOnAppMap'>>({
 
 // The loop workflows, on the orchestration queue; each lives in a file of its own.
 export { prCheckWorkflow } from './pr-check.ts';
+export { PrCheckSelectionWorkflow } from './pr-check-selection.ts';
+export { StepCombinationWorkflow } from './step-combination.ts';
+export { IntentScreengraphSynthesisWorkflow } from './intent-synthesis.ts';
 export { ExecuteGroupBatchWorkflow } from './group-batch.ts';
 export { DiscoveryRunWorkflow } from './discovery-run.ts';
 export { TestGenerationWorkflow } from './test-generation.ts';
@@ -186,7 +189,29 @@ export async function testRunWorkflow(input: TestRunInput): Promise<void> {
         return;
       }
     }
-    const userRef = await users.provisionUser(input);
+    const provisionInput: TestRunInput =
+      handoffResolution && handoffResolution.mode !== 'NONE' && (handoffResolution.webStepHandoff || handoffResolution.authContinuation || handoffResolution.capturePolicy)
+        ? {
+            ...input,
+            job: {
+              ...input.job,
+              ...(handoffResolution.capturePolicy && !input.job.capturePolicy
+                ? { capturePolicy: handoffResolution.capturePolicy }
+                : {}),
+              ...(handoffResolution.webStepHandoff && !input.job.stepHandoff
+                ? { stepHandoff: handoffResolution.webStepHandoff }
+                : input.job.stepHandoff && handoffResolution.authContinuation && !input.job.stepHandoff.authContinuation
+                  ? {
+                      stepHandoff: {
+                        ...input.job.stepHandoff,
+                        authContinuation: handoffResolution.authContinuation,
+                      },
+                    }
+                  : {}),
+            },
+          }
+        : input;
+    const userRef = await users.provisionUser(provisionInput);
     leased = userRef !== null;
     const outcome = await runLanes(input, plan.lanes, userRef, handoffResolution);
     // Before the manifest, so the preview is listed and checked like every other item. patched():
