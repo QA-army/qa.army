@@ -195,8 +195,8 @@ export async function attachLiveFrameCapture(
       });
       await cdpSession.send('Page.startScreencast', {
         format: 'png',
-        maxWidth: 1280,
-        maxHeight: 720,
+        maxWidth: 1440,
+        maxHeight: 900,
         everyNthFrame: 2,
       });
       fallbackDelayTimer = setTimeout(() => {

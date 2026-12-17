@@ -43,7 +43,8 @@ const secrets: Record<string, string> = {
   ...(cdpEndpoint ? { 'qaarmy-cdp-endpoint': cdpEndpoint } : {}),
 };
 
-const webEngine = web(Object.keys(webOptions).length > 0 ? webOptions : undefined);
+// Saved Web Tests are 1440×900. Without this, web() opens Playwright's 1280×720 default.
+const webEngine = web({ ...webOptions, viewport: { width: 1440, height: 900 } });
 setActiveWebSurface(() => surfaceOf(webEngine));
 
 export default {

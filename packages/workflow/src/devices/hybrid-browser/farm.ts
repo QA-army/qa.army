@@ -408,7 +408,7 @@ export class HybridBrowserFarm implements DeviceFarm {
         }));
         return {
           ...session,
-          liveView: session.liveView ?? { provider: 'local-chromium', viewport: { width: 1280, height: 720 } },
+          liveView: session.liveView ?? { provider: 'local-chromium', viewport: { width: 1440, height: 900 } },
         };
       } catch (error) {
         this.#localActive.delete(job.runId);
@@ -484,7 +484,7 @@ export class HybridBrowserFarm implements DeviceFarm {
           provider: liveProvider,
           sessionId: acquired.lease.id,
           ...(acquired.liveViewUrl ? { url: acquired.liveViewUrl } : {}),
-          viewport: { width: 1280, height: 720 },
+          viewport: { width: 1440, height: 900 },
         },
       };
     } catch (error) {
