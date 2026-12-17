@@ -208,7 +208,7 @@ async function executePlanSteps(
           stepLabel: step.title,
           status: stepStatus,
           observed: stepObserved,
-          observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(browser),
+          observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(resolvePlaywrightPage()),
           screenshotEvidenceId: label,
         });
         if (isAssertion && continueOnAssert) {
@@ -223,7 +223,7 @@ async function executePlanSteps(
         stepLabel: step.title,
         status: stepStatus,
         observed: stepObserved,
-        observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(browser),
+        observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(resolvePlaywrightPage()),
         screenshotEvidenceId: label,
       });
       if (step.type !== 'screenshot') await app.screenshot(label);

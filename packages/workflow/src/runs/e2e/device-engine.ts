@@ -183,6 +183,8 @@ export function plainLanguageRows(steps: readonly ParsedStep[], plan: readonly P
     const before = lastEndMs;
     const endMs = Date.parse(step.startedAt) + step.durationMs;
     if (Number.isFinite(endMs)) lastEndMs = endMs;
+    // Live-view/perf sensor page URL checks must never steal a trailing STEP_SHOT from the step before them.
+    if (step.kind === 'resource' && step.api === 'browser.url' && !step.label && step.status === 'passed') continue;
     if (step.kind === 'app' && STEP_SHOT.test(step.label) && step.status === 'passed' && previous) {
       const n = shotNumber(step.label);
       // A screenshot step takes no screenshot after it: its own row is the one row it leaves. An explore
