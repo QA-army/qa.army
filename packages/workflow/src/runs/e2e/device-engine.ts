@@ -15,16 +15,16 @@ import type { DeviceFarm, FarmDevice, FarmSession } from '../../devices/farm.ts'
 import type { BuildPin, FetchedBuild } from '../../qa-army/builds.ts';
 import { buildContains, type CommitGraph, type Containment, type Outcome, ProvenanceError, type ResolvedCommit, resolveBuildCommit } from '../../qa-army/provenance.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
-import { type Engine, type EngineContext, EngineError, type EngineResult, type RunBuildPin, type RunJob } from '../engine.ts';
+import { type Engine, type EngineContext, EngineError, type EngineResult, type RunBuildPin, type RunJob, type WebPlanCapturePolicy } from '../engine.ts';
 import type { EvidenceStore } from '../evidence.ts';
 import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../live-frame.ts';
-import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
+import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
 import { DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
 import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
 import { readJudgedFrames, withJudgedFrames } from './judged.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
-import { scrubSecrets } from './substeps.ts';
+import { scrubSecrets, scrubText, secretPatterns } from './substeps.ts';
 import { readWatches, withWatches } from './watch.ts';
 import { DEFAULT_GRACE_MS, LEASING, resolveTest, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
 
@@ -46,14 +46,47 @@ export function farmFacts(device: FarmDevice, modelCalls: number | null = null, 
   };
 }
 
-/** The generic test's "<n>-<words>" screenshot after each step (tests/workspace/plain-language.e2e.ts). */
-const STEP_SHOT = /^\d+-[a-z0-9-]+$/;
+/** The generic test's "<n>-<words>" (or "step-<n>-<words>.png") screenshot after each step (tests/workspace/plain-language.e2e.ts). */
+const STEP_SHOT = /^(?:step-)?(\d+)-([a-z0-9-]+?)(?:\.png)?$/i;
 /** A login sub-step: the generic test starts each with "Log in"; the password and OTP go into the focused field. */
 const LOGIN_PART = /^(Log in\b|locator\("editable (focused|visible)"\)$)/;
 export const LOGIN_ROW = LOGIN_ROW_TITLE;
 
 /** The plan step number a "<n>-<words>" step screenshot was taken after. */
-const shotNumber = (label: string): number => Number.parseInt(label, 10);
+const shotNumber = (label: string): number => {
+  const match = STEP_SHOT.exec(label);
+  return match ? Number.parseInt(match[1]!, 10) : Number.parseInt(label, 10);
+};
+
+function slugTokens(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3),
+  );
+}
+
+function slugScore(shotSlug: string, title: string): number {
+  const shotParts = [...slugTokens(shotSlug)];
+  if (shotParts.length === 0) return 0;
+  const titleParts = slugTokens(title);
+  let hits = 0;
+  for (const part of shotParts) {
+    if (titleParts.has(part)) hits++;
+  }
+  return hits;
+}
+
+/** Filters out auth-prefix ordinals that `plain-language.e2e.ts` skipped so screenshot ordinals stay aligned. */
+export function resolveExecutedPlanSteps(
+  plan: Pick<PlainLanguagePlan, 'steps' | 'stepHandoff'>,
+): PlainLanguagePlan['steps'] {
+  const skipOrdinals = plan.stepHandoff?.authContinuation?.skipPrefixStepOrdinals;
+  if (!skipOrdinals || skipOrdinals.length === 0) return plan.steps;
+  const skip = new Set(skipOrdinals);
+  return plan.steps.filter((_, index) => !skip.has(index + 1));
+}
 
 /**
  * The row of a plan step that left no e2e row (plain-language.e2e.ts: a lobby swipe goes through the
@@ -186,7 +219,26 @@ export function plainLanguageRows(steps: readonly ParsedStep[], plan: readonly P
     // Live-view/perf sensor page URL checks must never steal a trailing STEP_SHOT from the step before them.
     if (step.kind === 'resource' && step.api === 'browser.url' && !step.label && step.status === 'passed') continue;
     if (step.kind === 'app' && STEP_SHOT.test(step.label) && step.status === 'passed' && previous) {
-      const n = shotNumber(step.label);
+      const shotMatch = STEP_SHOT.exec(step.label);
+      let n = shotNumber(step.label);
+      const shotSlug = shotMatch?.[2] ?? '';
+      let planned = plan[n - 1];
+      // If skipped auth prefix steps shifted step ordinals in a directly-passed plan, align to the matching executed step.
+      if (planned && shotSlug && slugScore(shotSlug, planned.title) === 0) {
+        let bestIdx = -1;
+        let bestScore = 0;
+        for (let idx = Math.max(shot, n); idx < plan.length; idx++) {
+          const score = slugScore(shotSlug, plan[idx]!.title);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = idx;
+          }
+        }
+        if (bestIdx >= 0 && bestScore > 0) {
+          n = bestIdx + 1;
+          planned = plan[bestIdx];
+        }
+      }
       // A screenshot step takes no screenshot after it: its own row is the one row it leaves. An explore
       // step leaves two, its explore assert and its judged assert (marked here, folded by foldExploreAsserts).
       const explores = markExplores(rows.slice(rows.length - since), plan.slice(shot, Math.max(shot, n)));
@@ -194,7 +246,6 @@ export function plainLanguageRows(steps: readonly ParsedStep[], plan: readonly P
       const own = since - explores - between;
       shot = n;
       since = 0;
-      const planned = plan[n - 1];
       if (planned && own <= 0 && planned.type !== 'screenshot') {
         rows.push(deterministicRow(step, planned.title, before));
         continue;
@@ -340,6 +391,75 @@ const REFUSAL: Readonly<Record<Exclude<Outcome, 'contains'>, string>> = {
   conflict: 'BUILD_PROVENANCE_CONFLICT',
 };
 
+const CAPTURE_POLICY_RANK: Readonly<Record<WebPlanCapturePolicy, number>> = {
+  STANDARD: 0,
+  SANITIZED_FULL_CHROME: 1,
+  ENTIRE_ATTEMPT_NO_VIDEO: 2,
+};
+
+const LEDGER_FORBIDDEN_KEY_RE =
+  /(?:password|passwd|secret|token|cookie|cookies|otp|passcode|authorization|api[_-]?key|session|bearer|private[_-]?key|credential|storage[_-]?state)/i;
+
+function maxCapturePolicy(a: WebPlanCapturePolicy, b: WebPlanCapturePolicy): WebPlanCapturePolicy {
+  return CAPTURE_POLICY_RANK[a] >= CAPTURE_POLICY_RANK[b] ? a : b;
+}
+
+/**
+ * Resolves the strictest video/live-view privacy policy across all segments of a RunJob
+ * (preserving `ENTIRE_ATTEMPT_NO_VIDEO` and `SANITIZED_FULL_CHROME` across combined runs).
+ */
+export function resolveEffectiveCapturePolicy(job: RunJob): WebPlanCapturePolicy {
+  let policy: WebPlanCapturePolicy = 'STANDARD';
+  for (const explicit of [
+    job.capturePolicy,
+    job.stepHandoff?.capturePolicy,
+    job.stepHandoff?.authContinuation?.capturePolicy,
+  ]) {
+    if (explicit && explicit in CAPTURE_POLICY_RANK) {
+      policy = maxCapturePolicy(policy, explicit);
+    }
+  }
+  const combinedSteps = [
+    ...(job.setup ?? []),
+    ...(job.steps ?? []),
+    ...(job.stepHandoff?.sourceSteps ?? []),
+    ...(job.stepHandoff?.authContinuation?.authPrefixSteps ?? []),
+  ];
+  for (const step of combinedSteps) {
+    if ((step as { disabled?: boolean }).disabled) continue;
+    const stepType = String(step.type).toLowerCase();
+    if (stepType === 'verify_link') {
+      policy = maxCapturePolicy(policy, 'ENTIRE_ATTEMPT_NO_VIDEO');
+    } else if (stepType === 'signup' || stepType === 'verify_otp') {
+      policy = maxCapturePolicy(policy, 'SANITIZED_FULL_CHROME');
+    } else if (stepType === 'login' && (job.stepHandoff || job.capturePolicy)) {
+      policy = maxCapturePolicy(policy, 'SANITIZED_FULL_CHROME');
+    }
+  }
+  if (job.disposableInbox) {
+    policy = maxCapturePolicy(policy, 'SANITIZED_FULL_CHROME');
+  }
+  return policy;
+}
+
+function scrubLedgerObject(value: unknown, patterns: readonly RegExp[]): unknown {
+  if (typeof value === 'string') {
+    return patterns.length > 0 ? scrubText(value, patterns) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubLedgerObject(item, patterns));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (LEDGER_FORBIDDEN_KEY_RE.test(k)) continue;
+      out[k] = scrubLedgerObject(v, patterns);
+    }
+    return out;
+  }
+  return value;
+}
+
 /**
  * The hotfix check for a pinned build: the commit it was cut from and, when the pin names one,
  * whether it contains the merge. `error` is set when the run must not go on: the build lacks the
@@ -464,8 +584,13 @@ export class E2eDeviceEngine implements Engine {
       await context.record?.({ input: { build: buildFacts } });
       throw new EngineError('MODEL_PREFLIGHT_FAILED', `The model check before the lease failed (${preflight.code}): ${preflight.message}`, { stage: 'setup', retryable: true });
     }
+    const capturePolicy = resolveEffectiveCapturePolicy(job);
+    const hideLiveView = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO' || capturePolicy === 'SANITIZED_FULL_CHROME';
+    const disableVideo = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const session = await farm.prepare(job, build);
-    await publishSessionLiveCapability(this.#o.evidence, job, context, session);
+    if (!hideLiveView) {
+      await publishSessionLiveCapability(this.#o.evidence, job, context, session);
+    }
     // The phone asked for, until the farm says which one the session ran on (collect): then that one.
     let device: FarmDevice = session.device;
     // A phone on the public network (Device Farm's) reaches no TEST, and the run's words say so.
@@ -476,6 +601,7 @@ export class E2eDeviceEngine implements Engine {
         ...(binding ? { e2e: binding } : { plainLanguage: true }),
         // The project's setup steps the plan ran first: with input.steps, the run's whole plan, so the run page can read each row's type from it.
         ...(plan && job.setup?.length ? { setup: job.setup } : {}),
+        ...(capturePolicy !== 'STANDARD' ? { capturePolicy } : {}),
         device: { provider: device.provider, name: device.name, os: device.os, kind: device.kind },
         ...(session.network ? { network: session.network } : {}),
         build: { ...buildFacts, appUrl: session.appRef },
@@ -485,6 +611,7 @@ export class E2eDeviceEngine implements Engine {
 
     /** The farm's own evidence for an attempt, and its word on the phone, which the run records in place of the asked one. */
     const collect = async (videoUrl: string | null) => {
+      if (disableVideo) return;
       const used = await farm.collect(job, { videoUrl, signal: context.signal, record: context.record });
       if (!used) return;
       device = used;
@@ -496,14 +623,15 @@ export class E2eDeviceEngine implements Engine {
      * attempt, so the run page marks a video only when it is the one the attempt that kept the steps kept.
      */
     const noteVideo = async () => {
-      if (!context.attempt) return;
+      if (disableVideo || !context.attempt) return;
       const video = (await this.#o.evidence.list(job.teamId, job.runId)).find((item) => item.name === VIDEO_FILE);
       if (!video?.sha256 || !(Date.parse(video.capturedAt) >= attemptStartedMs)) return;
       await context.record?.({ externalRef: { recording: { attempt: context.attempt, sha256: video.sha256 } } });
     };
 
-    /** The test user's password, OTP, email, preview bypass secret, and any CDP endpoint: scrubbed from everything that may quote them. */
-    const secrets = [user?.password, user?.otp, user?.email, session.env.QAARMY_VERCEL_BYPASS_SECRET, session.env.QAARMY_CDP_ENDPOINT];
+    /** The test user's password, OTP, email, disposable inbox, preview bypass secret, and any CDP endpoint: scrubbed from everything that may quote them. */
+    const secrets = [user?.password, user?.otp, user?.email, job.disposableInbox?.address, session.env.QAARMY_VERCEL_BYPASS_SECRET, session.env.QAARMY_CDP_ENDPOINT];
+    const ledgerPatterns = secretPatterns(secrets);
     /** An attempt's steps (steps.json) with their screenshots, and e2e's own files: all of keep's evidence but the device session's. */
     const keepSteps = async (outDir: string, record: AttemptRecord, noVerdict: boolean) => {
       // e2e names an attempt's artifacts relative to <output>/results.
@@ -511,18 +639,19 @@ export class E2eDeviceEngine implements Engine {
       // A plain-language run's rows, each watch's frames on its own row (watch.ts); each check's screenshot
       // is the frame its judge was sent, written beside the report (judged.ts).
       const artifact = (file: string) => relative(reportDir, join(outDir, file));
-      const planned = plan ? withWatches(plainLanguageRows(record.steps, plan.steps), await readWatches(outDir), artifact) : record.steps;
+      const executedSteps = plan ? resolveExecutedPlanSteps(plan) : undefined;
+      const planned = plan && executedSteps ? withWatches(plainLanguageRows(record.steps, executedSteps), await readWatches(outDir), artifact) : record.steps;
       const judged = withJudgedFrames(planned, await readJudgedFrames(outDir), artifact);
       const rows = plan ? foldExploreAsserts(foldSettleRetries(judged)) : judged;
       return keepE2eEvidence(this.#o.evidence, job, {
         reportDir,
         flow,
-        ...(plan ? { plan: plan.steps } : {}),
+        ...(executedSteps ? { plan: executedSteps } : {}),
         // The agent may describe a passcode it can see; the test user's secrets never reach the run page,
         // nor its email: the page names the account by its number (qa-army/users.ts).
         steps: rows.map((step) => ({ ...step, activities: scrubSecrets(step.activities ?? [], secrets) })),
-        video: record.video,
-        videoStartedAt: record.videoStartedAt,
+        video: disableVideo ? null : record.video,
+        videoStartedAt: disableVideo ? null : record.videoStartedAt,
         attemptScreenshots: record.attemptScreenshots,
         attemptLogs: record.attemptLogs,
         reportFile: join(outDir, 'report.json'),
@@ -549,18 +678,19 @@ export class E2eDeviceEngine implements Engine {
       return stored;
     };
     const e2eCache = this.#o.e2eCache;
-    const ephemeralCacheDir = Boolean(e2eCache && job.testId);
-    const cacheDir = job.testId
+    const cacheTestKey = plan ? plan.key : job.testId;
+    const ephemeralCacheDir = Boolean(e2eCache && cacheTestKey);
+    const cacheDir = cacheTestKey
       ? ephemeralCacheDir
-        ? join(this.#o.workDir, 'e2e-cache', job.teamId, job.testId, `${job.runId}-${Date.now()}`)
-        : join(this.#o.workDir, 'e2e-cache', job.teamId, job.testId)
+        ? join(this.#o.workDir, 'e2e-cache', job.teamId, cacheTestKey, `${job.runId}-${Date.now()}`)
+        : join(this.#o.workDir, 'e2e-cache', job.teamId, cacheTestKey)
       : undefined;
     let loadedCacheSha: string | undefined;
     if (cacheDir) {
       await mkdir(cacheDir, { recursive: true });
-      if (e2eCache && job.testId) {
+      if (e2eCache && cacheTestKey) {
         try {
-          const cached = await e2eCache.load({ workspaceId: job.teamId, projectId: job.projectId, testId: job.testId });
+          const cached = await e2eCache.load({ workspaceId: job.teamId, projectId: job.projectId, testId: cacheTestKey });
           if (cached) {
             await unpackE2eCacheBundle(cached.bundle, cached.sha256, cacheDir);
             loadedCacheSha = cached.sha256;
@@ -571,6 +701,21 @@ export class E2eDeviceEngine implements Engine {
       }
     }
 
+    const recordHandoffLedger = async (ledgerFile: string | undefined) => {
+      if (!ledgerFile) return;
+      const raw = await readFile(ledgerFile, 'utf8').catch(() => null);
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as { records?: unknown[] };
+        if (Array.isArray(parsed.records) && parsed.records.length > 0) {
+          const scrubbed = scrubLedgerObject(parsed.records.at(-1), ledgerPatterns);
+          await context.record?.({ externalRef: { stepHandoff: scrubbed } });
+        }
+      } catch {
+        // Best-effort ledger forwarding; never fails Run verdict.
+      }
+    };
+
     /** One e2e run of the test: its output directory and its classified report. */
     const once = async () => {
       const attempt = `attempt-${++this.#attempts}-${Date.now()}`;
@@ -580,31 +725,54 @@ export class E2eDeviceEngine implements Engine {
       await mkdir(outDir, { recursive: true });
       await mkdir(logDir, { recursive: true });
       const planFile = join(outDir, 'plan.json');
-      if (plan) await writeFile(planFile, JSON.stringify(plan, null, 2));
+      const ledgerFile = plan?.stepHandoff ? (plan.stepHandoff.ledgerFile ?? join(outDir, 'step-handoff-ledger.json')) : undefined;
+      const planForAttempt = plan
+        ? {
+            ...plan,
+            ...(capturePolicy !== 'STANDARD' ? { capturePolicy } : {}),
+            ...(plan.stepHandoff
+              ? {
+                  stepHandoff: {
+                    ...plan.stepHandoff,
+                    runId: job.runId,
+                    attemptNo: context.attempt ?? 1,
+                    ledgerFile,
+                    ...(capturePolicy !== 'STANDARD' ? { capturePolicy } : {}),
+                  },
+                }
+              : {}),
+          }
+        : null;
+      if (planForAttempt) await writeFile(planFile, JSON.stringify(planForAttempt, null, 2));
       let lastLine = '';
       // Strict replay: a recording that no longer replays fails its step REPLAY_STALE, with no model call, and the cache is never written.
       const args = ['e2e', 'run', '--target', session.target, '--workers', '1', '--retries', '0', '--ai-trace', ...(job.strictReplay ? ['--strict-cache'] : []), relative(mobile, testFile)];
-      const liveForwarder = startDirLiveFrameForwarder({
-        outDir,
-        evidence: this.#o.evidence,
-        teamId: job.teamId,
-        runId: job.runId,
-        attempt: context.attempt ?? 1,
-      });
+      const liveForwarder = hideLiveView
+        ? { stop: async () => {} }
+        : startDirLiveFrameForwarder({
+            outDir,
+            evidence: this.#o.evidence,
+            teamId: job.teamId,
+            runId: job.runId,
+            attempt: context.attempt ?? 1,
+          });
       let exit: number;
       try {
         exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
           cwd: mobile,
           env: {
             ...farm.scrubEnv({ ...process.env, ...this.#o.env }),
-            // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off'.
-            QAARMY_VIDEO: 'on',
+            // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off', or ENTIRE_ATTEMPT_NO_VIDEO applies.
+            QAARMY_VIDEO: disableVideo ? 'off' : 'on',
             ...session.env,
+            ...(disableVideo ? { QAARMY_VIDEO: 'off' } : {}),
+            ...(hideLiveView ? { QAARMY_LIVE_VIEW: 'off' } : {}),
+            QAARMY_CAPTURE_POLICY: capturePolicy,
             E2E_OUTPUT: outDir,
             ...(cacheDir ? { E2E_CACHE_DIR: cacheDir } : {}),
             // The package e2e launches: the build's own, so one target serves every app.
             ...(build.package ? { APP_ID: build.package } : {}),
-            ...(plan ? { QAARMY_PLAN_FILE: planFile } : {}),
+            ...(planForAttempt ? { QAARMY_PLAN_FILE: planFile } : {}),
             ...(user ? { QAARMY_USER_EMAIL: user.email, QAARMY_USER_PASSWORD: user.password, ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}) } : {}),
             E2E_TELEMETRY_DISABLED: '1',
             DO_NOT_TRACK: '1',
@@ -650,6 +818,7 @@ export class E2eDeviceEngine implements Engine {
           }
         }
         await keepAttemptFiles(this.#o.evidence, job, outDir, stepsKept, secrets);
+        await recordHandoffLedger(ledgerFile);
         await collect(videoUrlOf(report));
         await noteVideo();
         throw new EngineError(result.code, result.message, { stage: 'execute', retryable: result.retryable });
@@ -661,14 +830,15 @@ export class E2eDeviceEngine implements Engine {
         const { step, title, message } = JSON.parse(setupFailed) as { step: number; title: string; message: string };
         // The setup's own steps, screenshots and video are the record of why the app was never reached:
         // no verdict, so the setup step that stopped it is ERROR.
+        await recordHandoffLedger(ledgerFile);
         await keep(outDir, result, true);
         throw new EngineError('TEST_SETUP_FAILED', `Setup step ${step} ("${title.slice(0, 80)}") failed: ${message}`, { stage: 'setup', retryable: true });
       }
-      return { outDir, result };
+      return { outDir, result, ledgerFile };
     };
 
     try {
-      let { outDir, result } = await once();
+      let { outDir, result, ledgerFile } = await once();
       // A failure after a replayed step may be the recording's, not the app's: the screen it
       // was recorded on moved (a CMS lobby's tiles). e2e has already evicted the replay involved, so
       // one fresh live run re-records it; an app failure fails that run too. The run says so. A strict
@@ -677,18 +847,18 @@ export class E2eDeviceEngine implements Engine {
       if (plan && !job.strictReplay && result.verdict === 'FAILED' && result.steps.some((s) => s.cacheMode === 'self-finalized' || s.cacheMode === 'agent-concluded')) {
         if (farm.sweepRunnerProcesses) await farm.sweepRunnerProcesses(job.runId);
         else await farm.sweep(job.runId);
-        ({ outDir, result } = await once());
+        ({ outDir, result, ledgerFile } = await once());
         relived = true;
       }
 
-      if (e2eCache && cacheDir && job.testId && !job.strictReplay && result.verdict === 'PASS') {
+      if (e2eCache && cacheDir && cacheTestKey && !job.strictReplay && result.verdict === 'PASS') {
         try {
-          const packed = await packE2eCacheDir(cacheDir, { testId: job.testId, skipSecretFiles: true });
+          const packed = await packE2eCacheDir(cacheDir, { testId: cacheTestKey, skipSecretFiles: true });
           if (packed.fileCount > 0 && packed.sha256 !== loadedCacheSha) {
             await e2eCache.save({
               workspaceId: job.teamId,
               projectId: job.projectId,
-              testId: job.testId,
+              testId: cacheTestKey,
               bundle: packed.bundle,
               sha256: packed.sha256,
               fileCount: packed.fileCount,
@@ -700,6 +870,7 @@ export class E2eDeviceEngine implements Engine {
         }
       }
 
+      await recordHandoffLedger(ledgerFile);
       const stored = await keep(outDir, result);
       await context.record?.({ facts: farmFacts(device, result.modelCalls, session.network) });
       const stepResults: StepResult[] = toStepResults(stored, result.failure);

@@ -1,7 +1,12 @@
 // FirecrawlContextCrawlWorkflow: asynchronous, background deep site-context crawl on qa-army-control.
 // Runs outside foreground Onboarding, + Add test, and PR Check paths (0ms foreground latency).
 // Workflow sandbox rules: no Node built-ins, no I/O, no clocks; activities are imported as types only.
-import { ActivityFailure, isCancellation, proxyActivities } from '@temporalio/workflow';
+import { ActivityFailure, isCancellation, ParentClosePolicy, patched, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
+import {
+  INTENT_SYNTHESIS_WORKFLOW_TYPE,
+  intentSynthesisWorkflowId,
+  type IntentSynthesisTriggerInput,
+} from './intent-synthesis.ts';
 import { CONTROL_QUEUE } from './shared.ts';
 
 export const FIRECRAWL_CONTEXT_CRAWL_WORKFLOW_TYPE = 'FirecrawlContextCrawlWorkflow';
@@ -230,6 +235,30 @@ export async function FirecrawlContextCrawlWorkflow(
   }
 
   const llmCalls = pack?.usedLlm ? 1 : 0;
+  if (persisted?.snapshotId && patched('intent-synthesis-trigger-v1')) {
+    const synthInput: IntentSynthesisTriggerInput = {
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      trigger: 'SITE_CONTEXT_UPDATED',
+      sourceRef: {
+        snapshotId: persisted.snapshotId,
+        pagesScraped: scrape.totalPages,
+        changedPageCount: scrape.changedPageCount,
+      },
+    };
+    try {
+      await startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
+        workflowId: intentSynthesisWorkflowId(input.projectId),
+        taskQueue: CONTROL_QUEUE,
+        args: [synthInput],
+        parentClosePolicy: ParentClosePolicy.ABANDON,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+      });
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      // Fail open: background synthesis must never degrade Firecrawl crawl status.
+    }
+  }
   return {
     status: degradedReason || pack === null ? 'DEGRADED' : 'COMPLETED',
     pagesScraped: scrape.totalPages,

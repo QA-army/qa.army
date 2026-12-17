@@ -2,7 +2,12 @@
 // Governs 24/7 live signal & persona schedule scouts with per-workspace `maxRunsPerTick`,
 // `maxRunsPerDay`, and consecutive-failure circuit breakers so background scouts never starve CI/PR gates.
 import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
-import { ParentClosePolicy, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
+import { isCancellation, ParentClosePolicy, patched, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
+import {
+  INTENT_SYNTHESIS_WORKFLOW_TYPE,
+  intentSynthesisWorkflowId,
+  type IntentSynthesisTriggerInput,
+} from './intent-synthesis.ts';
 import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, RUN_SCOUT_WORKFLOW_TYPE } from './shared.ts';
 import type { DiscoveryExecutionResult, DiscoveryRunInput } from './discovery-run.ts';
 import type { DiscoveryRunWorkflow } from './discovery-run.ts';
@@ -90,6 +95,7 @@ export async function ScoutCoordinatorWorkflow(
 
   const bounded = claimed.signals.slice(0, Math.max(1, input.maxRunsPerTick));
   let succeeded = 0;
+  const synthesisProjects = new Map<string, IntentSynthesisTriggerInput>();
 
   for (const sig of bounded) {
     try {
@@ -111,6 +117,15 @@ export async function ScoutCoordinatorWorkflow(
         exploreRunId: `scout-${sig.signalId}`,
         ...(bugCandidates.length > 0 ? { bugCandidates } : {}),
       });
+      synthesisProjects.set(sig.projectId, {
+        workspaceId: sig.workspaceId,
+        projectId: sig.projectId,
+        trigger: 'POSTHOG_SIGNAL',
+        sourceRef: {
+          signalId: sig.signalId,
+          findingsCount: Math.max(res.findings.length, bugCandidates.length),
+        },
+      });
     } catch {
       await acts.recordScoutOutcome({
         workspaceId: input.workspaceId,
@@ -118,6 +133,23 @@ export async function ScoutCoordinatorWorkflow(
         succeeded: false,
         findingsCount: 0,
       });
+    }
+  }
+
+  if (synthesisProjects.size > 0 && patched('intent-synthesis-trigger-v1')) {
+    for (const [projectId, synthInput] of synthesisProjects) {
+      try {
+        await startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
+          workflowId: intentSynthesisWorkflowId(projectId),
+          taskQueue: CONTROL_QUEUE,
+          args: [synthInput],
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+        });
+      } catch (err) {
+        if (isCancellation(err)) throw err;
+        // Fail open: synthesis is debounced per project and must never fail scout coordination.
+      }
     }
   }
 

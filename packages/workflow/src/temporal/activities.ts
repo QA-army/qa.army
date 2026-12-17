@@ -5,7 +5,7 @@
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import type { DeviceFarmName, StepResult } from '@qa-army-platform/contracts';
 import { type AppMapOutcome, appMapWords } from '../runs/app-map.ts';
-import { type Engine, EngineError, type RunJob } from '../runs/engine.ts';
+import { type Engine, EngineError, type RunJob, type WebPlanAuthContinuation, type WebPlanCapturePolicy, type WebPlanStepHandoff } from '../runs/engine.ts';
 import { type DeviceLogsOutcome, deviceLogsWords } from '../runs/device-logs.ts';
 import type { EvidenceStore } from '../runs/evidence.ts';
 import { finishRun, markRunning, recordPatch, type RunError, type RunOutcome, runError, saveStepResult, UNLESS_CANCELLED } from '../runs/lifecycle.ts';
@@ -130,6 +130,83 @@ function engineFailure(error: unknown): ApplicationFailure {
   return ApplicationFailure.create({ type: ENGINE_FAILURE, message: runErr.message, details: [runErr], nonRetryable: !runErr.retryable });
 }
 
+type ExtendedStepHandoffResolution = StepHandoffWorkflowResolution & {
+  webStepHandoff?: WebPlanStepHandoff;
+  authContinuation?: WebPlanAuthContinuation;
+  capturePolicy?: WebPlanCapturePolicy;
+  skippedPrefixHash?: string;
+  handoffMode?: WebPlanStepHandoff['handoffMode'];
+};
+
+function mergeAttemptStepHandoff(input: AttemptInput): RunJob {
+  const resolution = input.stepHandoff as ExtendedStepHandoffResolution | undefined;
+  const existing = input.job.stepHandoff;
+  const hasResolution = Boolean(resolution && resolution.mode !== 'NONE' && resolution.mode !== 'BLOCKED');
+  if (!existing && !hasResolution) {
+    return input.job;
+  }
+  const baseHandoff: WebPlanStepHandoff | undefined =
+    existing && resolution?.webStepHandoff
+      ? { ...resolution.webStepHandoff, ...existing }
+      : existing ?? resolution?.webStepHandoff;
+
+  const mergedAuthContinuation =
+    existing?.authContinuation ?? resolution?.authContinuation ?? baseHandoff?.authContinuation;
+  const mergedCapturePolicy =
+    resolution?.capturePolicy ??
+    existing?.capturePolicy ??
+    input.job.capturePolicy ??
+    mergedAuthContinuation?.capturePolicy;
+
+  const resolvedMode: WebPlanStepHandoff['handoffMode'] | undefined =
+    resolution?.handoffMode ??
+    (resolution?.mode === 'REUSED_EXISTING_STATE' || resolution?.mode === 'EXECUTED_SOURCE_PREFIX'
+      ? resolution.mode
+      : undefined);
+
+  const mergedHandoff: WebPlanStepHandoff | undefined = baseHandoff
+    ? {
+        ...baseHandoff,
+        runId: input.runId,
+        attemptNo: input.runAttempt ?? input.attempt,
+        ...(resolution?.mappingId && !baseHandoff.mappingId ? { mappingId: resolution.mappingId } : {}),
+        ...(resolution?.sourceTestId && !baseHandoff.sourceTestId ? { sourceTestId: resolution.sourceTestId } : {}),
+        ...(resolution?.sourceTestVersion && !baseHandoff.sourceTestVersion ? { sourceTestVersion: resolution.sourceTestVersion } : {}),
+        ...(resolvedMode ? { handoffMode: baseHandoff.handoffMode ?? resolvedMode } : {}),
+        ...(resolution?.skippedPrefixHash && !baseHandoff.skippedPrefixHash ? { skippedPrefixHash: resolution.skippedPrefixHash } : {}),
+        ...(mergedAuthContinuation ? { authContinuation: mergedAuthContinuation } : {}),
+        ...(mergedCapturePolicy ? { capturePolicy: mergedCapturePolicy } : {}),
+      }
+    : mergedAuthContinuation
+      ? {
+          runId: input.runId,
+          attemptNo: input.runAttempt ?? input.attempt,
+          mappingId: resolution?.mappingId ?? `shm_auth_${input.runId}`,
+          sourceTestId: resolution?.sourceTestId ?? (input.job.testId ?? 'unknown'),
+          sourceTestName: input.job.testTitle,
+          sourceTestVersion: resolution?.sourceTestVersion ?? 1,
+          includedStepOrdinalEnd: mergedAuthContinuation.skipPrefixStepOrdinals.length || 1,
+          omittedStepCount: 0,
+          allowExistingStateReuse: mergedAuthContinuation.strategy === 'REUSE_SESSION_IF_SIGNED_IN',
+          sourceSteps: [],
+          handoffMode:
+            resolution?.handoffMode ??
+            (resolution?.mode === 'REUSED_EXISTING_STATE' || resolution?.mode === 'EXECUTED_SOURCE_PREFIX'
+              ? resolution.mode
+              : 'AUTH_CONTINUATION'),
+          ...(resolution?.skippedPrefixHash ? { skippedPrefixHash: resolution.skippedPrefixHash } : {}),
+          ...(mergedCapturePolicy ? { capturePolicy: mergedCapturePolicy } : {}),
+          authContinuation: mergedAuthContinuation,
+        }
+      : undefined;
+
+  return {
+    ...input.job,
+    ...(mergedCapturePolicy ? { capturePolicy: mergedCapturePolicy } : {}),
+    ...(mergedHandoff ? { stepHandoff: mergedHandoff } : {}),
+  };
+}
+
 export function createActivities(deps: ActivityDeps) {
   const { store } = deps;
   const now = deps.now ?? (() => new Date());
@@ -224,7 +301,8 @@ export function createActivities(deps: ActivityDeps) {
         renewUser(input.runId, input.userRef);
       }, heartbeatMs);
       try {
-        const result = await engine.execute(input.job, {
+        const jobForAttempt = mergeAttemptStepHandoff(input);
+        const result = await engine.execute(jobForAttempt, {
           signal: context.cancellationSignal,
           userRef: input.userRef,
           ...(input.runAttempt ? { attempt: input.runAttempt } : {}),

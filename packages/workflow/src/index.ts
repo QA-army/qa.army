@@ -105,7 +105,31 @@ export function taskQueueForAdapter(adapterName: string, target = 'web'): string
 
 // The PR check parent (prCheckWorkflow, exported with testRunWorkflow above), its activities and ports.
 export * from './temporal/pr-check-activities.ts';
+export * from './temporal/pr-check-selection.ts';
 export type * from './temporal/pr-check.ts';
+export {
+  STEP_COMBINATION_WORKFLOW_TYPE,
+  analyzeStepOverlapDeterministic,
+  synthesizeCombinedStepsDeterministic,
+  createLocalStepCombinationActivities,
+} from './temporal/step-combination.ts';
+export type * from './temporal/step-combination.ts';
+export {
+  INTENT_SYNTHESIS_WORKFLOW_TYPE,
+  INTENT_SYNTHESIS_SIGNAL_NAME,
+  intentSynthesisWorkflowId,
+  deterministicIntentSynthesisFallback,
+} from './temporal/intent-synthesis.ts';
+export type * from './temporal/intent-synthesis.ts';
+export { resolveEffectiveCapturePolicy } from './runs/e2e/device-engine.ts';
+export {
+  computeSkippedPrefixHash,
+  plainLanguagePlan,
+  isPlainLanguage,
+  type PlainLanguagePlan,
+  type PlainStep,
+  type PlainStepType,
+} from './runs/plain-language.ts';
 export type { PrCheckFixLink, VerifiedFixOptIn } from './temporal/verified-fix-trigger.ts';
 export { PR_CHECK_WORKFLOW_TYPE, PR_CHECK_MAX_TESTS, PR_CHECK_CONTRACT_PATCH, DYNAMIC_DIFFERENTIAL_PATCH, VERIFIED_FIX_PATCH, SUPERSESSION_PATCH, prSupersededSignal, prCheckWorkflowId, childWorkflowId, prCheckAdmissionKey, prEventSignal } from './temporal/pr-check.ts';
 export { baseVerificationId, validateDynamic } from './temporal/dynamic-validation.ts';

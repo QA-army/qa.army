@@ -10,6 +10,60 @@ import type { DeviceFarmName, DeviceProfile, E2eBinding, RunResponse, StepResult
 import type { BuildPin } from '../qa-army/builds.ts';
 import type { EvidenceFacts } from '../status/run-status.ts';
 
+export type WebPlanCapturePolicy = 'STANDARD' | 'SANITIZED_FULL_CHROME' | 'ENTIRE_ATTEMPT_NO_VIDEO';
+
+export interface WebPlanPlainStep {
+  type: 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
+  title: string;
+  setup?: boolean;
+  evidence?: { dom: boolean; explore?: boolean };
+  selector?: string;
+}
+
+export interface WebPlanAuthContinuation {
+  strategy: 'REUSE_SESSION_IF_SIGNED_IN' | 'CONTINUE_IN_SAME_CONTEXT';
+  requiredOrigin: string;
+  requiredAccountId?: string | null;
+  requiredAccountRole?: string | null;
+  requiredUserHint?: string | null;
+  skipPrefixStepOrdinals: readonly number[];
+  authPrefixSteps?: readonly WebPlanPlainStep[];
+  sessionVerifyUrl?: string;
+  expectedAuthenticatedSelector?: string;
+  capturePolicy?: WebPlanCapturePolicy;
+}
+
+export interface WebPlanStepHandoff {
+  runId: string;
+  attemptNo: number;
+  mappingId: string;
+  sourceTestId: string;
+  sourceTestName: string;
+  sourceTestVersion: number;
+  includedStepOrdinalEnd: number;
+  omittedStepCount: number;
+  allowExistingStateReuse: boolean;
+  sourceSteps: readonly WebPlanPlainStep[];
+  expectedWorkspaceId?: string;
+  existingStateProbe?: {
+    url: string;
+    headers?: Record<string, string>;
+  };
+  verifyReadback?: {
+    urlTemplate: string;
+    headers?: Record<string, string>;
+  };
+  cleanupDelete?: {
+    urlTemplate: string;
+    headers?: Record<string, string>;
+  };
+  ledgerFile?: string;
+  handoffMode?: 'NONE' | 'REUSED_EXISTING_STATE' | 'EXECUTED_SOURCE_PREFIX' | 'AUTH_CONTINUATION';
+  skippedPrefixHash?: string;
+  capturePolicy?: WebPlanCapturePolicy;
+  authContinuation?: WebPlanAuthContinuation;
+}
+
 /**
  * The build a run must be on (a hotfix run): exactly this FAD release, and, with mergeCommit, only
  * if it contains that commit. Without one a run takes the app's latest build.
@@ -75,6 +129,19 @@ export interface RunJob {
    * Only the e2e device engine (the real lane) honours it; the run ends on REPLAY_STALE, never on another lane.
    */
   strictReplay?: boolean;
+  /** Optional Test Account identifier for authenticated Web / combined handoff runs (never a secret). */
+  testAccountId?: string;
+  /** Optional non-secret attempt-bound @inbox.qa.army disposable onboarding metadata. */
+  disposableInbox?: {
+    address: string;
+    accountId: string;
+    domain: 'inbox.qa.army';
+    attemptBound: true;
+  };
+  /** Verified step handoff and/or signed-in auth continuation metadata forwarded into QAARMY_PLAN_FILE. */
+  stepHandoff?: WebPlanStepHandoff;
+  /** Optional video/live-view privacy policy across combined segments (STANDARD, SANITIZED_FULL_CHROME, ENTIRE_ATTEMPT_NO_VIDEO). */
+  capturePolicy?: WebPlanCapturePolicy;
 }
 
 /** What an engine adds to its run before the run ends. */

@@ -2,7 +2,12 @@
 // The workflow bundle includes this file, so it has type imports only: nothing here may touch
 // Node, the store or the network (Temporal's workflow sandbox forbids it).
 import type { StepResult, TestOutput } from '@qa-army-platform/contracts';
-import type { RunJob } from '../runs/engine.ts';
+import type {
+  RunJob,
+  WebPlanAuthContinuation,
+  WebPlanCapturePolicy,
+  WebPlanStepHandoff,
+} from '../runs/engine.ts';
 import type { RunError } from '../runs/lifecycle.ts';
 
 /** Canonical ADR-005 / ADR-007 two-queue topology (control vs elastic stateless soldier fleet). */
@@ -43,6 +48,10 @@ export const MACOS_DESKTOP_QUEUE = 'qaarmy-macos-desktop';
 export const ORCHESTRATION_QUEUE = 'qaarmy-orchestration';
 
 export const WORKFLOW_TYPE = 'testRunWorkflow';
+export const PR_CHECK_SELECTION_WORKFLOW_TYPE = 'PrCheckSelectionWorkflow';
+export const STEP_COMBINATION_WORKFLOW_TYPE = 'StepCombinationWorkflow';
+export const INTENT_SCREENGRAPH_SYNTHESIS_WORKFLOW_TYPE = 'IntentScreengraphSynthesisWorkflow';
+export const INTENT_SYNTHESIS_TRIGGER_PATCH = 'intent-synthesis-trigger-v1';
 export const GROUP_BATCH_WORKFLOW_TYPE = 'ExecuteGroupBatchWorkflow';
 export const DISCOVERY_RUN_WORKFLOW_TYPE = 'DiscoveryRunWorkflow';
 export const TEST_GENERATION_WORKFLOW_TYPE = 'TestGenerationWorkflow';
@@ -55,6 +64,14 @@ export const PRCHECK_HERMES_PLAN_PATCH = 'prcheck-hermes-plan';
 export const PRCHECK_HERMES_CONTROL_QUEUE_PATCH = 'prcheck-hermes-control-queue';
 export const PRCHECK_HERMES_PLAN_FALLBACK_PATCH = 'prcheck-hermes-plan-fallback';
 export const PRCHECK_DYNAMIC_EXPLORE_PATCH = 'prcheck-dynamic-explore';
+export const PRCHECK_SELECTION_WORKFLOW_PATCH = 'prcheck-selection-workflow-v1';
+
+export interface PrCheckSelectionConfig {
+  readonly requestedRegressionCount?: number; // 0..50
+  readonly dynamicEnabled?: boolean;
+  readonly maxDynamicTests?: number; // 0..10
+  readonly autoSelectFromDiff?: boolean;
+}
 
 /** Periodic ODR orphaned-session sweep workflow and schedule ID (ADR-003 / ADR-005). */
 export const ODR_SWEEP_WORKFLOW_TYPE = 'odrSessionSweepWorkflow';
@@ -96,6 +113,11 @@ export interface StepHandoffWorkflowResolution {
   mappingId?: string;
   sourceTestId?: string;
   sourceTestVersion?: number;
+  handoffMode?: WebPlanStepHandoff['handoffMode'];
+  skippedPrefixHash?: string;
+  capturePolicy?: WebPlanCapturePolicy;
+  authContinuation?: WebPlanAuthContinuation;
+  webStepHandoff?: WebPlanStepHandoff;
 }
 
 export interface AttemptInput extends TestRunInput {

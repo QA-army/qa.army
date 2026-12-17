@@ -35,10 +35,24 @@ import { createActivities, type UserPool } from './temporal/activities.ts';
 import type { BugHuntActivities } from './temporal/bug-hunt.ts';
 import type { DiscoveryExecutionResult } from './temporal/discovery-run.ts';
 import type { FirecrawlContextCrawlActivities } from './temporal/firecrawl-context-crawl.ts';
+import type { IntentSynthesisActivities } from './temporal/intent-synthesis.ts';
 import type { OnboardingProjectActivities } from './temporal/onboarding-project.ts';
-import { createPrCheckActivities, type PrCheckPorts } from './temporal/pr-check-activities.ts';
+import { createPrCheckActivities, createPrCheckSelectionActivities, type PrCheckPorts } from './temporal/pr-check-activities.ts';
 import type { ScoutCoordinatorActivities } from './temporal/scout-coordinator.ts';
-import { CONTROL_QUEUE, DEVICE_QUEUE, MIDSCENE_QUEUE, RUNS_QUEUE, SOLDIER_QUEUE } from './temporal/shared.ts';
+import {
+  CONTROL_QUEUE,
+  DEVICE_QUEUE,
+  MIDSCENE_QUEUE,
+  RUNS_QUEUE,
+  SOLDIER_QUEUE,
+  type RunRef,
+  type StepHandoffWorkflowResolution,
+  type TestRunInput,
+} from './temporal/shared.ts';
+import {
+  createLocalStepCombinationActivities,
+  type StepCombinationActivities,
+} from './temporal/step-combination.ts';
 import type { TestGenerationActivities } from './temporal/test-generation.ts';
 
 export const WORKFLOWS_PATH = fileURLToPath(new URL('./temporal/workflows.ts', import.meta.url));
@@ -54,6 +68,15 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   users: PrCheckUserPool | null;
   /** Optional origin-scoped preview bypass header resolver for protected Vercel previews. */
   resolvePreviewHeaders?: PreviewHeaderResolver;
+  /** Optional control-queue activities for StepCombinationWorkflow. */
+  stepCombinationActivities?: Partial<StepCombinationActivities>;
+  /** Optional control-queue activities for IntentScreengraphSynthesisWorkflow. */
+  intentSynthesisActivities?: Partial<IntentSynthesisActivities>;
+  /** Optional step-handoff resolution & ephemeral cleanup reconciliation for testRunWorkflow. */
+  stepHandoff?: {
+    resolve: (input: TestRunInput) => Promise<StepHandoffWorkflowResolution>;
+    reconcileCleanup: (ref: RunRef) => Promise<{ cleaned: number; failed: number }>;
+  };
   /** Optional control-queue activities for TestGenerationWorkflow and OnboardingProjectWorkflow. */
   generationActivities?: Partial<TestGenerationActivities & OnboardingProjectActivities>;
   /** Optional control-queue activities for FirecrawlContextCrawlWorkflow. */
@@ -202,6 +225,15 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...(ports.publishPrCheck ? { publishPrCheck: ports.publishPrCheck } : {}),
       ...(ports.selectPrCheckTests ? { selectPrCheckTests: ports.selectPrCheckTests } : {}),
       ...(ports.confirmExploreFinding ? { confirmExploreFinding: ports.confirmExploreFinding } : {}),
+      ...(ports.selectionActivities ? { selectionActivities: ports.selectionActivities } : {}),
+    },
+  });
+  const prSelection = createPrCheckSelectionActivities({
+    store,
+    evidence,
+    ports: {
+      ...(ports.selectPrCheckTests ? { selectPrCheckTests: ports.selectPrCheckTests } : {}),
+      ...(ports.selectionActivities ? { selectionActivities: ports.selectionActivities } : {}),
     },
   });
 
@@ -231,8 +263,16 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         taskQueue: CONTROL_QUEUE,
         ...workflows,
         activities: {
+          ...prSelection,
           selectPrCheckTests: prCheck.selectPrCheckTests,
           persistDiscoveryArtifacts: controlOnlyExplore.persistDiscoveryArtifacts,
+          ...createLocalStepCombinationActivities(),
+          ...(ports.stepCombinationActivities ?? {}),
+          syncScreengraphNodesAndEdges: async () => ({ syncedScreens: 0, syncedMoves: 0, linkedMemoryEdges: 0 }),
+          deriveIntentHierarchy: async () => ({ businessCount: 0, productCount: 0, userCount: 0, edgesWritten: 0, usedDecisionModel: false }),
+          alignUserJourneysAndCoverage: async () => ({ journeysTotal: 0, coveredCount: 0, partialCount: 0, uncoveredCount: 0, driftingCount: 0, edgesWritten: 0 }),
+          synthesizeInsightsRecommendationsAndBugs: async () => ({ insightsCount: 0, recommendationsCount: 0, bugsPromoted: 0, edgesWritten: 0, intentDocRefreshed: false, usedDecisionModel: false }),
+          ...(ports.intentSynthesisActivities ?? {}),
           ...(ports.generationActivities ?? {}),
           ...(ports.siteContextActivities ?? {}),
           ...(ports.scoutActivities ?? {}),
@@ -265,7 +305,10 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...(users
         ? {
             user: (ref: string) => users.credentials(ref),
-            needsUser: (job) => Boolean(job.e2e) || [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login'),
+            needsUser: (job) =>
+              Boolean(job.e2e) ||
+              [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login') ||
+              (job.stepHandoff?.authContinuation?.authPrefixSteps ?? []).some((s) => s.type === 'login'),
           }
         : { user: () => undefined, needsUser: false }),
       evidence,
@@ -285,7 +328,10 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...(users
         ? {
             user: (ref: string) => users.credentials(ref),
-            needsUser: (job) => Boolean(job.e2e) || [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login'),
+            needsUser: (job) =>
+              Boolean(job.e2e) ||
+              [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login') ||
+              (job.stepHandoff?.authContinuation?.authPrefixSteps ?? []).some((s) => s.type === 'login'),
           }
         : { user: () => undefined, needsUser: false }),
     });
@@ -297,6 +343,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       preflight: { real: () => engine.preflight() },
       sweepDevice: (runId) => engine.sweep(runId),
       evidence,
+      ...(ports.stepHandoff ? { stepHandoff: ports.stepHandoff } : {}),
       ...(users ? { users } : {}),
       // previewRecording, screengraph and appMap stay unset: the OSS package carries only their outcome types,
       // and each is best-effort evidence beside the verdict (activities.ts answers 'off').
@@ -305,6 +352,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       store,
       engines: { real: midsceneEngine },
       evidence,
+      ...(ports.stepHandoff ? { stepHandoff: ports.stepHandoff } : {}),
       ...(users ? { users } : {}),
     });
     const explore = createExploreActivities({

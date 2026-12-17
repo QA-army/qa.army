@@ -27,4 +27,10 @@ export async function qaRun(ref) {
 
 // Keep the original export so an upgraded worker can replay a qaRun history.
 export { qaRun as testRunWorkflow };
-export { OdrSessionSweepWorkflow, odrSessionSweepWorkflow } from "@qa-army/workflow/workflows";
+export {
+  OdrSessionSweepWorkflow,
+  odrSessionSweepWorkflow,
+  PrCheckSelectionWorkflow,
+  StepCombinationWorkflow,
+  IntentScreengraphSynthesisWorkflow,
+} from "@qa-army/workflow/workflows";
