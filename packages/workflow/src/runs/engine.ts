@@ -87,6 +87,12 @@ export interface RunJob {
   executionMode: 'fast' | 'deep';
   /** The URL of the environment the run targets, when the project has one. */
   targetUrl: string | null;
+  /**
+   * Saved Web Test viewport in CSS pixels. The platform sets this on every web RunJob,
+   * including the desktop default when the Test saved none. Farms and the web engine read it;
+   * they do not substitute another size.
+   */
+  viewport?: { width: number; height: number };
   appId?: string;
   projectEnvironmentId?: string;
   /** Optional specialist runner selection ('e2e' default, 'midscene' vision runner, or 'hermes' macOS/desktop runner). */
