@@ -93,10 +93,31 @@ function routeDisplayName(route: string): string {
     .join(' / ');
 }
 
+const INCONCLUSIVE_SUMMARY =
+  /\b(?:could\s+not\s+(?:confirm|verify|determine)|unable\s+to\s+(?:confirm|verify)|cannot\s+(?:confirm|verify)|inconclusive|blank\s+space|stray\s+dots|did\s+not\s+render|failed\s+to\s+(?:render|load)|not\s+visible|missing\s+from\s+(?:screen|page))\b/i;
+
+function trimAssertionCleanly(text: string, maxChars = 220): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxChars) return normalized;
+  const slice = normalized.slice(0, maxChars);
+  const lastSpace = slice.lastIndexOf(' ');
+  let trimmed = (lastSpace >= Math.floor(maxChars * 0.5) ? slice.slice(0, lastSpace) : slice)
+    .replace(/[,:;/-]+$/, '')
+    .trim();
+  if ((trimmed.match(/"/g) ?? []).length % 2 === 1) {
+    const lastQuote = trimmed.lastIndexOf('"');
+    const beforeQuote = trimmed.slice(0, lastQuote).replace(/[,:;/-]+$/, '').trim();
+    if (beforeQuote.length >= Math.floor(maxChars * 0.4)) trimmed = beforeQuote;
+  }
+  return trimmed;
+}
+
 function assertionTextFor(step: ObservedExploreStep, route: string): string {
-  const summary = step.summary?.trim();
-  if (summary) return summary.slice(0, 220);
-  return `Verify ${route} renders and completes "${step.title}" cleanly`.slice(0, 220);
+  const summary = step.summary?.replace(/\s+/g, ' ').trim();
+  if (summary && !INCONCLUSIVE_SUMMARY.test(summary)) {
+    return trimAssertionCleanly(summary, 220);
+  }
+  return trimAssertionCleanly(`Verify ${route} renders and completes "${step.title}" cleanly`, 220);
 }
 
 function extractRedirects(

@@ -406,4 +406,40 @@ test('compileExploreTests compiles multi-route tests, single-route fallback, sev
   assert.equal(single.tests[0].startRoute, '/');
   assert.equal(single.confirmedReproCandidates.length, 0);
   assert.deepEqual(single.appMap.routes, ['/']);
+
+  // 3. Rejects inconclusive explore summaries and avoids unbalanced trailing quotes
+  const inconclusive = compileExploreTests({
+    targetUrl: 'https://example.com/',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+    result: {
+      ended: 'finished',
+      summary: 'Explored /',
+      stepsCompleted: 2,
+      screensPlaced: 1,
+      newScreens: 0,
+      observedSteps: [
+        {
+          title: 'Check paragraphs',
+          instruction: 'Inspect /',
+          status: 'passed',
+          summary: 'The Arabic and Chinese paragraphs show as blank space with only stray dots, so I could not confirm display.',
+          observedUrl: 'https://example.com/',
+        },
+        {
+          title: 'Open Learn more',
+          instruction: 'Click Learn more',
+          status: 'passed',
+          summary:
+            'The English, French, Russian and Spanish paragraphs render cleanly on the landing page with clear spacing and all navigation controls visible, and clicking Learn more opened the IANA "Example Domains" documentation page.',
+          observedUrl: 'https://example.com/',
+        },
+      ],
+      findings: [],
+    },
+  });
+  assert.equal(inconclusive.tests.length, 1);
+  const firstAssert = inconclusive.tests[0].steps.find((s) => s.type === 'assert');
+  assert.ok(firstAssert);
+  assert.equal((firstAssert.instruction.match(/"/g) ?? []).length % 2, 0);
+  assert.doesNotMatch(firstAssert.instruction, /blank space|could not confirm/i);
 });
