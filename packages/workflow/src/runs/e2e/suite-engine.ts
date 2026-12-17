@@ -15,6 +15,7 @@ import type { EvidenceStore } from '../evidence.ts';
 import { toOutputSteps, toStepResults } from '../steps.ts';
 import { keepE2eEvidence } from './evidence.ts';
 import { classify, parseReport } from './report.ts';
+import { withE2eCauseEnv } from './runner-cause.mjs';
 
 /** run-ci-suite.sh's own exit codes; anything else is e2e's. All are infrastructure: the test never got a verdict. */
 const RUNNER_EXIT: Record<number, { code: string; message: string; retryable: boolean }> = {
@@ -79,7 +80,7 @@ export function interruptGroup(child: ChildProcess, graceMs: number): NodeJS.Tim
 export const spawnRunner: SpawnRunner = (command, args, { cwd, env, signal, logFile, graceMs, stallMs, leaseMs, onLine }) =>
   new Promise((resolveExit, reject) => {
     const log = createWriteStream(logFile, { flags: 'a' });
-    const child = spawn(command, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, env: withE2eCauseEnv(env), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.pipe(log, { end: false });
     child.stderr.pipe(log, { end: false });
     const timers: NodeJS.Timeout[] = [];
