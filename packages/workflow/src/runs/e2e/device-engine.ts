@@ -291,7 +291,7 @@ export interface DeviceEngineOptions {
    */
   commits?: CommitGraph;
   /** The credentials behind a leased user ref. */
-  user: (ref: string) => TestUser | undefined;
+  user: (ref: string) => TestUser | undefined | Promise<TestUser | undefined>;
   /**
    * Whether a run needs a leased TEST account (default true: no account is TEST_USER_UNAVAILABLE). False for a
    * farm whose phone reaches no TEST (Device Farm's): the run goes on with no account, and e2e gets no QAARMY_USER_*.
@@ -437,7 +437,7 @@ export class E2eDeviceEngine implements Engine {
     const flow = binding?.test ?? PLAIN_LANGUAGE_TEST;
     const testFile = resolveTest(this.#o.e2eRoot, flow);
     if (!existsSync(testFile)) throw new EngineError('E2E_TEST_NOT_FOUND', `${flow} is not in the e2e checkout`, { stage: 'dispatch' });
-    const user = context.userRef ? this.#o.user(context.userRef) : undefined;
+    const user = context.userRef ? await this.#o.user(context.userRef) : undefined;
     const requiresUser = typeof this.#o.needsUser === 'function' ? this.#o.needsUser(job) : this.#o.needsUser !== false;
     if (!user && requiresUser) throw new EngineError('TEST_USER_UNAVAILABLE', 'No test user was leased for this run', { stage: 'setup', retryable: true });
     await farm.preflight();

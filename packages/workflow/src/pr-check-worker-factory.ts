@@ -45,7 +45,7 @@ export const WORKFLOWS_PATH = fileURLToPath(new URL('./temporal/workflows.ts', i
 export const WEB_PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../e2e/web');
 
 /** A Test Account pool the engine can also ask for the leased account's credentials (in-process only). */
-export type PrCheckUserPool = UserPool & { credentials(ref: string): TestUser | undefined; describe?(): string };
+export type PrCheckUserPool = UserPool & { credentials(ref: string): TestUser | undefined | Promise<TestUser | undefined>; describe?(): string };
 
 export interface PrCheckWorkerPorts extends PrCheckPorts {
   store: Store;
