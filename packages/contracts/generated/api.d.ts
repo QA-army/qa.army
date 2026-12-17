@@ -646,6 +646,15 @@ export interface components {
              * @enum {string}
              */
             kind?: "hermes_skill";
+            /** @description Target user persona or actor role across Web, Mobile, Desktop, or API surfaces. */
+            userPersona?: string;
+            /**
+             * @description Distinguishes business/product intent from technical/execution intent.
+             * @enum {string}
+             */
+            intentLayer?: "business_intent" | "technical_intent";
+            /** @description User journeys or saved Tests governed or verified by this Memory. */
+            flows?: string[];
         };
         Adapter: {
             name: string;

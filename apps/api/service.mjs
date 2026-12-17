@@ -125,6 +125,23 @@ function assertMemorySecretFree(text) {
 
 async function validateMemoryWrite(db, p, body, workspaceScoped = false) {
   assertMemorySecretFree(body.text);
+  if (body.userPersona !== undefined) {
+    assertMemorySecretFree(body.userPersona);
+    if (typeof body.userPersona !== "string" || !body.userPersona.trim() || [...body.userPersona.trim()].length > 120) {
+      throw invalid("Memory userPersona must be 1 to 120 characters.");
+    }
+  }
+  if (body.flows !== undefined) {
+    if (!Array.isArray(body.flows) || body.flows.length > 12) {
+      throw invalid("Memory flows must list at most 12 entries.");
+    }
+    for (const flow of body.flows) {
+      assertMemorySecretFree(flow);
+      if (typeof flow !== "string" || !flow.trim() || [...flow.trim()].length > 120) {
+        throw invalid("Each Memory flow must be 1 to 120 characters.");
+      }
+    }
+  }
   await workspace(db, p, true);
   if (!workspaceScoped) {
     // Admission takes the matching shared lock so archiving and new admissions have a stable order.
@@ -168,7 +185,10 @@ async function validateMemoryWrite(db, p, body, workspaceScoped = false) {
   }
   if (body.state === "archived" || (body.state === "approved" && head?.document.state === "proposed")) {
     if (!head || body.text !== head.document.text || !isDeepStrictEqual(body.sources, head.document.sources) ||
-        !isDeepStrictEqual(body.provenance, head.document.provenance)) {
+        !isDeepStrictEqual(body.provenance, head.document.provenance) ||
+        body.userPersona !== head.document.userPersona ||
+        body.intentLayer !== head.document.intentLayer ||
+        !isDeepStrictEqual(body.flows, head.document.flows)) {
       throw invalid("Review the current revision. Save text or source corrections as a new proposal.");
     }
   }
