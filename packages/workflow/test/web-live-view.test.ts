@@ -89,7 +89,7 @@ test('HybridBrowserFarm propagates liveView metadata for local and ODR cloud bro
     const localSession = await farm.prepare(localJob, previewBuild(localJob));
     assert.deepEqual(localSession.liveView, {
       provider: 'local-chromium',
-      viewport: { width: 1280, height: 720 },
+      viewport: { width: 1440, height: 900 },
     });
 
     for (const provider of providers) {
@@ -142,6 +142,8 @@ test('attachLiveFrameCapture captures CDP screencast PNGs, supports screenshot f
       fallbackDelayMs: 5_000,
     });
     assert.equal(sent[0]?.method, 'Page.startScreencast');
+    assert.equal(sent[0]?.params?.maxWidth, 1440);
+    assert.equal(sent[0]?.params?.maxHeight, 900);
     listeners.get('Page.screencastFrame')?.({ sessionId: 42, data: png1.toString('base64') });
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(sent.some((m) => m.method === 'Page.screencastFrameAck' && m.params?.sessionId === 42));

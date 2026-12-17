@@ -237,7 +237,7 @@ export class LocalChromiumFarm implements DeviceFarm {
           '-i',
           concatFile,
           '-vf',
-          'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p',
+          'scale=1440:900:force_original_aspect_ratio=decrease,pad=1440:900:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p',
           '-c:v',
           'libx264',
           '-pix_fmt',

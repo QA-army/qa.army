@@ -40,7 +40,7 @@ export async function publishSessionLiveCapability(
       provider: live.provider,
       sessionId: live.sessionId ?? job.runId,
       url: live.url,
-      viewport: live.viewport ?? { width: 1280, height: 720 },
+      viewport: live.viewport ?? { width: 1440, height: 900 },
       expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
     })
     .catch(() => {});
