@@ -729,6 +729,7 @@ export class E2eDeviceEngine implements Engine {
       const planForAttempt = plan
         ? {
             ...plan,
+            ...(job.projectId ? { projectId: job.projectId } : {}),
             ...(capturePolicy !== 'STANDARD' ? { capturePolicy } : {}),
             ...(plan.stepHandoff
               ? {

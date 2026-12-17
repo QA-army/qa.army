@@ -120,7 +120,6 @@ export function plainLanguagePlan(job: RunJob): PlainLanguagePlan {
       key: baseKey,
       context,
       steps,
-      ...(job.projectId ? { projectId: job.projectId } : {}),
       ...(job.capturePolicy ? { capturePolicy: job.capturePolicy } : {}),
     };
   }
@@ -157,7 +156,6 @@ export function plainLanguagePlan(job: RunJob): PlainLanguagePlan {
     key: `${safeBase}__${modeCode}__${safeHash}`,
     context,
     steps,
-    ...(job.projectId ? { projectId: job.projectId } : {}),
     ...(capturePolicy ? { capturePolicy } : {}),
     stepHandoff,
   };
