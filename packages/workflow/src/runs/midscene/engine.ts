@@ -43,7 +43,7 @@ export interface MidsceneDeviceEngineOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly backend?: string;
   readonly ffmpeg?: string;
-  readonly user?: (ref: string) => { email: string; password: string; otp?: string } | undefined;
+  readonly user?: (ref: string) => { email: string; password: string; otp?: string } | undefined | Promise<{ email: string; password: string; otp?: string } | undefined>;
   readonly needsUser?: ((job: RunJob) => boolean) | boolean;
   readonly createAgent?: (page: Page, modelConfig: Record<string, string>) => MidsceneAgentLike;
   readonly launcher?: Pick<typeof chromium, 'launch' | 'connectOverCDP'>;
@@ -168,7 +168,7 @@ export class MidsceneDeviceEngine implements Engine {
         ? this.#o.needsUser(job)
         : this.#o.needsUser !== false &&
           (Boolean(job.e2e) || [...(job.setup ?? []), ...job.steps].some((s) => !s.disabled && s.type === 'login'));
-    const user = needUser && context.userRef && this.#o.user ? this.#o.user(context.userRef) : undefined;
+    const user = needUser && context.userRef && this.#o.user ? await this.#o.user(context.userRef) : undefined;
     if (needUser && !user) {
       throw new EngineError('TEST_USER_UNAVAILABLE', 'No Test Account credentials were provisioned for this Midscene run', {
         stage: 'setup',
