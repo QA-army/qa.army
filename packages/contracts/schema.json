@@ -169,6 +169,30 @@
             "hermes_skill"
           ],
           "description": "A Hermes-generated skill held as Project data. Omitted for ordinary Memory facts."
+        },
+        "userPersona": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Target user persona or actor role across Web, Mobile, Desktop, or API surfaces."
+        },
+        "intentLayer": {
+          "type": "string",
+          "enum": [
+            "business_intent",
+            "technical_intent"
+          ],
+          "description": "Distinguishes business/product intent from technical/execution intent."
+        },
+        "flows": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "description": "User journeys or saved Tests governed or verified by this Memory."
         }
       }
     },

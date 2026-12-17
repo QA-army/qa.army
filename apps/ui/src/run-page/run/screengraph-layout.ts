@@ -21,6 +21,27 @@ export const NODE_HEIGHT = 300;
 export const COLUMN_GAP = 136;
 export const ROW_GAP = 48;
 export const PADDING = 40;
+
+export interface LayoutDimensions {
+  readonly nodeWidth?: number;
+  readonly nodeHeight?: number;
+  readonly columnGap?: number;
+  readonly rowGap?: number;
+}
+
+export const DESKTOP_LAYOUT_DIMS: Required<LayoutDimensions> = {
+  nodeWidth: 236,
+  nodeHeight: 196,
+  columnGap: 108,
+  rowGap: 44,
+};
+
+export const MOBILE_LAYOUT_DIMS: Required<LayoutDimensions> = {
+  nodeWidth: 148,
+  nodeHeight: 316,
+  columnGap: 112,
+  rowGap: 44,
+};
 /** The stroke-dasharray of back, cross and other non-tree edges. */
 export const EDGE_DASH = "6 4";
 /** A move bridging untracked captures is dotted. */
@@ -37,6 +58,8 @@ const ARC_OFFSET = 16;
 export interface Layout {
   width: number;
   height: number;
+  nodeWidth?: number;
+  nodeHeight?: number;
   /** x and y are the box's top left. */
   nodes: Array<{ id: string; x: number; y: number; column: number; row: number }>;
   /** One path per (from, to): parallel moves share it. `dotted` (untracked captures bridged) only on a run's own graph. */
@@ -66,7 +89,7 @@ interface Point {
 }
 
 /** A run's own graph: column = BFS depth from start.to over first-visit moves, plus one; rows in first-visit order. */
-export function layoutRunGraph(graph: RunScreengraph): Layout {
+export function layoutRunGraph(graph: RunScreengraph, dims?: LayoutDimensions): Layout {
   const order = graph.screens.map((screen) => screen.id);
   const known = new Set(order);
   const entry = graph.start && known.has(graph.start.to) ? graph.start.to : (order[0] ?? null);
@@ -85,14 +108,14 @@ export function layoutRunGraph(graph: RunScreengraph): Layout {
       }
     }
   }
-  return place(order, depth, groupEdges(graph.moves, known, tree), entry !== null && graph.start !== null ? entry : null);
+  return place(order, depth, groupEdges(graph.moves, known, tree), entry !== null && graph.start !== null ? entry : null, dims);
 }
 
 /**
  * The whole-app map, from the map alone (§18.6). The entry is the live screen with the most starts (ties to the lowest
  * id). Each screen's tree edge is its move with the earliest firstAt from a screen already reached; rows go in id order.
  */
-export function layoutAppMap(map: RunAppMapView["map"]): Layout {
+export function layoutAppMap(map: RunAppMapView["map"], dims?: LayoutDimensions): Layout {
   const screens = [...map.screens].sort((a, b) => compareIds(a.id, b.id));
   const order = screens.map((screen) => screen.id);
   const known = new Set(order);
@@ -134,7 +157,7 @@ export function layoutAppMap(map: RunAppMapView["map"]): Layout {
       }
     }
   }
-  return place(order, depth, groupEdges(map.moves, known, tree), entry);
+  return place(order, depth, groupEdges(map.moves, known, tree), entry, dims);
 }
 
 /** The earlier first sighting; equal times go to the lower source id, then the label. */
@@ -173,7 +196,11 @@ function groupEdges(moves: readonly GroupSource[], known: ReadonlySet<string>, t
   }));
 }
 
-function place(order: readonly string[], depth: ReadonlyMap<string, number>, groups: readonly EdgeGroup[], entry: string | null): Layout {
+function place(order: readonly string[], depth: ReadonlyMap<string, number>, groups: readonly EdgeGroup[], entry: string | null, dims?: LayoutDimensions): Layout {
+  const nw = dims?.nodeWidth ?? NODE_WIDTH;
+  const nh = dims?.nodeHeight ?? NODE_HEIGHT;
+  const cg = dims?.columnGap ?? COLUMN_GAP;
+  const rg = dims?.rowGap ?? ROW_GAP;
   let lastColumn = 0;
   for (const d of depth.values()) lastColumn = Math.max(lastColumn, d + 1);
   const unreached = order.filter((id) => !depth.has(id));
@@ -186,7 +213,7 @@ function place(order: readonly string[], depth: ReadonlyMap<string, number>, gro
     const column = d === undefined ? unreachedColumn : d + 1;
     const row = rowsIn.get(column) ?? 0;
     rowsIn.set(column, row + 1);
-    const node = { id, x: PADDING + column * (NODE_WIDTH + COLUMN_GAP), y: PADDING + row * (NODE_HEIGHT + ROW_GAP), column, row };
+    const node = { id, x: PADDING + column * (nw + cg), y: PADDING + row * (nh + rg), column, row };
     nodes.push(node);
     byId.set(id, node);
   }
@@ -208,27 +235,27 @@ function place(order: readonly string[], depth: ReadonlyMap<string, number>, gro
     let points: [Point, Point, Point, Point];
     if (columns === 1) {
       // Right middle to left middle, the tree edge's shape (a non-tree one is the same curve, dashed).
-      const p0 = { x: from.x + NODE_WIDTH, y: from.y + NODE_HEIGHT / 2 };
-      const p3 = { x: to.x, y: to.y + NODE_HEIGHT / 2 };
+      const p0 = { x: from.x + nw, y: from.y + nh / 2 };
+      const p3 = { x: to.x, y: to.y + nh / 2 };
       const mid = (p0.x + p3.x) / 2;
       points = [p0, { x: mid, y: p0.y }, { x: mid, y: p3.y }, p3];
     } else if (columns === 0) {
       // Within one column: an arc out into the gap on the left.
-      const p0 = { x: from.x, y: from.y + NODE_HEIGHT / 2 };
-      const p3 = { x: to.x, y: to.y + NODE_HEIGHT / 2 };
+      const p0 = { x: from.x, y: from.y + nh / 2 };
+      const p3 = { x: to.x, y: to.y + nh / 2 };
       const lift = ARC_LIFT + offsetFor(`left:${from.column}`, p0.y, p3.y);
       points = [p0, { x: p0.x - lift, y: p0.y }, { x: p3.x - lift, y: p3.y }, p3];
     } else if (columns > 1) {
       // A forward skip arcs over the top.
-      const p0 = { x: from.x + NODE_WIDTH / 2, y: from.y };
-      const p3 = { x: to.x + NODE_WIDTH / 2, y: to.y };
+      const p0 = { x: from.x + nw / 2, y: from.y };
+      const p3 = { x: to.x + nw / 2, y: to.y };
       const top = Math.min(p0.y, p3.y);
       const lift = ARC_LIFT + ARC_SLOPE * Math.abs(p3.x - p0.x) + offsetFor(`over:${top}`, p0.x, p3.x);
       points = [p0, { x: p0.x, y: top - lift }, { x: p3.x, y: top - lift }, p3];
     } else {
       // Back and cross edges (target at or before the source's column) arc below the row.
-      const p0 = { x: from.x + NODE_WIDTH / 2, y: from.y + NODE_HEIGHT };
-      const p3 = { x: to.x + NODE_WIDTH / 2, y: to.y + NODE_HEIGHT };
+      const p0 = { x: from.x + nw / 2, y: from.y + nh };
+      const p3 = { x: to.x + nw / 2, y: to.y + nh };
       const base = Math.max(p0.y, p3.y);
       const lift = ARC_LIFT + ARC_SLOPE * Math.abs(p3.x - p0.x) + offsetFor(`below:${base}`, p0.x, p3.x);
       points = [p0, { x: p0.x, y: base + lift }, { x: p3.x, y: base + lift }, p3];
@@ -246,9 +273,9 @@ function place(order: readonly string[], depth: ReadonlyMap<string, number>, gro
   }
 
   const columns = Math.max(lastColumn, unreached.length > 0 ? unreachedColumn : 0) + 1;
-  let width = PADDING * 2 + columns * NODE_WIDTH + (columns - 1) * COLUMN_GAP;
-  let height = PADDING * 2 + NODE_HEIGHT;
-  for (const node of nodes) height = Math.max(height, node.y + NODE_HEIGHT + PADDING);
+  let width = PADDING * 2 + columns * nw + (columns - 1) * cg;
+  let height = PADDING * 2 + nh;
+  for (const node of nodes) height = Math.max(height, node.y + nh + PADDING);
   for (const { points } of curves) {
     for (const p of points) {
       height = Math.max(height, p.y + PADDING);
@@ -260,6 +287,8 @@ function place(order: readonly string[], depth: ReadonlyMap<string, number>, gro
   return {
     width: round(width),
     height: round(height),
+    nodeWidth: nw,
+    nodeHeight: nh,
     nodes,
     edges: curves.map(({ group, points: [p0, p1, p2, p3] }) => ({
       from: group.from,
@@ -275,7 +304,7 @@ function place(order: readonly string[], depth: ReadonlyMap<string, number>, gro
         text: group.text,
       },
     })),
-    start: entryNode ? { x: PADDING + NODE_WIDTH / 2, y: entryNode.y + NODE_HEIGHT / 2 } : null,
+    start: entryNode ? { x: PADDING + nw / 2, y: entryNode.y + nh / 2 } : null,
     unreached,
   };
 }
@@ -679,12 +708,14 @@ export function viewBoxOf(layout: Layout, ids: ReadonlySet<string> | null): { x:
   if (ids === null || layout.nodes.every((node) => ids.has(node.id))) return { x: 0, y: 0, width: layout.width, height: layout.height };
   const shown = layout.nodes.filter((node) => ids.has(node.id));
   if (shown.length === 0) return { x: 0, y: 0, width: layout.width, height: layout.height };
+  const nw = layout.nodeWidth ?? NODE_WIDTH;
+  const nh = layout.nodeHeight ?? NODE_HEIGHT;
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const node of shown) {
     left = Math.min(left, node.x);
     top = Math.min(top, node.y);
-    right = Math.max(right, node.x + NODE_WIDTH);
-    bottom = Math.max(bottom, node.y + NODE_HEIGHT);
+    right = Math.max(right, node.x + nw);
+    bottom = Math.max(bottom, node.y + nh);
   }
   // Column 1 holds only the entry (BFS depth 0), so the Start pill comes along with it.
   if (layout.start && shown.some((node) => node.column === 1)) left = Math.min(left, PADDING);

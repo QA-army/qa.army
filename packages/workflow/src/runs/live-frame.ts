@@ -1,0 +1,313 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { FarmSession } from '../devices/farm.ts';
+import type { EngineContext, RunJob } from './engine.ts';
+import type { EvidenceStore } from './evidence.ts';
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+const HEARTBEAT_REFRESH_MS = 5_000;
+
+export function parsePngGeometry(bytes: Uint8Array): { readonly width: number; readonly height: number } | null {
+  if (bytes.length < 45) return null;
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+  const type = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+  if (type !== 'IHDR') return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(8) !== 13) return null;
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || width > 4096 || height < 1 || height > 4096) {
+    return null;
+  }
+  return { width, height };
+}
+
+export async function publishSessionLiveCapability(
+  evidence: EvidenceStore,
+  job: Pick<RunJob, 'teamId' | 'runId'>,
+  context: Pick<EngineContext, 'attempt'>,
+  session: Pick<FarmSession, 'liveView'>,
+): Promise<void> {
+  const live = session.liveView;
+  if (!live?.url || live.provider === 'local-chromium' || !evidence.putLiveCapability) return;
+  await evidence
+    .putLiveCapability(job.teamId, job.runId, {
+      attempt: context.attempt ?? 1,
+      provider: live.provider,
+      sessionId: live.sessionId ?? job.runId,
+      url: live.url,
+      viewport: live.viewport ?? { width: 1280, height: 720 },
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    })
+    .catch(() => {});
+}
+
+interface DiskLiveFrameMeta {
+  readonly sequence?: unknown;
+  readonly offsetMs?: unknown;
+  readonly width?: unknown;
+  readonly height?: unknown;
+  readonly mediaType?: unknown;
+  readonly sha256?: unknown;
+  readonly capturedAt?: unknown;
+}
+
+export function startDirLiveFrameForwarder(options: {
+  readonly outDir: string;
+  readonly evidence: EvidenceStore;
+  readonly teamId: string;
+  readonly runId: string;
+  readonly attempt: number;
+  readonly pollMs?: number;
+}): { stop(): Promise<void> } {
+  const { outDir, evidence, teamId, runId, attempt, pollMs = 600 } = options;
+  if (!evidence.putLiveFrame) return { stop: async () => {} };
+
+  const metaFile = join(outDir, 'live-frame.meta.json');
+  const pngFile = join(outDir, 'live-frame.png');
+  let stopped = false;
+  let lastSequence = 0;
+  let inFlight: Promise<void> | null = null;
+
+  const tick = async () => {
+    if (stopped || inFlight) return;
+    inFlight = (async () => {
+      try {
+        const metaRaw = await readFile(metaFile, 'utf8').catch(() => null);
+        if (!metaRaw || stopped) return;
+        const meta = JSON.parse(metaRaw) as DiskLiveFrameMeta;
+        if (
+          typeof meta.sequence !== 'number'
+          || !Number.isSafeInteger(meta.sequence)
+          || meta.sequence <= lastSequence
+          || meta.sequence < 1
+          || meta.sequence > 900_000
+          || typeof meta.offsetMs !== 'number'
+          || !Number.isSafeInteger(meta.offsetMs)
+          || meta.offsetMs < 0
+          || meta.offsetMs > 900_000
+          || meta.mediaType !== 'image/png'
+          || typeof meta.sha256 !== 'string'
+          || !/^[a-f0-9]{64}$/.test(meta.sha256)
+          || typeof meta.capturedAt !== 'string'
+        ) {
+          return;
+        }
+        const bytes = await readFile(pngFile).catch(() => null);
+        if (!bytes || stopped || bytes.byteLength < 45 || bytes.byteLength > MAX_FRAME_BYTES) return;
+        const geometry = parsePngGeometry(bytes);
+        if (!geometry) return;
+        const actualSha = createHash('sha256').update(bytes).digest('hex');
+        if (actualSha !== meta.sha256) return;
+        await evidence.putLiveFrame!(teamId, runId, {
+          attempt,
+          sequence: meta.sequence,
+          offsetMs: meta.offsetMs,
+          width: geometry.width,
+          height: geometry.height,
+          mediaType: 'image/png',
+          sha256: actualSha,
+          bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          capturedAt: meta.capturedAt,
+        });
+        lastSequence = meta.sequence;
+      } catch {
+        // Live frame forwarding is best-effort and never breaks test runs.
+      } finally {
+        inFlight = null;
+      }
+    })();
+    await inFlight;
+  };
+
+  const timer = setInterval(() => {
+    void tick();
+  }, pollMs);
+  timer.unref?.();
+
+  return {
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      if (inFlight) {
+        await Promise.race([inFlight, new Promise((resolve) => setTimeout(resolve, 2_000))]).catch(() => {});
+      }
+    },
+  };
+}
+
+interface CdpSessionLike {
+  on(event: string, listener: (payload: { data?: string; sessionId?: number }) => void): void;
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  detach?(): Promise<void>;
+}
+
+interface ContextLike {
+  newCDPSession?(page: unknown): Promise<CdpSessionLike>;
+}
+
+interface PageLike {
+  screenshot?(options: { type: 'png'; timeout?: number }): Promise<Buffer>;
+}
+
+export async function startPageLiveFramePublisher(options: {
+  readonly context: ContextLike | undefined | null;
+  readonly page: PageLike | undefined | null;
+  readonly evidence: EvidenceStore;
+  readonly teamId: string;
+  readonly runId: string;
+  readonly attempt: number;
+  readonly maxWidth?: number;
+  readonly maxHeight?: number;
+  readonly minIntervalMs?: number;
+  readonly fallbackDelayMs?: number;
+  readonly fallbackIntervalMs?: number;
+}): Promise<{ stop(): Promise<void> }> {
+  const {
+    context,
+    page,
+    evidence,
+    teamId,
+    runId,
+    attempt,
+    maxWidth = 1440,
+    maxHeight = 900,
+    minIntervalMs = 750,
+    fallbackDelayMs = 2_500,
+    fallbackIntervalMs = 1_000,
+  } = options;
+  if (!evidence.putLiveFrame || !page) return { stop: async () => {} };
+
+  const startedAtMs = Date.now();
+  let stopped = false;
+  let sequence = 0;
+  let lastSha = '';
+  let lastUploadedAtMs = 0;
+  let lastAttemptAtMs = 0;
+  let cdpFrames = 0;
+  let cdpSession: CdpSessionLike | null = null;
+  let fallbackDelayTimer: ReturnType<typeof setTimeout> | undefined;
+  let fallbackTimer: ReturnType<typeof setInterval> | undefined;
+  let inFlight: Promise<void> | null = null;
+
+  const publishBytes = (raw: Buffer) => {
+    if (stopped || inFlight || raw.byteLength < 45 || raw.byteLength > MAX_FRAME_BYTES) return;
+    const geometry = parsePngGeometry(raw);
+    if (!geometry) return;
+    const nowMs = Date.now();
+    const sha256 = createHash('sha256').update(raw).digest('hex');
+    if (sha256 === lastSha && nowMs - lastUploadedAtMs < HEARTBEAT_REFRESH_MS) return;
+    const nextSeq = Math.min(900_000, sequence + 1);
+    const offsetMs = Math.min(900_000, Math.max(0, nowMs - startedAtMs));
+    inFlight = evidence
+      .putLiveFrame!(teamId, runId, {
+        attempt,
+        sequence: nextSeq,
+        offsetMs,
+        width: geometry.width,
+        height: geometry.height,
+        mediaType: 'image/png',
+        sha256,
+        bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+        capturedAt: new Date(nowMs).toISOString(),
+      })
+      .then(() => {
+        sequence = nextSeq;
+        lastSha = sha256;
+        lastUploadedAtMs = nowMs;
+      })
+      .catch(() => {})
+      .finally(() => {
+        inFlight = null;
+      });
+  };
+
+  const stopFallback = () => {
+    if (fallbackDelayTimer) {
+      clearTimeout(fallbackDelayTimer);
+      fallbackDelayTimer = undefined;
+    }
+    if (fallbackTimer) {
+      clearInterval(fallbackTimer);
+      fallbackTimer = undefined;
+    }
+  };
+
+  const startFallback = () => {
+    if (stopped || fallbackTimer || typeof page.screenshot !== 'function') return;
+    let capturing = false;
+    const sample = async () => {
+      if (stopped || capturing || cdpFrames > 0 || inFlight) return;
+      capturing = true;
+      try {
+        const buf = await page.screenshot!({ type: 'png', timeout: 2_000 });
+        if (!stopped && cdpFrames === 0 && Buffer.isBuffer(buf)) {
+          lastAttemptAtMs = Date.now();
+          publishBytes(buf);
+        }
+      } catch {
+        // Ignore transient navigation/close failures.
+      } finally {
+        capturing = false;
+      }
+    };
+    void sample();
+    fallbackTimer = setInterval(() => {
+      void sample();
+    }, fallbackIntervalMs);
+    fallbackTimer.unref?.();
+  };
+
+  try {
+    if (context && typeof context.newCDPSession === 'function') {
+      cdpSession = await context.newCDPSession(page);
+      cdpSession.on('Page.screencastFrame', (payload) => {
+        if (typeof payload.sessionId === 'number') {
+          void cdpSession?.send('Page.screencastFrameAck', { sessionId: payload.sessionId }).catch(() => {});
+        }
+        if (stopped || typeof payload.data !== 'string') return;
+        cdpFrames += 1;
+        stopFallback();
+        const nowMs = Date.now();
+        if (nowMs - lastAttemptAtMs < minIntervalMs) return;
+        lastAttemptAtMs = nowMs;
+        publishBytes(Buffer.from(payload.data, 'base64'));
+      });
+      await cdpSession.send('Page.startScreencast', {
+        format: 'png',
+        maxWidth,
+        maxHeight,
+        everyNthFrame: 2,
+      });
+      fallbackDelayTimer = setTimeout(() => {
+        if (!stopped && cdpFrames === 0) startFallback();
+      }, fallbackDelayMs);
+      fallbackDelayTimer.unref?.();
+    } else {
+      startFallback();
+    }
+  } catch {
+    startFallback();
+  }
+
+  return {
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      stopFallback();
+      const session = cdpSession;
+      cdpSession = null;
+      if (session) {
+        await session.send('Page.stopScreencast').catch(() => {});
+        await session.detach?.().catch(() => {});
+      }
+      if (inFlight) {
+        await Promise.race([inFlight, new Promise((resolve) => setTimeout(resolve, 2_000))]).catch(() => {});
+      }
+    },
+  };
+}

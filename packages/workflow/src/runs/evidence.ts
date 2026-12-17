@@ -40,6 +40,27 @@ export interface StoredEvidence extends EvidenceItem {
   bytes: Uint8Array;
 }
 
+export interface LiveFramePayload {
+  readonly attempt: number;
+  readonly sequence: number;
+  readonly offsetMs: number;
+  readonly width: number;
+  readonly height: number;
+  readonly mediaType: 'image/png';
+  readonly sha256: string;
+  readonly bytes: Uint8Array;
+  readonly capturedAt: string;
+}
+
+export interface LiveCapabilityPayload {
+  readonly attempt: number;
+  readonly provider: 'hyperbrowser' | 'kernel' | 'browserbase' | 'steel';
+  readonly sessionId: string;
+  readonly url: string;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly expiresAt: string;
+}
+
 export interface EvidenceStore {
   /** Stores (or replaces) one file. Throws on a name outside EVIDENCE_NAME. */
   put(teamId: string, runId: string, name: string, bytes: Uint8Array, meta?: EvidenceMeta): Promise<EvidenceItem>;
@@ -50,6 +71,14 @@ export interface EvidenceStore {
   get(teamId: string, runId: string, name: string): Promise<StoredEvidence | null>;
   /** Everything stored for the run, by name, with the sha256 recorded when each was written. */
   list(teamId: string, runId: string): Promise<EvidenceItem[]>;
+  /** Publishes an ephemeral live-view frame sidecar outside the finalized evidence manifest. */
+  putLiveFrame?(teamId: string, runId: string, frame: LiveFramePayload): Promise<void>;
+  /** Reads the latest ephemeral live-view frame sidecar, or null when none exists. */
+  getLiveFrame?(teamId: string, runId: string): Promise<LiveFramePayload | null>;
+  /** Publishes an ephemeral provider live-view capability sidecar outside the finalized evidence manifest. */
+  putLiveCapability?(teamId: string, runId: string, capability: LiveCapabilityPayload): Promise<void>;
+  /** Clears ephemeral live-view sidecars when an attempt finishes. */
+  clearLiveView?(teamId: string, runId: string): Promise<void>;
 }
 
 /**
@@ -101,6 +130,8 @@ export const byName = (a: EvidenceItem, b: EvidenceItem) => (a.name < b.name ? -
 /** For tests and the default app: evidence lives as long as the process. Copies in and out. */
 export class MemoryEvidenceStore implements EvidenceStore {
   readonly #runs = new Map<string, Map<string, StoredEvidence>>();
+  readonly #liveFrames = new Map<string, LiveFramePayload>();
+  readonly #liveCapabilities = new Map<string, LiveCapabilityPayload>();
   readonly #now: () => Date;
 
   constructor(now: () => Date = () => new Date()) {
@@ -127,6 +158,35 @@ export class MemoryEvidenceStore implements EvidenceStore {
   async list(teamId: string, runId: string): Promise<EvidenceItem[]> {
     const files = this.#runs.get(`${teamId}/${runId}`);
     return [...(files?.values() ?? [])].map(({ bytes: _bytes, ...item }) => item).sort(byName);
+  }
+
+  async putLiveFrame(teamId: string, runId: string, frame: LiveFramePayload): Promise<void> {
+    checkOwner(teamId, runId);
+    this.#liveFrames.set(`${teamId}/${runId}`, { ...frame, bytes: Uint8Array.from(frame.bytes) });
+  }
+
+  async getLiveFrame(teamId: string, runId: string): Promise<LiveFramePayload | null> {
+    if (!OWNER_ID.test(teamId) || !OWNER_ID.test(runId)) return null;
+    const found = this.#liveFrames.get(`${teamId}/${runId}`);
+    return found ? { ...found, bytes: Uint8Array.from(found.bytes) } : null;
+  }
+
+  async putLiveCapability(teamId: string, runId: string, capability: LiveCapabilityPayload): Promise<void> {
+    checkOwner(teamId, runId);
+    this.#liveCapabilities.set(`${teamId}/${runId}`, { ...capability });
+  }
+
+  async getLiveCapability(teamId: string, runId: string): Promise<LiveCapabilityPayload | null> {
+    if (!OWNER_ID.test(teamId) || !OWNER_ID.test(runId)) return null;
+    const found = this.#liveCapabilities.get(`${teamId}/${runId}`);
+    return found ? { ...found } : null;
+  }
+
+  async clearLiveView(teamId: string, runId: string): Promise<void> {
+    if (!OWNER_ID.test(teamId) || !OWNER_ID.test(runId)) return;
+    const key = `${teamId}/${runId}`;
+    this.#liveFrames.delete(key);
+    this.#liveCapabilities.delete(key);
   }
 }
 
@@ -214,6 +274,54 @@ export class LocalEvidenceStore implements EvidenceStore {
       if (found) items.push({ name, mediaType: found.mediaType, sha256: found.sha256, byteSize: found.byteSize, capturedAt: found.capturedAt });
     }
     return items.sort(byName);
+  }
+
+  async putLiveFrame(teamId: string, runId: string, frame: LiveFramePayload): Promise<void> {
+    checkOwner(teamId, runId);
+    const runDir = this.#runDir(teamId, runId);
+    if (!runDir) throw new Error(`Live frame would be stored outside ${this.#root}`);
+    const liveDir = join(runDir, '.live');
+    await mkdir(liveDir, { recursive: true });
+    const { bytes: _bytes, ...meta } = frame;
+    await writeAtomically(join(liveDir, 'frame.png'), frame.bytes);
+    await writeAtomically(join(liveDir, 'frame.json'), Buffer.from(JSON.stringify(meta)));
+  }
+
+  async getLiveFrame(teamId: string, runId: string): Promise<LiveFramePayload | null> {
+    const runDir = this.#runDir(teamId, runId);
+    if (!runDir) return null;
+    const liveDir = join(runDir, '.live');
+    try {
+      const [metaRaw, bytes] = await Promise.all([
+        readFile(join(liveDir, 'frame.json'), 'utf8'),
+        readFile(join(liveDir, 'frame.png')),
+      ]);
+      const meta = JSON.parse(metaRaw) as Omit<LiveFramePayload, 'bytes'>;
+      if (meta.mediaType !== 'image/png' || typeof meta.sha256 !== 'string') return null;
+      const actualSha = createHash('sha256').update(bytes).digest('hex');
+      if (actualSha !== meta.sha256) return null;
+      return {
+        ...meta,
+        bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async putLiveCapability(teamId: string, runId: string, capability: LiveCapabilityPayload): Promise<void> {
+    checkOwner(teamId, runId);
+    const runDir = this.#runDir(teamId, runId);
+    if (!runDir) throw new Error(`Live capability would be stored outside ${this.#root}`);
+    const liveDir = join(runDir, '.live');
+    await mkdir(liveDir, { recursive: true });
+    await writeAtomically(join(liveDir, 'capability.json'), Buffer.from(JSON.stringify(capability)));
+  }
+
+  async clearLiveView(teamId: string, runId: string): Promise<void> {
+    const runDir = this.#runDir(teamId, runId);
+    if (!runDir) return;
+    await rm(join(runDir, '.live'), { recursive: true, force: true }).catch(() => {});
   }
 
   /** The stored description, if it is there and well formed. The hash is recomputed on get anyway. */
