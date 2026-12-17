@@ -137,7 +137,16 @@ export function projectRunMediaKind(events: readonly RunEvent[], selectedAttempt
   if (selectedAttempt === null) return "unknown";
   const attempt = selectedAttempt ?? Math.max(0, ...events.map(event => event.attempt ?? 0));
   if (projectNativeDevice(events, attempt)) return "native";
-  return attempt > 0 && events.some(event => event.attempt === attempt && event.kind === "browser.state") ? "browser" : "unknown";
+  if (attempt > 0 && events.some(event => event.attempt === attempt && (
+    event.kind === "browser.state"
+    || (event.kind === "evidence.ready" && (
+      event.safePayload.evidence_kind === "REPLAY"
+      || event.safePayload.evidence_kind === "CONSOLE"
+      || event.safePayload.evidence_kind === "NETWORK"
+    ))
+    || (event.kind === "result.final" && event.safePayload.recording_finalization === "SUCCEEDED")
+  ))) return "browser";
+  return "unknown";
 }
 
 /** Derive display activity without rewriting the canonical Run receipt or ledger. */

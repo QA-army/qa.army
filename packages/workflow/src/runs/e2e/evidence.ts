@@ -24,6 +24,10 @@ export const AI_TRACE_FILE = 'ai-trace.json';
 export const BUG_CANDIDATES_FILE = 'bug-candidates.json';
 /** Runner perf/memory step telemetry (<output>/step-telemetry.ndjson). */
 export const STEP_TELEMETRY_FILE = 'step-telemetry.ndjson';
+/** Browser console debugger records (<output>/console.ndjson). */
+export const CONSOLE_NDJSON_FILE = 'console.ndjson';
+/** Browser network debugger records (<output>/network.ndjson). */
+export const NETWORK_NDJSON_FILE = 'network.ndjson';
 /** A trace over this is not kept: it is a record beside the verdict, not worth a run's storage. */
 export const AI_TRACE_MAX_BYTES = 20 * 1024 * 1024;
 /** screens.json is cut to this by dropping trees from the end. */
@@ -67,6 +71,10 @@ export interface AttemptEvidence {
   bugCandidatesFile?: string;
   /** Runner perf/memory step telemetry (<output>/step-telemetry.ndjson), absolute. */
   stepTelemetryFile?: string;
+  /** Browser console debugger records (<output>/console.ndjson), absolute. */
+  consoleNdjsonFile?: string;
+  /** Browser network debugger records (<output>/network.ndjson), absolute. */
+  networkNdjsonFile?: string;
   /** The test user's password, OTP and email: scrubbed from the screen trees and the model trace before they are stored. */
   secrets?: readonly (string | undefined)[];
 }
@@ -108,6 +116,8 @@ export async function keepAttemptFiles(evidence: EvidenceStore, job: RunJob, out
   if (!stepsKept && (await keepAiTrace(evidence, job, join(outDir, AI_TRACE_FILE), secrets ?? []))) kept.push(AI_TRACE_FILE);
   if (!stepsKept && (await keepBugCandidates(evidence, job, join(outDir, BUG_CANDIDATES_FILE), secrets ?? []))) kept.push(BUG_CANDIDATES_FILE);
   if (!stepsKept && (await keepStepTelemetry(evidence, job, join(outDir, STEP_TELEMETRY_FILE), secrets ?? []))) kept.push(STEP_TELEMETRY_FILE);
+  if (!stepsKept && (await keepDebuggerNdjson(evidence, job, CONSOLE_NDJSON_FILE, join(outDir, CONSOLE_NDJSON_FILE), secrets ?? []))) kept.push(CONSOLE_NDJSON_FILE);
+  if (!stepsKept && (await keepDebuggerNdjson(evidence, job, NETWORK_NDJSON_FILE, join(outDir, NETWORK_NDJSON_FILE), secrets ?? []))) kept.push(NETWORK_NDJSON_FILE);
   return kept;
 }
 
@@ -189,6 +199,16 @@ async function keepStepTelemetry(
   file: string,
   secrets: readonly (string | undefined)[],
 ): Promise<boolean> {
+  return keepDebuggerNdjson(evidence, job, STEP_TELEMETRY_FILE, file, secrets);
+}
+
+async function keepDebuggerNdjson(
+  evidence: EvidenceStore,
+  job: RunJob,
+  targetName: string,
+  file: string,
+  secrets: readonly (string | undefined)[],
+): Promise<boolean> {
   try {
     const raw = await readBoundedText(file);
     if (raw === null) return false;
@@ -205,12 +225,12 @@ async function keepStepTelemetry(
         }
       });
     const body = lines.length > 0 ? `${lines.join('\n')}\n` : '';
-    await evidence.put(job.teamId, job.runId, STEP_TELEMETRY_FILE, new TextEncoder().encode(body), {
+    await evidence.put(job.teamId, job.runId, targetName, new TextEncoder().encode(body), {
       mediaType: 'application/x-ndjson',
     });
     return true;
   } catch (error) {
-    console.warn(`qa-army-platform worker: run ${job.runId}: ${STEP_TELEMETRY_FILE} was not kept:`, error);
+    console.warn(`qa-army-platform worker: run ${job.runId}: ${targetName} was not kept:`, error);
     return false;
   }
 }
@@ -339,6 +359,8 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
   if (a.aiTraceFile) await keepAiTrace(evidence, job, a.aiTraceFile, a.secrets ?? []);
   await keepBugCandidates(evidence, job, a.bugCandidatesFile ?? join(a.reportDir, BUG_CANDIDATES_FILE), a.secrets ?? []);
   await keepStepTelemetry(evidence, job, a.stepTelemetryFile ?? join(a.reportDir, STEP_TELEMETRY_FILE), a.secrets ?? []);
+  await keepDebuggerNdjson(evidence, job, CONSOLE_NDJSON_FILE, a.consoleNdjsonFile ?? join(a.reportDir, CONSOLE_NDJSON_FILE), a.secrets ?? []);
+  await keepDebuggerNdjson(evidence, job, NETWORK_NDJSON_FILE, a.networkNdjsonFile ?? join(a.reportDir, NETWORK_NDJSON_FILE), a.secrets ?? []);
   const screens = await keepScreens(evidence, job, a, shots);
   const videoStartedAtMs = Date.parse(a.videoStartedAt ?? '');
   const steps: StoredSteps = {

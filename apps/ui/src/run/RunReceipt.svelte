@@ -103,24 +103,30 @@
 </section>
 
 <style>
-  .small { font-size: 13px; }
+  .panel__head { padding: 6px 10px; }
+  .panel__body.receipt { padding: 6px 10px; display: grid; gap: 4px; }
+  .small { font-size: 11px; line-height: 1.25; }
   .error { color: var(--error); }
-  .receipt { display: grid; gap: 12px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .facts { display: grid; gap: 4px; margin: 0; font-size: 13px; }
-  .facts div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 8px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .facts { display: grid; gap: 1px; margin: 0; font-size: 11px; line-height: 1.2; }
+  .facts div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px; }
+  .facts dd.mono { font-size: 10px; line-height: 1.18; }
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
-  .checks { display: grid; gap: 8px; padding: 12px; background: var(--surface-subtle); border: 1px solid var(--line-soft); }
-  .checks ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
-  .checks li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 6px; overflow-wrap: anywhere; }
+  .checks { display: grid; gap: 3px; padding: 5px 7px; background: var(--surface-subtle); border: 1px solid var(--line-soft); }
+  .checks p { margin: 0; font-size: 11px; line-height: 1.24; }
+  .checks ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; margin: 0; padding: 0; list-style: none; font-size: 10px; line-height: 1.15; }
+  .checks li { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 3px; overflow-wrap: anywhere; }
   .mark { color: var(--success); font-weight: 700; }
   .fail .mark { color: var(--error); }
-  .verify { display: grid; gap: 8px; }
-  .verify summary { cursor: pointer; color: var(--ink); font-weight: 600; font-size: 14px; }
-  .verify[open] { gap: 8px; }
-  .verify > * + * { margin-top: 8px; }
-  .command { padding: 10px 12px; background: var(--ink); color: var(--background); font-size: 12px; }
-  .cleanup { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
-  @media (max-width: 520px) { .facts div { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+  .verify { display: grid; gap: 3px; }
+  .verify summary { cursor: pointer; color: var(--ink); font-weight: 600; font-size: 11.5px; line-height: 1.25; }
+  .verify[open] { gap: 4px; }
+  .verify > * + * { margin-top: 4px; }
+  .command { padding: 6px 8px; background: var(--ink); color: var(--background); font-size: 11px; margin: 0; }
+  .cleanup { display: flex; align-items: center; gap: 6px; padding-top: 3px; border-top: 1px solid var(--line-soft); margin: 0; }
+  @media (max-width: 520px) {
+    .facts div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .checks ul { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

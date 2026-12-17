@@ -2,9 +2,11 @@
   import type { Snippet } from 'svelte';
   import type { Run } from './model';
   import { formatDuration } from './run-detail-model';
+  import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
 
-  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, awaitingFinalResult = false, caughtBugs = [], onOpenBug, children, footer }: {
+  let { status, passedSteps, failedSteps, errorSteps, elapsedMs, awaitingFinalResult = false, outcomeSummary = null, failureCode = null, caughtBugs = [], onOpenBug, children, footer }: {
     status: Run['status']; passedSteps: number | null; failedSteps: number | null; errorSteps: number | null; elapsedMs: number | null; awaitingFinalResult?: boolean;
+    outcomeSummary?: string | null; failureCode?: string | null;
     caughtBugs?: readonly { id: string; projectKey: string; stepSequence: number; severity: string; title: string }[];
     onOpenBug?: (bugId: string) => void;
     children?: Snippet; footer?: Snippet;
@@ -47,6 +49,18 @@
     <div class="run-summary__stat {(errorSteps ?? 0) > 0 ? 'has-issues' : ''}"><dt>Errors</dt><dd>{errorSteps ?? 'Not reported'}</dd></div>
     <div class="run-summary__stat"><dt>Duration</dt><dd>{formatDuration(elapsedMs)}</dd></div>
   </dl>
+  {#if status === 'ERROR' && (outcomeSummary || failureCode)}
+    <div class="run-summary__diagnostic">
+      <RunDiagnosticNotice
+        tone="warning"
+        code={failureCode}
+        title="Execution error details"
+        headingLevel={null}
+        announce={false}
+        detail={outcomeSummary}
+      />
+    </div>
+  {/if}
   {#if caughtBugs.length > 0}
     <div class="run-summary__bugs" aria-label="Bugs caught in this Run">
       <span class="run-summary__bugs-label">{caughtBugs.length} {caughtBugs.length === 1 ? 'Bug' : 'Bugs'} Caught:</span>
@@ -68,7 +82,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 16px;
+    padding: 12px 16px 4px;
     border-block: 1px solid var(--line-soft);
     border-inline-start: 0;
     border-radius: 0;
@@ -76,8 +90,8 @@
     color: var(--text);
   }
   .run-summary > * { flex-shrink: 0; }
-  .run-summary__footer { position: sticky; bottom: 0; z-index: 2; margin-top: auto; margin-inline: -16px; margin-bottom: -16px; padding: 8px 16px 8px 8px; background: var(--surface-raised); }
-  .run-summary__evidence { margin-top: 18px; }
+  .run-summary__footer { position: sticky; bottom: 0; z-index: 2; margin-top: auto; margin-inline: -16px; margin-bottom: -4px; padding: 6px 16px 6px 8px; background: var(--surface-raised); }
+  .run-summary__evidence { margin-top: 12px; }
   .run-summary--passed { --summary-accent: var(--run-passed, #079447); }
   .run-summary--active { --summary-accent: var(--run-running, #2563eb); }
   .run-summary--ready { --summary-accent: #8b93a0; }
@@ -85,7 +99,8 @@
   .run-summary--provisioning { --summary-accent: #3a4250; }
   .run-summary--flaky { --summary-accent: #4eada3; }
   .run-summary--attention { --summary-accent: var(--run-failed, #c4372d); }
-  .run-summary--error { --summary-accent: #ffe500; }
+  .run-summary--error { --summary-accent: var(--run-warning-ink, #936000); }
+  .run-summary__diagnostic { margin-top: 12px; }
   .run-summary--mocked { --summary-accent: #e09b14; }
   .run-summary--neutral { --summary-accent: #737373; }
   .run-summary__heading { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }

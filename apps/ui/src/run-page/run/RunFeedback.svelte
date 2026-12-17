@@ -68,7 +68,7 @@
       </button>
     {/each}
   </div>{/if}
-  {#if loadFailed}<button type="button" onclick={() => retry += 1}>Retry feedback</button>{/if}
+  {#if loadFailed}<button type="button" class="qa-run-action-btn qa-run-action-btn--secondary" onclick={() => retry += 1}>Retry feedback</button>{/if}
   {#if message}<p role={failed ? 'alert' : 'status'}>{message}</p>{/if}
 </div>
 

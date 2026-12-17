@@ -113,6 +113,51 @@ export const execDoctor: DoctorExec = (command, args, { cwd, env, signal, timeou
 
 /** The reason a preflight gives when the run was cancelled before or during the doctor. */
 const CANCELLED = 'cancelled';
+const DEFAULT_PREFLIGHT_CACHE_TTL_MS = 300_000;
+const DEFAULT_TRANSIENT_RETRY_DELAY_MS = 1_500;
+const TRANSIENT_MODEL_FAILURE = /throttl|rate.?limit|too many requests|timed?\s*out|timeout|service unavailable|503|429/i;
+
+const preflightCache = new Map<string, { expiresAt: number }>();
+const inFlightPreflight = new Map<string, Promise<Preflight>>();
+
+/** Clear cached `modelPreflight` results and in-flight entries (for tests or credential rotation). */
+export function clearModelPreflightCache(): void {
+  preflightCache.clear();
+  inFlightPreflight.clear();
+}
+
+function preflightCacheKey(mobileDir: string, env: NodeJS.ProcessEnv): string {
+  return [
+    mobileDir,
+    env.QAARMY_AGENT_PROVIDER ?? '',
+    env.QAARMY_AGENT_MODEL ?? '',
+    env.QAARMY_JUDGE_MODEL ?? '',
+    env.E2E_PROVIDER ?? '',
+    env.E2E_MODEL ?? '',
+    env.QAARMY_AGENT_REGION ?? '',
+    env.AWS_REGION ?? '',
+  ].join('\0');
+}
+
+function isTransientModelFailure(result: Preflight): boolean {
+  return result.outcome === 'model-failed' && TRANSIENT_MODEL_FAILURE.test(`${result.code} ${result.message}`);
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal.aborted);
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /**
  * Runs `npx e2e doctor --check-model --json` in e2e/mobile, with the caller's env (E2E_OUTPUT a folder
@@ -120,46 +165,125 @@ const CANCELLED = 'cancelled';
  * `INVALID_CONFIG`). No `--target`: the target is the farm's, known only once it's prepared, and the model
  * check is per agent. Never throws: whatever goes wrong with the doctor is `unknown`. It settles at its
  * own timeout or on a cancel at once, while the child is still being stopped.
+ *
+ * Uses single-flight deduplication and a 5-minute TTL cache on `{ outcome: 'ok' }` for default
+ * production runs (`!o.exec`), avoiding 15-25 concurrent `npx` cold starts and Bedrock preflight bursts.
  */
-export async function modelPreflight(o: { mobileDir: string; env: NodeJS.ProcessEnv; signal: AbortSignal; timeoutMs: number; graceMs?: number; exec?: DoctorExec }): Promise<Preflight> {
+export async function modelPreflight(o: {
+  mobileDir: string;
+  env: NodeJS.ProcessEnv;
+  signal: AbortSignal;
+  timeoutMs: number;
+  graceMs?: number;
+  exec?: DoctorExec;
+  cacheTtlMs?: number;
+  retryDelayMs?: number;
+}): Promise<Preflight> {
   // A run cancelled before the doctor (during the build fetch) starts no child.
   if (o.signal.aborted) return { outcome: 'unknown', reason: CANCELLED };
-  const stop = new AbortController();
-  let timer: NodeJS.Timeout | undefined;
-  let onAbort: (() => void) | undefined;
-  // Each settles first, then stops the child, so the child's own answer to the abort isn't taken for the reason.
-  const cancelled = new Promise<Preflight>((resolve) => {
-    onAbort = () => {
-      resolve({ outcome: 'unknown', reason: CANCELLED });
-      stop.abort();
-    };
-    o.signal.addEventListener('abort', onAbort, { once: true });
-  });
-  // Our own clock as well as the exec's: a child that ignores its signal still can't hold the run.
-  const timedOut = new Promise<Preflight>((resolve) => {
-    timer = setTimeout(() => {
-      resolve({ outcome: 'unknown', reason: `doctor timed out after ${o.timeoutMs} ms` });
-      stop.abort();
-    }, o.timeoutMs);
-  });
-  const ran = (async (): Promise<Preflight> => {
-    try {
-      const { exit, stdout } = await (o.exec ?? execDoctor)('npx', ['e2e', 'doctor', '--check-model', '--json'], {
-        cwd: o.mobileDir,
-        env: { ...o.env, E2E_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
-        signal: stop.signal,
-        timeoutMs: o.timeoutMs,
-        ...(o.graceMs !== undefined ? { graceMs: o.graceMs } : {}),
-      });
-      return readDoctor(stdout, exit);
-    } catch (error) {
-      return { outcome: 'unknown', reason: `doctor did not run: ${(error as Error).message}` };
+  const cacheTtlMs = o.cacheTtlMs ?? (o.exec ? 0 : DEFAULT_PREFLIGHT_CACHE_TTL_MS);
+  const retryDelayMs = o.retryDelayMs ?? DEFAULT_TRANSIENT_RETRY_DELAY_MS;
+  const key = preflightCacheKey(o.mobileDir, o.env);
+  if (cacheTtlMs > 0) {
+    const cached = preflightCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { outcome: 'ok' };
     }
-  })();
-  try {
-    return await Promise.race([ran, timedOut, cancelled]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort) o.signal.removeEventListener('abort', onAbort);
+    preflightCache.delete(key);
   }
+
+  const raceCallerSignal = (work: Promise<Preflight>): Promise<Preflight> => {
+    if (o.signal.aborted) return Promise.resolve({ outcome: 'unknown', reason: CANCELLED });
+    let onCallerAbort: (() => void) | undefined;
+    const callerCancelled = new Promise<Preflight>((resolve) => {
+      onCallerAbort = () => resolve({ outcome: 'unknown', reason: CANCELLED });
+      o.signal.addEventListener('abort', onCallerAbort, { once: true });
+    });
+    return Promise.race([work, callerCancelled]).finally(() => {
+      if (onCallerAbort) o.signal.removeEventListener('abort', onCallerAbort);
+    });
+  };
+
+  if (cacheTtlMs > 0) {
+    const existing = inFlightPreflight.get(key);
+    if (existing) {
+      return raceCallerSignal(existing);
+    }
+  }
+
+  const runSharedOrDirect = async (shared: boolean): Promise<Preflight> => {
+    const stop = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    const racers: Promise<Preflight>[] = [];
+    if (!shared) {
+      racers.push(
+        new Promise<Preflight>((resolve) => {
+          onAbort = () => {
+            resolve({ outcome: 'unknown', reason: CANCELLED });
+            stop.abort();
+          };
+          o.signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      );
+    }
+    // Our own clock as well as the exec's: a child that ignores its signal still can't hold the run.
+    racers.push(
+      new Promise<Preflight>((resolve) => {
+        timer = setTimeout(() => {
+          resolve({ outcome: 'unknown', reason: `doctor timed out after ${o.timeoutMs} ms` });
+          stop.abort();
+        }, o.timeoutMs);
+      }),
+    );
+
+    const execOnce = async (): Promise<Preflight> => {
+      try {
+        const { exit, stdout } = await (o.exec ?? execDoctor)('npx', ['e2e', 'doctor', '--check-model', '--json'], {
+          cwd: o.mobileDir,
+          env: { ...o.env, E2E_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
+          signal: stop.signal,
+          timeoutMs: o.timeoutMs,
+          ...(o.graceMs !== undefined ? { graceMs: o.graceMs } : {}),
+        });
+        return readDoctor(stdout, exit);
+      } catch (error) {
+        return { outcome: 'unknown', reason: `doctor did not run: ${(error as Error).message}` };
+      }
+    };
+
+    const ran = (async (): Promise<Preflight> => {
+      const first = await execOnce();
+      if (!stop.signal.aborted && isTransientModelFailure(first)) {
+        const okToRetry = await sleepWithAbort(retryDelayMs, stop.signal);
+        if (okToRetry) {
+          return execOnce();
+        }
+      }
+      return first;
+    })();
+
+    try {
+      const result = await Promise.race([ran, ...racers]);
+      if (cacheTtlMs > 0 && result.outcome === 'ok') {
+        preflightCache.set(key, { expiresAt: Date.now() + cacheTtlMs });
+      }
+      return result;
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) o.signal.removeEventListener('abort', onAbort);
+    }
+  };
+
+  if (cacheTtlMs > 0) {
+    const sharedPromise = runSharedOrDirect(true).finally(() => {
+      if (inFlightPreflight.get(key) === sharedPromise) {
+        inFlightPreflight.delete(key);
+      }
+    });
+    inFlightPreflight.set(key, sharedPromise);
+    return raceCallerSignal(sharedPromise);
+  }
+
+  return runSharedOrDirect(false);
 }

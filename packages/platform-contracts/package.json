@@ -13,6 +13,10 @@
       "types": "./dist/posthog.d.ts",
       "default": "./dist/posthog.js"
     },
+    "./state-machines": {
+      "types": "./dist/state-machines.d.ts",
+      "default": "./dist/state-machines.js"
+    },
     "./tester-army-v1": {
       "types": "./src/tester-army-v1.d.ts"
     },

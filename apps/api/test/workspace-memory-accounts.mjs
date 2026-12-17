@@ -258,3 +258,86 @@ test("schema.sql upgrades legacy schemas where two Projects share Memory or Test
     usernameLabel: "Email", passwordLabel: "Password", submitLabel: "Sign in", identityText: "Signed in",
   });
 });
+
+test("Memory persists userPersona, intentLayer, and flows while rejecting credentials and approval mutations", async (t) => {
+  const store = await openStore({ pglite: new PGlite() });
+  const workspaceId = "wsp-" + randomUUID();
+  const server = createApiServer({ store, workspaceId });
+  t.after(async () => {
+    await new Promise((r) => server.close(r));
+    await store.close();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + server.address().port;
+  const req = async (method, path, expected, data) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    const body = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(body));
+    return body;
+  };
+  await req("PUT", `/v1/workspaces/${workspaceId}`, 200, { id: workspaceId, name: "Multi-vertical" });
+  await req("PUT", `/v1/workspaces/${workspaceId}/projects/native-app`, 200, {
+    id: "native-app", workspaceId, name: "Patient Portal", origin: "https://portal.example.test",
+  });
+
+  const proposed = {
+    id: "mem-persona-flow",
+    workspaceId,
+    projectId: "native-app",
+    scope: "project",
+    revision: 1,
+    state: "proposed",
+    text: "Clinicians must confirm allergy alerts before signing prescriptions.",
+    userPersona: "Attending Clinician",
+    intentLayer: "business_intent",
+    flows: ["Review patient chart", "Sign prescription"],
+    sources: [],
+  };
+  const saved = await req("PUT", `/v1/workspaces/${workspaceId}/projects/native-app/memory/${proposed.id}/versions/1`, 200, proposed);
+  assert.equal(saved.userPersona, "Attending Clinician");
+  assert.equal(saved.intentLayer, "business_intent");
+  assert.deepEqual(saved.flows, ["Review patient chart", "Sign prescription"]);
+
+  // Approval cannot silently alter userPersona, intentLayer, or flows.
+  await req("PUT", `/v1/workspaces/${workspaceId}/projects/native-app/memory/${proposed.id}/versions/2`, 422, {
+    ...proposed,
+    revision: 2,
+    state: "approved",
+    userPersona: "Different Persona",
+  });
+
+  // Approval with exact metadata succeeds.
+  const approved = await req("PUT", `/v1/workspaces/${workspaceId}/projects/native-app/memory/${proposed.id}/versions/2`, 200, {
+    ...proposed,
+    revision: 2,
+    state: "approved",
+  });
+  assert.equal(approved.state, "approved");
+
+  // Credentials in userPersona or flows are rejected.
+  await req("PUT", `/v1/workspaces/${workspaceId}/projects/native-app/memory/mem-bad-persona/versions/1`, 422, {
+    id: "mem-bad-persona",
+    workspaceId,
+    projectId: "native-app",
+    revision: 1,
+    state: "proposed",
+    text: "Valid text",
+    userPersona: "Bearer supersecret-token-value",
+    sources: [],
+  });
+  await req("PUT", `/v1/workspaces/${workspaceId}/projects/native-app/memory/mem-bad-flow/versions/1`, 422, {
+    id: "mem-bad-flow",
+    workspaceId,
+    projectId: "native-app",
+    revision: 1,
+    state: "proposed",
+    text: "Valid text",
+    flows: ["password=mysecretvalue"],
+    sources: [],
+  });
+});

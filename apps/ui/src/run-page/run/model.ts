@@ -1,5 +1,7 @@
 /** View of a Run the open page can render. The hosted service fills this in. */
 
+import type { ScreengraphBackendBridge } from "./screengraph-contracts";
+
 export type RunStatus = "READY" | "QUEUED" | "PROVISIONING" | "RUNNING" | "PASSED" | "FLAKY" | "FAILED" | "ERROR" | "CANCELLED" | "MOCKED";
 export type RunOutcome = "PASSED" | "FAILED" | "ERROR" | "CANCELLED" | "SKIPPED";
 export type RunConnection = "connected" | "refreshing" | "reconnecting";
@@ -78,6 +80,7 @@ export interface RunEvent {
     readonly assertionId: string | null;
   };
   readonly safePayload: Readonly<Record<string, unknown>>;
+  readonly error?: { readonly code?: string; readonly message?: string; readonly retryable?: boolean } | null;
 }
 
 export type EvidenceType = "state_trace" | "console" | "network" | "command_journal" | "screenshot" | "replay" | "manifest";
@@ -99,7 +102,7 @@ export const runHistoryOnlyMessage = "This deployment only reads Run history. Ex
 
 export function isAuthFailure(error: unknown): boolean {
   if (!error || typeof error !== "object" || !("code" in error)) return false;
-  return ["unauthenticated", "forbidden", "not_found"].includes(String((error as { readonly code?: unknown }).code));
+  return ["unauthenticated", "unauthorized", "forbidden", "not_found"].includes(String((error as { readonly code?: unknown }).code));
 }
 
 export interface RunScreenshot {
@@ -146,7 +149,8 @@ export interface NativeFrameClient {
 }
 
 export interface ReplayVideo {
-  readonly bytes: Uint8Array;
+  readonly bytes?: Uint8Array;
+  readonly url?: string;
   readonly mediaType: "video/mp4" | "video/webm";
   readonly sha256: string;
 }
@@ -276,6 +280,8 @@ export interface RunClient {
   loadScreengraph?(runId: string): Promise<RunScreengraph | null>;
   /** The app map with this run's placements, or null when the run isn't on one. */
   loadAppMap?(runId: string): Promise<RunAppMapView | null>;
+  /** Optional host bridge for #537 CopilotKit actions and #538 screen-graph.v0 APIs. */
+  readonly screengraphBackend?: ScreengraphBackendBridge;
   loadMetrics(runId: string): Promise<BrowserMetrics>;
   getFeedback(runId: string): Promise<RunFeedback | null>;
   setFeedback(runId: string, useful: boolean): Promise<RunFeedback>;

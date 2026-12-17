@@ -13,13 +13,13 @@
 // Workflow sandbox rules, as workflows.ts: no Node, no I/O, no clocks; activities are types only.
 // Child workflows, IDs and parent close policy: https://docs.temporal.io/child-workflows ,
 // https://docs.temporal.io/parent-close-policy , https://docs.temporal.io/workflow-execution/workflowid-runid
-import { CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
+import { CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, log, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
 import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
 import type { DiscoveryExecutionResult, DiscoveryRunInput, DiscoveryRunWorkflow, ExploreFindingRecord, ObservedExploreStep } from './discovery-run.ts';
 import { baseVerificationId, type DynamicSubject, type DynamicValidation, validateDynamic } from './dynamic-validation.ts';
 import type { PrCheckActivities } from './pr-check-activities.ts';
-import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, PRIORITY, PRCHECK_DYNAMIC_EXPLORE_PATCH, PRCHECK_HERMES_CONTROL_QUEUE_PATCH, PRCHECK_HERMES_PLAN_PATCH, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
+import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, PRIORITY, PRCHECK_DYNAMIC_EXPLORE_PATCH, PRCHECK_HERMES_CONTROL_QUEUE_PATCH, PRCHECK_HERMES_PLAN_FALLBACK_PATCH, PRCHECK_HERMES_PLAN_PATCH, RUNS_QUEUE, type TestRunInput, WORKFLOW_TYPE } from './shared.ts';
 import { type PrCheckFixLink, requestVerifiedFixes, type VerifiedFixOptIn } from './verified-fix-trigger.ts';
 import type { testRunWorkflow } from './workflows.ts';
 
@@ -390,18 +390,49 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
 
   // ADR-007 Seam: Seat 4's planPrCheck activity runs selection inside the parent when requested.
   if (input.planInWorkflow === true && patched(PRCHECK_HERMES_PLAN_PATCH)) {
-    const planned = patched(PRCHECK_HERMES_CONTROL_QUEUE_PATCH)
-      ? await hermesPlanControl.selectPrCheckTests({ check: input, target })
-      : await control.selectPrCheckTests({ check: input, target });
-    tests = planned.tests;
-    if (planned.dynamicSubjects !== undefined) {
-      resolvedDynamicSubjects = planned.dynamicSubjects;
-      if (!differential && resolvedDynamicSubjects.length > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH)) {
-        differential = true;
+    const runPlan = () =>
+      patched(PRCHECK_HERMES_CONTROL_QUEUE_PATCH)
+        ? hermesPlanControl.selectPrCheckTests({ check: input, target })
+        : control.selectPrCheckTests({ check: input, target });
+    if (patched(PRCHECK_HERMES_PLAN_FALLBACK_PATCH)) {
+      try {
+        const planned = await runPlan();
+        tests = planned.tests;
+        if (planned.dynamicSubjects !== undefined) {
+          resolvedDynamicSubjects = planned.dynamicSubjects;
+          if (!differential && resolvedDynamicSubjects.length > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH)) {
+            differential = true;
+          }
+        }
+        if (planned.exploreGoals !== undefined) exploreGoals = planned.exploreGoals;
+        if (planned.plannerSkipped !== undefined) plannerSkipped = planned.plannerSkipped;
+      } catch (error) {
+        if (isCancellation(error)) throw error;
+        log.warn('selectPrCheckTests failed; falling back to pre-selected regression tests', {
+          verificationId: input.verificationId,
+          error: error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240),
+        });
+        tests = input.tests;
+        exploreGoals = [];
+        plannerSkipped = undefined;
+        if (tests.length === 0) {
+          const fallbackError = summarize('TERMINAL');
+          await control.publishPrCheck(fallbackError);
+          return fallbackError;
+        }
       }
+    } else {
+      const planned = await runPlan();
+      tests = planned.tests;
+      if (planned.dynamicSubjects !== undefined) {
+        resolvedDynamicSubjects = planned.dynamicSubjects;
+        if (!differential && resolvedDynamicSubjects.length > 0 && patched(DYNAMIC_DIFFERENTIAL_PATCH)) {
+          differential = true;
+        }
+      }
+      if (planned.exploreGoals !== undefined) exploreGoals = planned.exploreGoals;
+      if (planned.plannerSkipped !== undefined) plannerSkipped = planned.plannerSkipped;
     }
-    if (planned.exploreGoals !== undefined) exploreGoals = planned.exploreGoals;
-    if (planned.plannerSkipped !== undefined) plannerSkipped = planned.plannerSkipped;
   }
   const dynamicExplore = (exploreGoals.length > 0 || Boolean(plannerSkipped)) && patched(PRCHECK_DYNAMIC_EXPLORE_PATCH);
 

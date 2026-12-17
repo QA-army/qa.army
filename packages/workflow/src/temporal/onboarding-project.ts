@@ -292,7 +292,19 @@ export async function OnboardingProjectWorkflow(
     });
   } catch (error) {
     if (isCancellation(error)) throw error;
-    // Enrichment finalization is fail-open; the user's READY Starter Tests remain intact.
+    // Retry once with explicit terminal FAILED sub-states so enrichment.status never stays stuck at RUNNING.
+    const detail = error instanceof Error ? error.message.slice(0, 200) : 'Enrichment finalization failed';
+    try {
+      await enrichmentActs.finalizeOnboardingEnrichment({
+        request: input,
+        suite,
+        probe,
+        intentOutcome: { ok: false, status: 'FAILED', detail },
+        personasOutcome: { ok: false, status: 'FAILED', detail },
+      });
+    } catch (fallbackErr) {
+      if (isCancellation(fallbackErr)) throw fallbackErr;
+    }
   }
 
   return {

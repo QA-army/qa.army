@@ -2,6 +2,7 @@
 // `@midscene/web` (`PlaywrightAgent`) over local Chromium or ODR cloud browsers without Bedrock
 // AgentCore or Nova Act. Writes the same `steps.json`, step PNGs, and `video.mp4` contract as `E2eDeviceEngine`.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,8 +12,9 @@ import type { DeviceFarm, FarmSession } from '../../devices/farm.ts';
 import { previewBuild } from '../../devices/local-chromium/farm.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunJob } from '../engine.ts';
-import type { EvidenceStore } from '../evidence.ts';
-import { VIDEO_FILE } from '../e2e/evidence.ts';
+import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import { publishSessionLiveCapability, startPageLiveFramePublisher } from '../live-frame.ts';
+import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../e2e/evidence.ts';
 import { scrubSecrets } from '../e2e/substeps.ts';
 import {
   STEPS_FILE,
@@ -174,6 +176,7 @@ export class MidsceneDeviceEngine implements Engine {
     }
 
     const session: FarmSession = await this.#o.farm.prepare(job, previewBuild(job));
+    await publishSessionLiveCapability(this.#o.evidence, job, context, session);
     const device = session.device;
     const backend = this.#o.backend ?? 'PR preview';
     const attemptStartedMs = Date.now();
@@ -217,10 +220,38 @@ export class MidsceneDeviceEngine implements Engine {
     let browser: Browser | undefined;
     let browserContext: BrowserContext | undefined;
     let agent: MidsceneAgentLike | undefined;
+    let livePublisher: { stop(): Promise<void> } | undefined;
     let modelCalls = 0;
     const stepPngBuffers: Buffer[] = [];
     const storedSteps: StoredStep[] = [];
     let haltedFailure: string | null = null;
+    const runStartMs = Date.now();
+    const consoleLines: string[] = [];
+    const networkLines: string[] = [];
+    let consoleSeq = 0;
+    let networkSeq = 0;
+    let reqCounter = 0;
+    const reqTrack = new WeakMap<object, { id: string; startedMs: number }>();
+    const safePathUrl = (raw: string) => {
+      try {
+        const u = new URL(raw);
+        return `${u.origin}${u.pathname}`;
+      } catch {
+        return '';
+      }
+    };
+    const nextReqId = () => `req_${createHash('sha256').update(`${runStartMs}:${++reqCounter}`).digest('hex').slice(0, 24)}`;
+    let debuggerUploaded = false;
+    const uploadDebuggerLogs = async () => {
+      if (debuggerUploaded) return;
+      debuggerUploaded = true;
+      if (consoleLines.length > 0) {
+        await this.#o.evidence.put(job.teamId, job.runId, CONSOLE_NDJSON_FILE, new TextEncoder().encode(`${consoleLines.join('\n')}\n`), { mediaType: 'application/x-ndjson' }).catch(() => {});
+      }
+      if (networkLines.length > 0) {
+        await this.#o.evidence.put(job.teamId, job.runId, NETWORK_NDJSON_FILE, new TextEncoder().encode(`${networkLines.join('\n')}\n`), { mediaType: 'application/x-ndjson' }).catch(() => {});
+      }
+    };
 
     try {
       context.signal.throwIfAborted();
@@ -239,6 +270,112 @@ export class MidsceneDeviceEngine implements Engine {
         });
       }
       const page = await browserContext.newPage();
+      livePublisher = await startPageLiveFramePublisher({
+        context: browserContext as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['context'],
+        page: page as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['page'],
+        evidence: this.#o.evidence,
+        teamId: job.teamId,
+        runId: job.runId,
+        attempt: context.attempt ?? 1,
+      });
+      if (typeof page.on === 'function') {
+        page.on('console', (msg) => {
+          if (consoleLines.length >= 2000) return;
+          const loc = msg.location();
+          consoleLines.push(JSON.stringify({
+            schema_version: 'browser-debugger-record.v1',
+            stream: 'console',
+            sequence: ++consoleSeq,
+            observed_at: new Date().toISOString(),
+            monotonic_ms: Math.max(0, Date.now() - runStartMs),
+            kind: 'console',
+            page_id: 'page_1',
+            correlation: {},
+            payload: { level: msg.type(), text: scrubText(redactLogLine(msg.text()), secrets), source: loc?.url ? safePathUrl(loc.url) : 'page' },
+          }));
+        });
+        page.on('pageerror', (err) => {
+          if (consoleLines.length >= 2000) return;
+          consoleLines.push(JSON.stringify({
+            schema_version: 'browser-debugger-record.v1',
+            stream: 'console',
+            sequence: ++consoleSeq,
+            observed_at: new Date().toISOString(),
+            monotonic_ms: Math.max(0, Date.now() - runStartMs),
+            kind: 'console',
+            page_id: 'page_1',
+            correlation: {},
+            payload: { level: 'error', text: scrubText(redactLogLine(err?.message ?? String(err)), secrets), source: 'pageerror' },
+          }));
+        });
+        page.on('request', (req) => {
+          if (networkLines.length >= 4000) return;
+          const id = nextReqId();
+          const monotonicMs = Math.max(0, Date.now() - runStartMs);
+          reqTrack.set(req, { id, startedMs: monotonicMs });
+          networkLines.push(JSON.stringify({
+            schema_version: 'browser-debugger-record.v1',
+            stream: 'network',
+            sequence: ++networkSeq,
+            observed_at: new Date().toISOString(),
+            monotonic_ms: monotonicMs,
+            kind: 'network.request',
+            page_id: 'page_1',
+            correlation: { request_id: id },
+            payload: { url: safePathUrl(req.url()), method: req.method(), resource_type: req.resourceType() },
+          }));
+        });
+        page.on('response', (res) => {
+          if (networkLines.length >= 4000) return;
+          const req = res.request();
+          const monotonicMs = Math.max(0, Date.now() - runStartMs);
+          const tracked = reqTrack.get(req);
+          const id = tracked?.id ?? nextReqId();
+          const headers = res.headers();
+          networkLines.push(JSON.stringify({
+            schema_version: 'browser-debugger-record.v1',
+            stream: 'network',
+            sequence: ++networkSeq,
+            observed_at: new Date().toISOString(),
+            monotonic_ms: monotonicMs,
+            kind: 'network.response',
+            page_id: 'page_1',
+            correlation: { request_id: id },
+            payload: {
+              url: safePathUrl(res.url()),
+              method: req.method(),
+              status: res.status(),
+              resource_type: req.resourceType(),
+              ...(headers['content-type'] ? { mime_type: headers['content-type'].split(';')[0]!.trim() } : {}),
+              ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
+            },
+          }));
+        });
+        page.on('requestfailed', (req) => {
+          if (networkLines.length >= 4000) return;
+          const monotonicMs = Math.max(0, Date.now() - runStartMs);
+          const tracked = reqTrack.get(req);
+          const id = tracked?.id ?? nextReqId();
+          networkLines.push(JSON.stringify({
+            schema_version: 'browser-debugger-record.v1',
+            stream: 'network',
+            sequence: ++networkSeq,
+            observed_at: new Date().toISOString(),
+            monotonic_ms: monotonicMs,
+            kind: 'network.failed',
+            page_id: 'page_1',
+            correlation: { request_id: id },
+            payload: {
+              url: safePathUrl(req.url()),
+              method: req.method(),
+              resource_type: req.resourceType(),
+              outcome: 'TRANSPORT_FAILED',
+              ...(req.failure()?.errorText ? { error: scrubText(redactLogLine(req.failure()!.errorText), secrets) } : {}),
+              ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
+            },
+          }));
+        });
+      }
       agent = this.#o.createAgent
         ? this.#o.createAgent(page, modelConfig)
         : (new PlaywrightAgent(page, {
@@ -454,6 +591,8 @@ export class MidsceneDeviceEngine implements Engine {
       }
 
       // Close Playwright resources before transcoding WebM -> video.mp4 so the recording flushes completely.
+      await livePublisher?.stop().catch(() => {});
+      livePublisher = undefined;
       await Promise.resolve(agent?.destroy()).catch(() => {});
       agent = undefined;
       await browserContext.close().catch(() => {});
@@ -462,6 +601,7 @@ export class MidsceneDeviceEngine implements Engine {
       browser = undefined;
 
       await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
+      await uploadDebuggerLogs();
       const stepsDoc: StoredSteps = {
         version: 1,
         flow: `midscene:${job.testId ?? job.runId}`,
@@ -493,10 +633,13 @@ export class MidsceneDeviceEngine implements Engine {
       };
       return { output, stepResults };
     } finally {
+      await livePublisher?.stop().catch(() => {});
+      await uploadDebuggerLogs().catch(() => {});
       await Promise.resolve(agent?.destroy()).catch(() => {});
       await browserContext?.close().catch(() => {});
       await browser?.close().catch(() => {});
       await rm(attemptDir, { recursive: true, force: true }).catch(() => {});
+      await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
       await this.#o.farm.sweep(job.runId).catch(() => {});
     }
   }
@@ -535,7 +678,7 @@ export class MidsceneDeviceEngine implements Engine {
       await writeFile(concat, `${lines.join('\n')}\n`, 'utf8');
       await execFileAsync(
         ffmpeg,
-        ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', concat, '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4Path],
+        ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', concat, '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4Path],
         { timeout: 120_000, signal: context.signal },
       ).catch(() => {});
     }

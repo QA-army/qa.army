@@ -406,7 +406,10 @@ export class HybridBrowserFarm implements DeviceFarm {
           localCapacity: this.localCapacity,
           decisionMs: Date.now() - decisionStartMs,
         }));
-        return session;
+        return {
+          ...session,
+          liveView: session.liveView ?? { provider: 'local-chromium', viewport: { width: 1280, height: 720 } },
+        };
       } catch (error) {
         this.#localActive.delete(job.runId);
         this.#assignments.delete(job.runId);
@@ -464,6 +467,10 @@ export class HybridBrowserFarm implements DeviceFarm {
         decisionMs,
         acquireMs: Date.now() - acquireStartMs,
       }));
+      const liveProvider =
+        acquired.provider === 'hyperbrowser' || acquired.provider === 'kernel' || acquired.provider === 'browserbase' || acquired.provider === 'steel'
+          ? acquired.provider
+          : 'local-chromium';
       return {
         target: WEB_TARGET,
         env: {
@@ -473,6 +480,12 @@ export class HybridBrowserFarm implements DeviceFarm {
         },
         device,
         appRef: job.targetUrl,
+        liveView: {
+          provider: liveProvider,
+          sessionId: acquired.lease.id,
+          ...(acquired.liveViewUrl ? { url: acquired.liveViewUrl } : {}),
+          viewport: { width: 1280, height: 720 },
+        },
       };
     } catch (error) {
       this.#assignments.delete(job.runId);

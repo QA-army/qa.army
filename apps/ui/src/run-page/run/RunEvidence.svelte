@@ -3,7 +3,9 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import RunScreengraph from './RunScreengraph.svelte';
   import RunScreenshots from './RunScreenshots.svelte';
+  import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   import { tick, untrack } from 'svelte';
+  import type { EvidenceResourceStatus } from '@qa-army-platform/contracts';
   import { projectNetworkRequests } from './network-evidence';
   import { mergeCapturedRecords, mergeMetrics } from './run-activity';
   import { isAuthFailure, type RunClient, type RunEvent, type BrowserDebuggerRecord, type BrowserMetrics, type EvidencePanel, type RunMetric, type RunAppMapView, type RunScreengraph as ScreengraphData } from './model';
@@ -21,15 +23,39 @@
   } = $props();
   type Panel = EvidencePanel['id'];
   type DebuggerPanel = 'console' | 'network';
-  let panel = $state<Panel>('console');
+  let panel = $state<Panel>(
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('open') === 'screengraph'
+      ? 'screengraph'
+      : 'console',
+  );
   let visiblePanel = $derived(panels.some(item => item.id === panel) ? panel : panels[0]?.id ?? 'console');
   let debuggerRecords = $state.raw<Record<DebuggerPanel, readonly BrowserDebuggerRecord[] | null>>({ console: null, network: null });
   let debuggerFailures = $state.raw<Record<DebuggerPanel, string | null>>({ console: null, network: null });
+  let debuggerEmpty = $state.raw<Record<DebuggerPanel, boolean>>({ console: false, network: false });
   let metricsFailure = $state<string | null>(null);
+  let metricsEmpty = $state(false);
   let evidenceRetry = $state(0);
   let networkRows = $derived(projectNetworkRequests(debuggerRecords.network ?? []));
   let records = $derived(visiblePanel === 'console' || visiblePanel === 'network' ? debuggerRecords[visiblePanel] : null);
   let panelFailure = $derived(visiblePanel === 'metrics' ? metricsFailure : visiblePanel === 'console' || visiblePanel === 'network' ? debuggerFailures[visiblePanel] : null);
+  let panelState = $derived.by<EvidenceResourceStatus>(() => {
+    if (authorityFailure !== null) return 'unauthorized';
+    if (panelFailure !== null) return 'error';
+    if (visiblePanel === 'metrics') {
+      if (suppliedMetrics || metrics) return 'ready';
+      if (metricsEmpty) return 'not_captured';
+      return !terminal && !runs.readActivity ? 'live_unsupported' : 'loading';
+    }
+    if (visiblePanel === 'console' || visiblePanel === 'network') {
+      if (debuggerEmpty[visiblePanel]) return 'not_captured';
+      if (records !== null) return terminal ? 'ready' : 'live_streaming';
+      return !terminal && !runs.readActivity ? 'live_unsupported' : 'loading';
+    }
+    if (screengraphFailure) return 'error';
+    if (!terminal) return 'awaiting_finalization';
+    if (screengraph === undefined) return 'loading';
+    return screengraph === null ? 'not_captured' : 'ready';
+  });
   let metrics = $state.raw<BrowserMetrics | null>(null);
   let screengraph = $state.raw<ScreengraphData | null | undefined>(undefined);
   let screengraphFailure = $state<string | null>(null);
@@ -53,14 +79,24 @@
       loadedRun = id; loadedClient = client; acceptedRevision = -1; authorityFailure = null;
       debuggerRecords = { console: null, network: null }; metrics = null;
       debuggerFailures = { console: null, network: null }; metricsFailure = null;
+      debuggerEmpty = { console: false, network: false }; metricsEmpty = false;
       screengraph = undefined; appMap = undefined;
       screengraphFailure = null; appMapFailure = null; updatesPaused = false;
     }
     if (loadedRetry !== retry) authorityFailure = null;
     loadedRetry = retry;
     debuggerFailures = { console: null, network: null }; metricsFailure = null;
+    debuggerEmpty = { console: false, network: false }; metricsEmpty = false;
     updatesPaused = false;
     screengraphFailure = null; appMapFailure = null;
+    const isMissingArtifact = (error: unknown): boolean => {
+      if (client.accessMode === 'history-only') return false;
+      if (!error || typeof error !== 'object' || !('code' in error)) return false;
+      const c = String((error as { readonly code?: unknown }).code);
+      const msg = error instanceof Error ? error.message : '';
+      return c === 'artifact_not_captured'
+        || (c === 'unavailable' && /^Captured (?:console|network) evidence is not available\.$/.test(msg));
+    };
     const failAll = (message: string) => {
       if (!active) return;
       debuggerFailures = { console: message, network: message };
@@ -105,16 +141,30 @@
           if (active) {
             debuggerRecords = untrack(() => ({ ...debuggerRecords, [type]: mergeCapturedRecords(debuggerRecords[type], value) }));
             debuggerFailures = { ...debuggerFailures, [type]: null };
+            debuggerEmpty = { ...debuggerEmpty, [type]: false };
           }
         }).catch(error => {
-          if (active && !denyAuthority(error)) debuggerFailures = { ...debuggerFailures, [type]: error instanceof Error ? error.message : 'Activity is unavailable.' };
+          if (!active || denyAuthority(error)) return;
+          if (isMissingArtifact(error)) {
+            debuggerRecords = untrack(() => ({ ...debuggerRecords, [type]: debuggerRecords[type] ?? [] }));
+            debuggerFailures = { ...debuggerFailures, [type]: null };
+            debuggerEmpty = { ...debuggerEmpty, [type]: (debuggerRecords[type]?.length ?? 0) === 0 };
+          } else {
+            debuggerFailures = { ...debuggerFailures, [type]: error instanceof Error ? error.message : 'Activity is unavailable.' };
+          }
         }));
       }
       if (enabled.has('metrics') && !hostMetrics) {
         tasks.push(client.loadMetrics(id).then(value => {
-          if (active) { metrics = untrack(() => mergeMetrics(metrics, value)); metricsFailure = null; }
+          if (active) { metrics = untrack(() => mergeMetrics(metrics, value)); metricsFailure = null; metricsEmpty = false; }
         }).catch(error => {
-          if (active && !denyAuthority(error)) metricsFailure = error instanceof Error ? error.message : 'Metrics are unavailable.';
+          if (!active || denyAuthority(error)) return;
+          if (isMissingArtifact(error)) {
+            metricsEmpty = true;
+            metricsFailure = null;
+          } else {
+            metricsFailure = error instanceof Error ? error.message : 'Metrics are unavailable.';
+          }
         }));
       }
       if (enabled.has('screengraph')) {
@@ -153,7 +203,7 @@
     if (next) { event.preventDefault(); panel = next; document.getElementById(`browser-evidence-tab-${next}`)?.focus(); }
   }
 </script>
-<section class="run-evidence" aria-label="Run diagnostic evidence">
+<section class="run-evidence" aria-label="Run diagnostic evidence" data-qa-evidence-panel={visiblePanel} data-qa-evidence-state={panelState}>
   <div class="browser-media__tabs" role="tablist" aria-label="Browser evidence">
     {#each panels as item (item.id)}
       <button id="browser-evidence-tab-{item.id}" role="tab" aria-label={item.label} aria-describedby={item.id === 'console' || item.id === 'network' || (item.id === 'screengraph' && runs.loadScreengraph) ? `browser-evidence-count-${item.id}` : undefined} aria-controls="browser-evidence-panel-{item.id}" aria-selected={visiblePanel === item.id} tabindex={visiblePanel === item.id ? 0 : -1} onclick={() => openPanel(item.id)} onkeydown={event => keyboard(event, item.id)}>
@@ -180,10 +230,21 @@
           {:else}
             <RunScreenshots {planSteps} {runs} {runId} {events} {terminal} {viewport} title="Screengraph" graph {selectedStepId} {onSelect} />
           {/if}
-        {:else if panelFailure}<p role="alert">{panelFailure}</p><button class="evidence-retry" onclick={() => { evidenceRetry += 1; }}>Retry evidence</button>
+        {:else if panelFailure}
+          <div class="evidence-notice-wrap">
+            <RunDiagnosticNotice
+              tone={authorityFailure ? 'warning' : 'error'}
+              code={authorityFailure ? 'UNAUTHORIZED' : 'EVIDENCE_LOAD_FAILED'}
+              title={`Could not load ${item.label.toLowerCase()} evidence`}
+              detail={panelFailure}
+              actionLabel="Retry evidence"
+              onAction={() => { evidenceRetry += 1; }}
+            />
+          </div>
         {:else if item.id === 'metrics'}
           {#if suppliedMetrics}<dl class="browser-metrics">{#each suppliedMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
           {:else if metrics}<dl class="browser-metrics"><div><dt>Total credits</dt><dd>{metrics.creditsUsed ?? 'Not reported'}</dd></div><div><dt>Browser time</dt><dd>{metrics.browserTimeCreditsUsed ?? 'Not reported'}</dd></div><div><dt>Proxy data</dt><dd>{metrics.proxyDataCreditsUsed ?? 'Not reported'}</dd></div></dl>
+          {:else if metricsEmpty}<div class="evidence-notice-wrap"><RunDiagnosticNotice tone="empty" title="No browser metrics recorded" detail="This Run did not report provider credit usage." /></div>
           {:else if !terminal && !runs.readActivity}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
           {:else}<p role="status">Loading trusted metrics evidence…</p>{/if}
         {:else if records === null}
@@ -203,6 +264,6 @@
   .browser-tab-count { font-size: 10px; font-weight: 400; }
   [role='tabpanel']:not([hidden]) { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px; }
   [role='tabpanel'] > p { color: var(--muted); font-size: 12px; line-height: 1.6; }
-  .evidence-retry { padding: 8px 12px; background: var(--ink); color: var(--bg); }
+  .evidence-notice-wrap { padding-top: 12px; }
   @media (max-width: 900px) { .run-evidence { height: auto; min-height: 230px; } .browser-media__tabs { padding: 0; flex-wrap: nowrap; } .browser-media__tabs button { flex: 1; min-width: 0; min-height: 44px; padding-inline: 6px; font-size: 11px; } [role='tabpanel']:not([hidden]) { max-height: 320px; } }
 </style>

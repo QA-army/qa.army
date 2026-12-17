@@ -74,7 +74,7 @@
   <a href="https://github.com/QA-army/skills" title="GitHub Copilot"><img alt="GitHub Copilot" src=".github/agents/copilot.svg" width="32"></a>
   <a href="#test-this-diff-from-your-coding-agent" title="Hermes Agent"><img alt="Hermes Agent" src=".github/agents/hermes.svg" width="32"></a>
   <a href="https://github.com/QA-army/skills" title="OpenClaw"><img alt="OpenClaw" src=".github/agents/openclaw.svg" width="32"></a>
-  <a href="#test-this-diff-from-your-coding-agent" title="Local MCP Server"><img alt="Local MCP Server" src=".github/agents/mcp-server.svg" width="32"></a>
+  <a href="https://mcp.qa.army/mcp" title="MCP Server"><img alt="MCP Server" src=".github/agents/mcp-server.svg" width="32"></a>
   <a href="https://github.com/QA-army/cli" title="qa-army CLI"><img alt="qa-army CLI" src=".github/agents/qa-army-cli.svg" width="32"></a>
 </div>
 
@@ -82,17 +82,13 @@
 
 ## 🔌 See the leading QA.army features
 
-<p align="center">
-  <a href="https://www.qa.army/" target="_blank">
-    <img alt="QA.army Platform Walkthrough" src=".github/assets/demo-video-poster.png" width="760" />
-  </a>
-</p>
+https://github.com/user-attachments/assets/bb749132-b69f-4361-a49c-48ae956f197c
 
 ## ✨ Features
 
-| ![Run Detail — Passed Evidence & Replay](.github/assets/features/run-passed.png) | ![Run Detail — Live Execution Transcript](.github/assets/features/run-live.png) |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| ![Run Detail — Failed Assertion & Diagnostics](.github/assets/features/run-failed.png) | ![GitHub PR Check — Verifiable Evidence Comment](.github/assets/features/github-pr-check.jpg) |
+| ![Projects & Flows — Saved Tests & Groups](.github/assets/features/project-flows.png) | ![Run Detail — Live Execution Transcript](.github/assets/features/run-live.png) |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| ![Product Memory — Approved Facts & Clarifications](.github/assets/features/product-memory.png) | ![GitHub PR Check — Verifiable Evidence Comment](.github/assets/features/github-pr-check.jpg) |
 
 <br />
 

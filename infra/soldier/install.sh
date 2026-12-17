@@ -12,7 +12,7 @@ cd "$source_dir"
 export DEBIAN_FRONTEND=noninteractive PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 PUPPETEER_SKIP_DOWNLOAD=true
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=ssh://git@github.com/
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl git xz-utils python3.12-venv build-essential
+apt-get install -y --no-install-recommends ca-certificates curl git xz-utils python3.12-venv build-essential ffmpeg
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
