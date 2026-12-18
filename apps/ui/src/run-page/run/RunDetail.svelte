@@ -181,6 +181,39 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     return errEvent?.error?.code ?? null;
   });
   let duration = $derived(strictTruth ? finalDuration(events, run?.status) : finalDuration(events));
+  let fallbackMetrics = $derived.by<readonly RunMetric[]>(() => {
+    const items: RunMetric[] = [];
+    if (duration !== null) items.push({ label: 'Duration', value: formatDuration(duration) });
+    if (terminal && (result.passedSteps !== null || result.failedSteps !== null || result.errorSteps !== null)) {
+      const passed = result.passedSteps ?? 0;
+      const issuesCount = (result.failedSteps ?? 0) + (result.errorSteps ?? 0);
+      items.push({ label: 'Steps', value: issuesCount > 0 ? `${passed} passed · ${issuesCount} failed` : `${passed} passed` });
+    } else if (progress.total > 0) {
+      items.push({ label: 'Steps', value: `${progress.settled}${progress.known ? ` of ${progress.total}` : ''} settled` });
+    }
+    const vp = recordedViewport ?? resolvedNativeDevice?.viewport ?? null;
+    if (vp) items.push({ label: 'Viewport', value: `${vp.width} × ${vp.height}` });
+    let inputTokens = 0;
+    let outputTokens = 0;
+    for (const step of steps) {
+      for (const candidate of step.attempts) {
+        for (const item of candidate.activities) {
+          if (item.substep.tokens) {
+            inputTokens += item.substep.tokens.input;
+            outputTokens += item.substep.tokens.output;
+          }
+        }
+      }
+    }
+    if (inputTokens + outputTokens > 0) {
+      items.push({
+        label: 'Model tokens',
+        value: `${(inputTokens + outputTokens).toLocaleString()} (${inputTokens.toLocaleString()} in / ${outputTokens.toLocaleString()} out)`,
+      });
+    }
+    if (activeAttempt > 1) items.push({ label: 'Attempts', value: String(activeAttempt) });
+    return items;
+  });
   const select = (eventId: string) => { selection = { eventId, seekVersion: selection.seekVersion + 1 }; };
   const follow = (eventId: string) => { selection = { ...selection, eventId }; };
   // After the run, the step the replay is on stands out in the transcript and fills as it plays.
@@ -234,8 +267,17 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   $effect(() => {
     const pane = transcriptPane, stepId = playingStepId;
     if (!pane || !stepId || !replayPlaying || held) return;
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches) return;
+    const scrollContainer = pane.closest<HTMLElement>('.run-split__pane') ?? pane;
+    if (scrollContainer.scrollHeight <= scrollContainer.clientHeight) return;
     const escapedStepId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(stepId) : stepId.replace(/["\\]/g, '\\$&');
-    pane.querySelector(`[data-step-id="${escapedStepId}"]`)?.scrollIntoView?.({ block: 'nearest', behavior: quietMotion() ? 'auto' : 'smooth' });
+    const row = pane.querySelector<HTMLElement>(`[data-step-id="${escapedStepId}"]`);
+    if (!row) return;
+    const containerRect = scrollContainer.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.top >= containerRect.top && rowRect.bottom <= containerRect.bottom) return;
+    const targetTop = scrollContainer.scrollTop + (rowRect.top - containerRect.top) - Math.max(0, (scrollContainer.clientHeight - rowRect.height) / 2);
+    scrollContainer.scrollTo?.({ top: Math.max(0, targetTop), behavior: quietMotion() ? 'auto' : 'smooth' });
   });
   function toggleTheme() {
     const next = theme === 'light' ? 'dark' : 'light';
@@ -447,7 +489,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
         {#if resolvedMediaKind !== 'browser' && strictTruth && !client.loadScreengraph}
           <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} title="Screenshots" graph selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} />
         {:else}
-          <RunEvidence runs={client} runId={run.id} {terminal} {awaitingFinalResult} {events} viewport={recordedViewport} {planSteps} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} />
+          <RunEvidence runs={client} runId={run.id} {terminal} {awaitingFinalResult} {events} viewport={recordedViewport} {planSteps} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} {fallbackMetrics} />
         {/if}
       </section>
       {/snippet}
@@ -522,5 +564,5 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   .transcript-step__content .transcript-step__title { vertical-align: middle; }
   .run-shell :global(button:focus-visible), .run-shell :global(a:focus-visible), .run-shell :global(summary:focus-visible) { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
   .run-shell :global(button) { min-height: 32px; }
-  @media (max-width: 760px) { .run-header { flex-wrap: nowrap; align-items: flex-start; gap: 8px; } .run-header__identity { min-width: 0; flex: 1; } .run-header__identity h1 { max-width: 100%; } .run-header__actions { width: auto; flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; align-self: flex-start; } .run-workbench { display: flex; flex-direction: column; } .run-visual-pane { order: -1; } .run-shell :global(button) { min-height: 44px; } }
+  @media (max-width: 760px) { .run-header { flex-direction: column; align-items: stretch; gap: 10px; } .run-header__identity { min-width: 0; width: 100%; flex: none; padding-right: 48px; box-sizing: border-box; } .run-header__identity > div { min-width: 0; flex: 1; } .run-header__identity h1 { max-width: 100%; line-height: 1.3; } .run-title-row { align-items: flex-start; } .run-header__actions { width: 100%; flex: none; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 8px; } .run-workbench { display: flex; flex-direction: column; } .run-visual-pane { order: -1; } .run-shell :global(button) { min-height: 44px; } }
 </style>

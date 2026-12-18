@@ -251,6 +251,9 @@
     white-space: nowrap;
   }
   @media (max-width: 900px) {
+    .run-title-menu {
+      margin-top: -10px;
+    }
     .run-title-menu__trigger,
     .run-title-menu__item {
       min-height: 44px;

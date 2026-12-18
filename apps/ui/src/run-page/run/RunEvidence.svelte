@@ -16,10 +16,10 @@
     { id: 'screengraph', label: 'Screengraph' },
     { id: 'metrics', label: 'Metrics' },
   ];
-  let { runs, runId, terminal, awaitingFinalResult = false, events, selectedStepId, viewport = null, planSteps, onSelect, panels = defaultPanels, suppliedMetrics = null }: {
+  let { runs, runId, terminal, awaitingFinalResult = false, events, selectedStepId, viewport = null, planSteps, onSelect, panels = defaultPanels, suppliedMetrics = null, fallbackMetrics = null }: {
     runs: RunClient; runId: string; terminal: boolean; awaitingFinalResult?: boolean; events: readonly RunEvent[];
     selectedStepId: string | null; viewport?: { width: number; height: number } | null; planSteps?: readonly TranscriptPlanStep[] | undefined; onSelect: (eventId: string) => void;
-    panels?: readonly EvidencePanel[]; suppliedMetrics?: readonly RunMetric[] | null;
+    panels?: readonly EvidencePanel[]; suppliedMetrics?: readonly RunMetric[] | null; fallbackMetrics?: readonly RunMetric[] | null;
   } = $props();
   type Panel = EvidencePanel['id'];
   type DebuggerPanel = 'console' | 'network';
@@ -38,11 +38,22 @@
   let networkRows = $derived(projectNetworkRequests(debuggerRecords.network ?? []));
   let records = $derived(visiblePanel === 'console' || visiblePanel === 'network' ? debuggerRecords[visiblePanel] : null);
   let panelFailure = $derived(visiblePanel === 'metrics' ? metricsFailure : visiblePanel === 'console' || visiblePanel === 'network' ? debuggerFailures[visiblePanel] : null);
+  let metrics = $state.raw<BrowserMetrics | null>(null);
+  let hasProviderCredits = $derived(
+    metrics !== null && (metrics.creditsUsed !== null || metrics.browserTimeCreditsUsed !== null || metrics.proxyDataCreditsUsed !== null),
+  );
+  let effectiveFallbackMetrics = $derived.by<readonly RunMetric[]>(() => {
+    const items = [...(fallbackMetrics ?? [])];
+    if (debuggerRecords.console !== null) items.push({ label: 'Console logs', value: String(debuggerRecords.console.length) });
+    if (debuggerRecords.network !== null) items.push({ label: 'Network requests', value: String(networkRows.length) });
+    return items;
+  });
   let panelState = $derived.by<EvidenceResourceStatus>(() => {
     if (authorityFailure !== null) return 'unauthorized';
     if (panelFailure !== null) return 'error';
     if (visiblePanel === 'metrics') {
-      if (suppliedMetrics || metrics) return 'ready';
+      if (suppliedMetrics?.length || hasProviderCredits) return 'ready';
+      if (effectiveFallbackMetrics.length > 0 && (metrics !== null || metricsEmpty || terminal || !runs.readActivity)) return 'ready';
       if (metricsEmpty) return 'not_captured';
       return !terminal && !runs.readActivity ? 'live_unsupported' : 'loading';
     }
@@ -56,7 +67,6 @@
     if (screengraph === undefined) return 'loading';
     return screengraph === null ? 'not_captured' : 'ready';
   });
-  let metrics = $state.raw<BrowserMetrics | null>(null);
   let screengraph = $state.raw<ScreengraphData | null | undefined>(undefined);
   let screengraphFailure = $state<string | null>(null);
   let appMap = $state.raw<RunAppMapView | null | undefined>(undefined);
@@ -242,8 +252,9 @@
             />
           </div>
         {:else if item.id === 'metrics'}
-          {#if suppliedMetrics}<dl class="browser-metrics">{#each suppliedMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
-          {:else if metrics}<dl class="browser-metrics"><div><dt>Total credits</dt><dd>{metrics.creditsUsed ?? 'Not reported'}</dd></div><div><dt>Browser time</dt><dd>{metrics.browserTimeCreditsUsed ?? 'Not reported'}</dd></div><div><dt>Proxy data</dt><dd>{metrics.proxyDataCreditsUsed ?? 'Not reported'}</dd></div></dl>
+          {#if suppliedMetrics?.length}<dl class="browser-metrics">{#each suppliedMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
+          {:else if hasProviderCredits && metrics}<dl class="browser-metrics"><div><dt>Total credits</dt><dd>{metrics.creditsUsed ?? 'Not reported'}</dd></div><div><dt>Browser time</dt><dd>{metrics.browserTimeCreditsUsed ?? 'Not reported'}</dd></div><div><dt>Proxy data</dt><dd>{metrics.proxyDataCreditsUsed ?? 'Not reported'}</dd></div></dl>
+          {:else if effectiveFallbackMetrics.length > 0 && (metrics !== null || metricsEmpty || terminal || !runs.readActivity)}<dl class="browser-metrics">{#each effectiveFallbackMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
           {:else if metricsEmpty}<div class="evidence-notice-wrap"><RunDiagnosticNotice tone="empty" title="No browser metrics recorded" detail="This Run did not report provider credit usage." /></div>
           {:else if !terminal && !runs.readActivity}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
           {:else}<p role="status">Loading trusted metrics evidence…</p>{/if}
@@ -265,5 +276,5 @@
   [role='tabpanel']:not([hidden]) { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px; }
   [role='tabpanel'] > p { color: var(--muted); font-size: 12px; line-height: 1.6; }
   .evidence-notice-wrap { padding-top: 12px; }
-  @media (max-width: 900px) { .run-evidence { height: auto; min-height: 230px; } .browser-media__tabs { padding: 0; flex-wrap: nowrap; } .browser-media__tabs button { flex: 1; min-width: 0; min-height: 44px; padding-inline: 6px; font-size: 11px; } [role='tabpanel']:not([hidden]) { max-height: 320px; } }
+  @media (max-width: 900px) { .run-evidence { height: 364px; min-height: 364px; max-height: 364px; } .browser-media__tabs { padding: 0; flex-wrap: nowrap; } .browser-media__tabs button { flex: 1; min-width: 0; min-height: 44px; padding-inline: 6px; font-size: 11px; } [role='tabpanel']:not([hidden]) { flex: 1; height: 320px; min-height: 0; max-height: 320px; overflow: auto; } }
 </style>

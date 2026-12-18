@@ -47,6 +47,8 @@
   let playbackError = $state<string | null>(null);
   let replayStage = $state<HTMLDivElement>();
   let display = $state<HTMLDivElement>();
+  let isFullscreen = $state(false);
+  let pseudoFullscreen = $state(false);
   let displaySize = $state({ width: 0, height: 0 });
   let sourceSize = $derived((terminal ? videoSize : null) ?? dimensions ?? displaySize);
   let mediaScale = $derived(sourceSize.width > 0 && sourceSize.height > 0
@@ -275,13 +277,56 @@
     catch { if (video === element && element.isConnected) playbackError = 'Playback could not start. Try Play again.'; }
     finally { if (video === element && element.isConnected) playPending = false; }
   }
+  $effect(() => {
+    const syncFullscreen = () => {
+      const fsEl = document.fullscreenElement ?? (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement ?? null;
+      isFullscreen = Boolean(replayStage && fsEl === replayStage);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && pseudoFullscreen) {
+        event.preventDefault();
+        event.stopPropagation();
+        pseudoFullscreen = false;
+      }
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  });
   async function toggleFullscreen() {
-    const stage = replayStage;
+    const stage = replayStage as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | undefined;
     if (!stage) return;
+    if (pseudoFullscreen) {
+      pseudoFullscreen = false;
+      return;
+    }
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
     try {
-      if (document.fullscreenElement === stage) await document.exitFullscreen();
-      else await stage.requestFullscreen();
-    } catch { if (stage.isConnected) playbackError = 'Fullscreen is unavailable in this browser.'; }
+      if (doc.fullscreenElement === stage || doc.webkitFullscreenElement === stage) {
+        if (typeof doc.exitFullscreen === 'function') await doc.exitFullscreen();
+        else if (typeof doc.webkitExitFullscreen === 'function') await doc.webkitExitFullscreen();
+        return;
+      }
+      if (typeof stage.requestFullscreen === 'function') {
+        await stage.requestFullscreen();
+        return;
+      }
+      if (typeof stage.webkitRequestFullscreen === 'function') {
+        await stage.webkitRequestFullscreen();
+        return;
+      }
+    } catch {
+      // Fall through to viewport fullscreen when native fullscreen is rejected or unsupported (e.g. iOS).
+    }
+    pseudoFullscreen = true;
   }
   function follow(offset: number) {
     const step = [...timeline].reverse().find(candidate => candidate.replayOffsetMs <= offset + 250) ?? timeline[0];
@@ -290,7 +335,7 @@
   const label = (step: RunTimelineStep) => `Step ${step.position} ${step.outcome === 'STARTED' ? (awaitingFinalResult || terminal ? 'result pending' : 'started') : step.outcome === 'ERROR' ? 'needs attention' : step.outcome.toLowerCase()} at ${formatDuration(step.replayOffsetMs)}: ${step.title}`;
 </script>
 <section class="recording-replay" class:is-native={Boolean(nativeDevice)} aria-labelledby="recording-replay-title" data-qa-media-state={mediaStage}>
-        <div class="replay-stage" bind:this={replayStage}>
+        <div class="replay-stage" class:is-pseudo-fullscreen={pseudoFullscreen} bind:this={replayStage}>
         <div class="media-frame-heading">
           <h2 id="recording-replay-title">{terminal ? 'Replay' : 'Live View'}</h2>
           <span class="media-frame-heading__viewport" aria-label={mediaKind === 'browser' ? 'Browser viewport' : 'Device viewport'}>{dimensions ? `${dimensions.width} × ${dimensions.height} · ${platformLabel}` : terminal ? platformLabel : 'Viewport pending'}{#if terminal && recordingDuration !== null && elapsedMs !== null && elapsedMs - recordingDuration > 5000} · Recording {formatDuration(recordingDuration)} of {formatDuration(elapsedMs)} run time{/if}</span>
@@ -327,7 +372,7 @@
         {#if recordingOmitted}
           {@render achievementTimeline()}
         {:else if terminal}
-          <ReplayControls enabled={Boolean(mediaUrl) && !playbackError} canSeek={Boolean(mediaUrl) && !playbackError} {playing} pending={playPending} positionMs={mediaUrl ? positionMs : null} durationMs={effectiveDurationMs} {speed} {actualRate} hasSteps={timeline.length > 0} canFullscreen={Boolean(replayStage?.requestFullscreen)} retryAvailable={Boolean(mediaFailure || playbackError)} error={playbackError} onToggle={() => { void togglePlayback(); }} onSeek={scrub} onSpeed={value => { speed = value; }} onStep={adjacent} onFullscreen={() => { void toggleFullscreen(); }} onRetry={() => { retry += 1; }}>
+          <ReplayControls enabled={Boolean(mediaUrl) && !playbackError} canSeek={Boolean(mediaUrl) && !playbackError} {playing} pending={playPending} positionMs={mediaUrl ? positionMs : null} durationMs={effectiveDurationMs} {speed} {actualRate} hasSteps={timeline.length > 0} canFullscreen={Boolean(replayStage)} isFullscreen={isFullscreen || pseudoFullscreen} retryAvailable={Boolean(mediaFailure || playbackError)} error={playbackError} onToggle={() => { void togglePlayback(); }} onSeek={scrub} onSpeed={value => { speed = value; }} onStep={adjacent} onFullscreen={() => { void toggleFullscreen(); }} onRetry={() => { retry += 1; }}>
             {@render achievementTimeline()}
           </ReplayControls>
         {:else}
@@ -373,6 +418,19 @@
   .recording-replay__empty p { margin: 8px 0 0; max-width: 48ch; font-size: 12px; line-height: 1.6; }
   .replay-stage:fullscreen { height: 100%; display: grid; background: var(--surface-raised); padding: 12px; overflow: auto; }
   .replay-stage:fullscreen .recording-display { height: auto; min-height: 0; }
+  .replay-stage.is-pseudo-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    width: 100vw;
+    height: 100dvh;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    background: #0b0b0e;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    box-sizing: border-box;
+  }
+  .replay-stage.is-pseudo-fullscreen .recording-display { height: auto; min-height: 0; }
   .run-achievement-timeline { position: absolute; inset: 0 5px; height: 100%; margin: 0; pointer-events: none; }
   .run-achievement-timeline__rail { height: 100%; background: transparent; }
   .run-achievement-timeline .run-achievement-stamp { pointer-events: auto; width: 16px; min-width: 16px; height: 32px; min-height: 32px; border: 0; background: transparent; color: var(--muted); box-shadow: none; transform: translate(-50%, -50%); animation: none; }

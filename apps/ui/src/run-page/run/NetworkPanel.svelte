@@ -54,8 +54,8 @@
 </section>
 
 <style>
-  .network-panel { color: var(--text); }
-  .network-panel__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0 10px; }
+  .network-panel { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--text); }
+  .network-panel__toolbar { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0 10px; }
   .network-panel__toolbar > input { flex: 1; min-width: 180px; padding: 9px 11px; }
   .network-panel input, .network-panel button { border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface); color: var(--text); font: 12px var(--font-body); }
   .network-panel button { min-height: 34px; padding: 6px 10px; cursor: pointer; }
@@ -64,9 +64,9 @@
   .network-panel input[type='checkbox'] { appearance: none; width: 16px; height: 16px; margin: 0; flex-shrink: 0; }
   .network-panel input[type='checkbox']:checked { background: var(--accent-strong); border-color: var(--accent-strong); }
   .network-panel input[type='checkbox']:checked::after { content: '✓'; display: block; color: #fff; font: 700 12px / 14px var(--font-body); text-align: center; }
-  .network-panel__summary { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: var(--muted); font: 10px var(--font-mono); }
+  .network-panel__summary { flex-shrink: 0; display: flex; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: var(--muted); font: 10px var(--font-mono); }
   .network-panel p { margin: 10px 0; color: var(--muted); font-size: 12px; }
-  .network-panel__scroll { max-height: 60dvh; overflow: auto; border: 1px solid var(--line-soft); }
+  .network-panel__scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line-soft); }
   .network-panel table { width: 100%; min-width: 1000px; border-collapse: collapse; font: 11px / 1.5 var(--font-mono); }
   .network-panel th { position: sticky; top: 0; z-index: 1; background: var(--line-soft); color: var(--text); text-align: left; font: 600 11px var(--font-body); }
   .network-panel th, .network-panel td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); border-right: 1px solid var(--line-soft); white-space: nowrap; }

@@ -245,12 +245,8 @@ export class MidsceneDeviceEngine implements Engine {
     const uploadDebuggerLogs = async () => {
       if (debuggerUploaded) return;
       debuggerUploaded = true;
-      if (consoleLines.length > 0) {
-        await this.#o.evidence.put(job.teamId, job.runId, CONSOLE_NDJSON_FILE, new TextEncoder().encode(`${consoleLines.join('\n')}\n`), { mediaType: 'application/x-ndjson' }).catch(() => {});
-      }
-      if (networkLines.length > 0) {
-        await this.#o.evidence.put(job.teamId, job.runId, NETWORK_NDJSON_FILE, new TextEncoder().encode(`${networkLines.join('\n')}\n`), { mediaType: 'application/x-ndjson' }).catch(() => {});
-      }
+      await this.#o.evidence.put(job.teamId, job.runId, CONSOLE_NDJSON_FILE, new TextEncoder().encode(consoleLines.length > 0 ? `${consoleLines.join('\n')}\n` : ''), { mediaType: 'application/x-ndjson' }).catch(() => {});
+      await this.#o.evidence.put(job.teamId, job.runId, NETWORK_NDJSON_FILE, new TextEncoder().encode(networkLines.length > 0 ? `${networkLines.join('\n')}\n` : ''), { mediaType: 'application/x-ndjson' }).catch(() => {});
     };
 
     try {
@@ -278,8 +274,11 @@ export class MidsceneDeviceEngine implements Engine {
         runId: job.runId,
         attempt: context.attempt ?? 1,
       });
-      if (typeof page.on === 'function') {
-        page.on('console', (msg) => {
+      const attachedPages = new WeakSet<object>();
+      const attachPageListeners = (targetPage: Page) => {
+        if (!targetPage || typeof targetPage.on !== 'function' || attachedPages.has(targetPage)) return;
+        attachedPages.add(targetPage);
+        targetPage.on('console', (msg) => {
           if (consoleLines.length >= 2000) return;
           const loc = msg.location();
           consoleLines.push(JSON.stringify({
@@ -294,7 +293,7 @@ export class MidsceneDeviceEngine implements Engine {
             payload: { level: msg.type(), text: scrubText(redactLogLine(msg.text()), secrets), source: loc?.url ? safePathUrl(loc.url) : 'page' },
           }));
         });
-        page.on('pageerror', (err) => {
+        targetPage.on('pageerror', (err) => {
           if (consoleLines.length >= 2000) return;
           consoleLines.push(JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
@@ -308,7 +307,7 @@ export class MidsceneDeviceEngine implements Engine {
             payload: { level: 'error', text: scrubText(redactLogLine(err?.message ?? String(err)), secrets), source: 'pageerror' },
           }));
         });
-        page.on('request', (req) => {
+        targetPage.on('request', (req) => {
           if (networkLines.length >= 4000) return;
           const id = nextReqId();
           const monotonicMs = Math.max(0, Date.now() - runStartMs);
@@ -325,7 +324,7 @@ export class MidsceneDeviceEngine implements Engine {
             payload: { url: safePathUrl(req.url()), method: req.method(), resource_type: req.resourceType() },
           }));
         });
-        page.on('response', (res) => {
+        targetPage.on('response', (res) => {
           if (networkLines.length >= 4000) return;
           const req = res.request();
           const monotonicMs = Math.max(0, Date.now() - runStartMs);
@@ -351,7 +350,7 @@ export class MidsceneDeviceEngine implements Engine {
             },
           }));
         });
-        page.on('requestfailed', (req) => {
+        targetPage.on('requestfailed', (req) => {
           if (networkLines.length >= 4000) return;
           const monotonicMs = Math.max(0, Date.now() - runStartMs);
           const tracked = reqTrack.get(req);
@@ -375,6 +374,15 @@ export class MidsceneDeviceEngine implements Engine {
             },
           }));
         });
+      };
+      attachPageListeners(page);
+      if (typeof (browserContext as { pages?: () => Page[] }).pages === 'function') {
+        for (const existingPage of (browserContext as { pages: () => Page[] }).pages()) {
+          attachPageListeners(existingPage);
+        }
+      }
+      if (typeof (browserContext as { on?: (event: string, fn: (page: Page) => void) => void }).on === 'function') {
+        (browserContext as { on: (event: string, fn: (page: Page) => void) => void }).on('page', attachPageListeners);
       }
       agent = this.#o.createAgent
         ? this.#o.createAgent(page, modelConfig)

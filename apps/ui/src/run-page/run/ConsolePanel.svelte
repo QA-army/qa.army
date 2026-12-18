@@ -42,8 +42,8 @@
 </section>
 
 <style>
-  .console-panel { color: var(--text); }
-  .console-panel__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 0 10px; }
+  .console-panel { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--text); }
+  .console-panel__toolbar { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 0 10px; }
   .console-panel__filters { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px; background: color-mix(in srgb, var(--line-soft) 72%, var(--paper)); }
   .console-panel button, .console-panel input { border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface); color: var(--text); font: 12px var(--font-body); min-height: 34px; }
   .console-panel button { padding: 6px 10px; cursor: pointer; }
@@ -54,10 +54,10 @@
   .console-panel__filters button[aria-pressed='true'],
   .console-panel__filters button[aria-pressed='true']:hover { background: var(--surface-raised); color: var(--ink); font-weight: 700; }
   .console-panel input { flex: 0 0 auto; width: 220px; max-width: 100%; min-width: 0; padding: 9px 11px; }
-  .console-panel__summary { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: var(--muted); font: 10px var(--font-mono); }
+  .console-panel__summary { flex-shrink: 0; display: flex; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: var(--muted); font: 10px var(--font-mono); }
   .console-panel p { color: var(--muted); font-size: 12px; }
-  .console-panel__empty { display: grid; place-items: center; min-height: 180px; margin: 0; padding: 24px; border-top: 1px solid var(--line-soft); text-align: center; }
-  .console-panel__scroll { max-height: 60dvh; overflow: auto; border: 1px solid var(--line-soft); }
+  .console-panel__empty { flex: 1; display: grid; place-items: center; min-height: 0; margin: 0; padding: 24px; border-top: 1px solid var(--line-soft); text-align: center; }
+  .console-panel__scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line-soft); }
   .console-panel ol { list-style: none; margin: 0; padding: 0; }
   .console-panel li { display: grid; grid-template-columns: 72px 80px minmax(0, 1fr); align-items: start; gap: 10px; padding: 9px 10px; border-bottom: 1px solid var(--line-soft); font: 11px / 1.6 var(--font-mono); }
   .console-panel li:last-child { border-bottom: 0; }
