@@ -15,7 +15,7 @@
   import { projectRunTimeline, projectTranscript, type TranscriptStep } from './run-transcript';
   import { judgedFromText } from './judged-from';
   import { liveActivityLabel, logLinesText, substepRow } from './substep-row';
-  import { finalDuration, formatDate, formatDuration, isTerminalStatus, resultSummary } from './run-detail-model';
+  import { finalDuration, formatCompactDate, formatDate, formatDuration, isTerminalStatus, resultSummary } from './run-detail-model';
 import { displayRunOutcomeSummary } from './run-presentation';
 import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   import RunMedia from './RunMedia.svelte';
@@ -336,8 +336,8 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
           <span class="run-connection run-connection--{page.connection}" role="status"><i aria-hidden="true"></i>{page.connection === 'reconnecting' ? 'Reconnecting' : page.connection === 'refreshing' ? 'Syncing' : 'Ready'}</span>
         </div>
         {/if}
-        {#if run.status !== 'RUNNING'}<strong class="run-badge run-badge--{run.status.toLowerCase()}">{run.status}</strong>{/if}{#if review}{@render review()}{/if}<strong class="run-header__duration" class:run-header__duration--live={!terminal && run.status !== 'READY' && run.status !== 'QUEUED' && !awaitingFinalResult && !historyOnly}>{formatDuration(duration)}</strong>
-        {#if terminal}<button class="run-header-cta run-rerun" title={rerunDisabledTitle ?? (test?.enabled === false ? 'Enable this Test to rerun it' : 'Run the latest saved Test again')} onclick={rerun} disabled={historyOnly || isRerunning || rerunDisabled || !onRerun || test?.enabled === false} aria-describedby={activeRerunError ? 'run-rerun-error' : undefined}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg><span aria-live="polite">{isRerunning ? 'Starting…' : 'Rerun'}</span></button>
+        {#if run.status !== 'RUNNING'}<strong class="run-badge run-badge--{run.status.toLowerCase()}">{run.status}</strong>{/if}{#if review}{@render review()}{/if}<strong class="run-header__duration" class:run-header__duration--live={!terminal && run.status !== 'READY' && run.status !== 'QUEUED' && !awaitingFinalResult && !historyOnly}>{formatDuration(duration)}</strong><span class="run-header__mobile-date" aria-hidden="true">{formatCompactDate(run.resolvedAt)}</span>
+        {#if terminal}<button class="run-header-cta run-rerun" title={rerunDisabledTitle ?? (test?.enabled === false ? 'Enable this Test to rerun it' : 'Run the latest saved Test again')} aria-label={isRerunning ? 'Starting rerun…' : 'Rerun'} onclick={rerun} disabled={historyOnly || isRerunning || rerunDisabled || !onRerun || test?.enabled === false} aria-describedby={activeRerunError ? 'run-rerun-error' : undefined}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg><span class="run-rerun__label" aria-live="polite">{isRerunning ? 'Starting…' : 'Rerun'}</span></button>
         {:else if run.status !== 'READY'}<button class="run-header-cta run-stop" onclick={cancel} disabled={historyOnly || awaitingFinalResult || isCancelling || !onCancel || isCancellationRequested} aria-describedby={activeCancelError ? 'run-cancel-error' : undefined}><span aria-hidden="true">■</span><span aria-live="polite">{awaitingFinalResult ? (nativeDevice ? 'Device unavailable' : 'Browser stopped') : isCancelling || isCancellationRequested ? (run.status === 'QUEUED' ? 'Cancelling…' : 'Stopping…') : run.status === 'QUEUED' ? 'Cancel queued Run' : 'Stop Test'}</span></button>{/if}
       </div>
     </header>
@@ -564,5 +564,5 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   .transcript-step__content .transcript-step__title { vertical-align: middle; }
   .run-shell :global(button:focus-visible), .run-shell :global(a:focus-visible), .run-shell :global(summary:focus-visible) { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
   .run-shell :global(button) { min-height: 32px; }
-  @media (max-width: 760px) { .run-header { flex-direction: column; align-items: stretch; gap: 10px; } .run-header__identity { min-width: 0; width: 100%; flex: none; padding-right: 48px; box-sizing: border-box; } .run-header__identity > div { min-width: 0; flex: 1; } .run-header__identity h1 { max-width: 100%; line-height: 1.3; } .run-title-row { align-items: flex-start; } .run-header__actions { width: 100%; flex: none; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 8px; } .run-workbench { display: flex; flex-direction: column; } .run-visual-pane { order: -1; } .run-shell :global(button) { min-height: 44px; } }
+  @media (max-width: 760px) { .run-workbench { display: flex; flex-direction: column; } .run-visual-pane { order: -1; } .run-shell :global(button:not(.run-rerun):not(.run-title-menu__trigger):not(.run-stop)) { min-height: 44px; } }
 </style>

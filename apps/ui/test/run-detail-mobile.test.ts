@@ -256,42 +256,76 @@ test("RunDetail mobile layout: header alignment, iOS fullscreen fallback, fixed 
       return Boolean(btn && !btn.disabled);
     }, undefined, { timeout: 5000 });
 
-    // 1. Mobile header alignment & square corners
+    // 1. Mobile compact Option 1 header: Row 1 utility bar ([FAILED] date  ↻ ⋮ ×) + Row 2 full-width title
     const layoutMetrics = await page.evaluate(() => {
+      const header = document.querySelector<HTMLElement>(".run-header")!;
       const identity = document.querySelector<HTMLElement>(".run-header__identity")!;
       const title = document.querySelector<HTMLElement>("#run-title")!;
+      const mobileDate = document.querySelector<HTMLElement>(".run-header__mobile-date")!;
       const menuTrigger = document.querySelector<HTMLElement>(".run-title-menu__trigger")!;
       const actions = document.querySelector<HTMLElement>(".run-header__actions")!;
       const closeBtn = document.querySelector<HTMLElement>(".run-overlay__close")!;
+      const headerRect = header.getBoundingClientRect();
       const idRect = identity.getBoundingClientRect();
       const titleRect = title.getBoundingClientRect();
+      const mobileDateRect = mobileDate.getBoundingClientRect();
       const menuRect = menuTrigger.getBoundingClientRect();
       const actionsRect = actions.getBoundingClientRect();
       const closeRect = closeBtn.getBoundingClientRect();
       const badge = document.querySelector<HTMLElement>(".run-badge")!;
+      const badgeRect = badge.getBoundingClientRect();
       const rerun = document.querySelector<HTMLElement>(".run-rerun")!;
+      const rerunRect = rerun.getBoundingClientRect();
       const speedSelect = document.querySelector<HTMLElement>(".replay-control-panel select")!;
       const radii = [badge, rerun, menuTrigger, closeBtn, speedSelect].map((el) => getComputedStyle(el).borderRadius);
+      const centerY = (r: DOMRect) => r.top + r.height / 2;
       return {
+        headerHeight: headerRect.height,
         idWidth: idRect.width,
         titleWidth: titleRect.width,
         titleTop: titleRect.top,
-        menuTop: menuRect.top,
-        actionsTop: actionsRect.top,
-        idBottom: idRect.bottom,
-        idRight: idRect.right,
-        titleRight: titleRect.right,
+        actionsBottom: actionsRect.bottom,
+        badgeRight: badgeRect.right,
+        mobileDateLeft: mobileDateRect.left,
+        mobileDateRight: mobileDateRect.right,
+        rerunLeft: rerunRect.left,
+        rerunRight: rerunRect.right,
+        rerunWidth: rerunRect.width,
+        rerunAccessibleName: rerun.getAttribute("aria-label") ?? rerun.textContent?.trim() ?? "",
+        menuLeft: menuRect.left,
+        menuRight: menuRect.right,
         closeLeft: closeRect.left,
-        badgeCenterY: badge.getBoundingClientRect().top + badge.getBoundingClientRect().height / 2,
-        rerunCenterY: rerun.getBoundingClientRect().top + rerun.getBoundingClientRect().height / 2,
+        rowCenters: [
+          centerY(badgeRect),
+          centerY(mobileDateRect),
+          centerY(rerunRect),
+          centerY(menuRect),
+          centerY(closeRect),
+        ],
         radii,
       };
     });
-    assert.ok(layoutMetrics.idWidth >= 340, `Expected full-width identity row on 390px viewport, got ${layoutMetrics.idWidth}`);
-    assert.ok(layoutMetrics.titleRight <= layoutMetrics.closeLeft + 2, `Title should clear close button (${layoutMetrics.titleRight} vs ${layoutMetrics.closeLeft})`);
-    assert.ok(layoutMetrics.actionsTop >= layoutMetrics.idBottom - 2, `Actions row (${layoutMetrics.actionsTop}) should stack cleanly below identity (${layoutMetrics.idBottom})`);
-    assert.ok(Math.abs(layoutMetrics.badgeCenterY - layoutMetrics.rerunCenterY) < 4, "FAILED badge and Rerun button should be vertically centered on the same row");
+    assert.ok(layoutMetrics.headerHeight <= 96, `Expected compact .run-header height <= 96px on 390px viewport, got ${layoutMetrics.headerHeight}`);
+    assert.ok(layoutMetrics.actionsBottom <= layoutMetrics.titleTop + 2, `Row 1 actions (${layoutMetrics.actionsBottom}) should sit above #run-title (${layoutMetrics.titleTop})`);
+    assert.ok(layoutMetrics.idWidth >= 350 && layoutMetrics.titleWidth >= 350, `Expected full-width title on 390px viewport, got id=${layoutMetrics.idWidth}, title=${layoutMetrics.titleWidth}`);
+    assert.ok(layoutMetrics.rerunWidth <= 40, `Expected compact icon-only Rerun button (width <= 40px), got ${layoutMetrics.rerunWidth}`);
+    assert.match(layoutMetrics.rerunAccessibleName, /Rerun/i);
+    assert.ok(layoutMetrics.badgeRight <= layoutMetrics.mobileDateLeft, `Badge (${layoutMetrics.badgeRight}) should sit left of mobile date (${layoutMetrics.mobileDateLeft})`);
+    assert.ok(layoutMetrics.mobileDateRight <= layoutMetrics.rerunLeft + 2, `Mobile date (${layoutMetrics.mobileDateRight}) should sit left of Rerun (${layoutMetrics.rerunLeft})`);
+    assert.ok(layoutMetrics.rerunRight <= layoutMetrics.menuLeft + 2, `Rerun (${layoutMetrics.rerunRight}) should sit left of Run actions (${layoutMetrics.menuLeft})`);
+    assert.ok(layoutMetrics.menuRight <= layoutMetrics.closeLeft + 2, `Run actions (${layoutMetrics.menuRight}) should clear close button (${layoutMetrics.closeLeft})`);
+    const minRowY = Math.min(...layoutMetrics.rowCenters);
+    const maxRowY = Math.max(...layoutMetrics.rowCenters);
+    assert.ok(maxRowY - minRowY <= 4, `All Row 1 utility controls should align vertically within 4px, spread=${maxRowY - minRowY}`);
     assert.ok(layoutMetrics.radii.every((r) => r === "0px"), `Expected square corners (0px), got ${layoutMetrics.radii.join(", ")}`);
+
+    // Verify ⋮ dropdown menu opens inside 390px mobile viewport
+    await page.getByRole("button", { name: "Run actions" }).click();
+    await page.locator(".run-title-menu__list").waitFor({ state: "visible" });
+    const menuListRect = await page.evaluate(() => document.querySelector<HTMLElement>(".run-title-menu__list")!.getBoundingClientRect());
+    assert.ok(menuListRect.left >= 0 && menuListRect.right <= 390, `Dropdown menu should fit inside 390px viewport (${menuListRect.left}..${menuListRect.right})`);
+    await page.keyboard.press("Escape");
+    await page.locator(".run-title-menu__list").waitFor({ state: "hidden" });
 
     // 2. Fullscreen / zoom button works via pseudo-fullscreen fallback when requestFullscreen is absent
     const fsBtn = page.getByRole("button", { name: /Toggle replay fullscreen/i });
