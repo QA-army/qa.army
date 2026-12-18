@@ -252,9 +252,30 @@
   }
   @media (max-width: 900px) {
     .run-title-menu {
-      margin-top: -10px;
+      position: absolute;
+      top: 6px;
+      right: 42px;
+      margin-top: 0;
+      z-index: 3;
     }
-    .run-title-menu__trigger,
+    .run-title-menu__trigger {
+      width: 36px;
+      height: 36px;
+      min-height: 36px;
+      padding: 0;
+    }
+    .run-title-menu__list {
+      left: auto;
+      right: 0;
+    }
+    .run-title-menu__status {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      padding: 2px 6px;
+      border: 1px solid var(--line-soft);
+      background: var(--surface-raised);
+    }
     .run-title-menu__item {
       min-height: 44px;
     }

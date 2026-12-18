@@ -53,8 +53,8 @@
   @media (max-width: 900px) {
     .run-overlay { width: 100vw; max-width: none; height: 100dvh; border: 0; box-shadow: none; overflow: auto; }
     .run-overlay__content { height: auto; min-height: 100%; }
-    .run-overlay__close { top: 8px; right: 8px; width: 44px; height: 44px; }
-    .run-overlay :global(.run-header) { padding-right: 14px; }
+    .run-overlay__close { top: 6px; right: 6px; width: 36px; height: 36px; }
+    .run-overlay :global(.run-header) { padding-right: 12px; }
     .run-overlay :global(.run-shell) { height: auto; min-height: 100dvh; }
     .run-overlay :global(.run-workbench) { flex: none; }
     .run-overlay :global(.callback-page) { min-height: 100dvh; }
