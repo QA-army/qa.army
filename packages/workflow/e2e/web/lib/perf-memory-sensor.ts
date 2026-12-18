@@ -47,43 +47,61 @@ export async function createE2ePerfMemorySensor(
   page: Page | unknown,
   projectId?: string,
 ): Promise<StepSensorHandle> {
-  if (
-    !context
-    || !page
-    || typeof (page as { on?: unknown }).on !== 'function'
-    || typeof (context as { newCDPSession?: unknown }).newCDPSession !== 'function'
-  ) {
+  const pageHasOn = Boolean(page && typeof (page as { on?: unknown }).on === 'function');
+  const contextPages = typeof (context as { pages?: unknown } | null | undefined)?.pages === 'function'
+    ? (context as BrowserContext).pages()
+    : [];
+  const contextHasOn = typeof (context as { on?: unknown } | null | undefined)?.on === 'function';
+  if (!pageHasOn && contextPages.length === 0 && !contextHasOn) {
     return NOOP_STEP_SENSOR;
   }
-  const playwrightPage = page as Page;
+
+  const MAX_CONSOLE_LOGS = 2000;
+  const MAX_NETWORK_LOGS = 4000;
   const startedAtMs = Date.now();
   const consoleLogs: Array<{ monotonicMs: number; observedAt: string; payload: { level: string; text: string; source: string } }> = [];
   const networkLogs: Array<{ requestId: string; monotonicMs: number; observedAt: string; kind: string; payload: Record<string, unknown> }> = [];
   let reqCounter = 0;
   const reqIds = new WeakMap<object, { id: string; startedMs: number }>();
+  const attachedPages = new WeakSet<object>();
+  let primaryPage: Page | undefined = pageHasOn ? (page as Page) : contextPages[0];
   const nextReqId = () => `req_${createHash('sha256').update(`${startedAtMs}:${++reqCounter}`).digest('hex').slice(0, 24)}`;
 
-  try {
-    playwrightPage.on('console', (msg) => {
-      const loc = msg.location();
-      consoleLogs.push({
+  const pushConsole = (entry: { monotonicMs: number; observedAt: string; payload: { level: string; text: string; source: string } }) => {
+    if (consoleLogs.length >= MAX_CONSOLE_LOGS) consoleLogs.shift();
+    consoleLogs.push(entry);
+  };
+  const pushNetwork = (entry: { requestId: string; monotonicMs: number; observedAt: string; kind: string; payload: Record<string, unknown> }) => {
+    if (networkLogs.length >= MAX_NETWORK_LOGS) networkLogs.shift();
+    networkLogs.push(entry);
+  };
+
+  const attachPageListeners = (target: unknown) => {
+    if (!target || typeof target !== 'object' || typeof (target as { on?: unknown }).on !== 'function') return;
+    if (attachedPages.has(target)) return;
+    attachedPages.add(target);
+    const pwPage = target as Page;
+    if (!primaryPage) primaryPage = pwPage;
+    pwPage.on('console', (msg) => {
+      const loc = typeof msg.location === 'function' ? msg.location() : undefined;
+      pushConsole({
         monotonicMs: Math.max(0, Date.now() - startedAtMs),
         observedAt: new Date().toISOString(),
         payload: { level: msg.type(), text: redact(msg.text()), source: loc?.url ? safePathUrl(loc.url) : 'page' },
       });
     });
-    playwrightPage.on('pageerror', (err) => {
-      consoleLogs.push({
+    pwPage.on('pageerror', (err) => {
+      pushConsole({
         monotonicMs: Math.max(0, Date.now() - startedAtMs),
         observedAt: new Date().toISOString(),
-        payload: { level: 'error', text: redact(err?.message ?? String(err)), source: 'pageerror' },
+        payload: { level: 'error', text: redact((err as Error | undefined)?.message ?? String(err)), source: 'pageerror' },
       });
     });
-    playwrightPage.on('request', (req) => {
+    pwPage.on('request', (req) => {
       const id = nextReqId();
       const monotonicMs = Math.max(0, Date.now() - startedAtMs);
       reqIds.set(req, { id, startedMs: monotonicMs });
-      networkLogs.push({
+      pushNetwork({
         requestId: id,
         monotonicMs,
         observedAt: new Date().toISOString(),
@@ -91,13 +109,13 @@ export async function createE2ePerfMemorySensor(
         payload: { url: safePathUrl(req.url()), method: req.method(), resource_type: req.resourceType() },
       });
     });
-    playwrightPage.on('response', (res) => {
+    pwPage.on('response', (res) => {
       const req = res.request();
       const monotonicMs = Math.max(0, Date.now() - startedAtMs);
       const tracked = reqIds.get(req);
       const id = tracked?.id ?? nextReqId();
-      const headers = res.headers();
-      networkLogs.push({
+      const headers = typeof res.headers === 'function' ? res.headers() : {};
+      pushNetwork({
         requestId: id,
         monotonicMs,
         observedAt: new Date().toISOString(),
@@ -112,11 +130,11 @@ export async function createE2ePerfMemorySensor(
         },
       });
     });
-    playwrightPage.on('requestfailed', (req) => {
+    pwPage.on('requestfailed', (req) => {
       const monotonicMs = Math.max(0, Date.now() - startedAtMs);
       const tracked = reqIds.get(req);
       const id = tracked?.id ?? nextReqId();
-      networkLogs.push({
+      pushNetwork({
         requestId: id,
         monotonicMs,
         observedAt: new Date().toISOString(),
@@ -131,15 +149,41 @@ export async function createE2ePerfMemorySensor(
         },
       });
     });
+  };
 
-    const inner = await attachPerfMemorySensor({
-      context,
-      getPage: () => playwrightPage,
-      redactText: redact,
-      safePathUrl,
-      startedAtMs,
-      projectId,
-    });
+  try {
+    if (pageHasOn) attachPageListeners(page);
+    for (const existing of contextPages) attachPageListeners(existing);
+    if (contextHasOn) {
+      (context as BrowserContext).on('page', (newPage) => {
+        attachPageListeners(newPage);
+      });
+    }
+
+    let inner: {
+      beginStep: (meta?: { consoleCount?: number; networkCount?: number }) => Promise<unknown>;
+      endStep: (beginState: unknown, info: Record<string, unknown>) => Promise<void>;
+      summary: () => { bugCandidates: unknown[]; stepTelemetry: unknown[] };
+    } = {
+      beginStep: async () => ({}),
+      endStep: async () => {},
+      summary: () => ({ bugCandidates: [], stepTelemetry: [] }),
+    };
+
+    if (context && typeof (context as { newCDPSession?: unknown }).newCDPSession === 'function') {
+      try {
+        inner = await attachPerfMemorySensor({
+          context,
+          getPage: () => primaryPage as Page,
+          redactText: redact,
+          safePathUrl,
+          startedAtMs,
+          projectId,
+        });
+      } catch {
+        // CDP perf/memory sensor is optional; keep console and network log capture active.
+      }
+    }
 
     return {
       beginStep: () => inner.beginStep({ consoleCount: consoleLogs.length, networkCount: networkLogs.length }),
@@ -159,7 +203,7 @@ export async function createE2ePerfMemorySensor(
           summary.stepTelemetry.map((s) => JSON.stringify(s)).join('\n') + (summary.stepTelemetry.length ? '\n' : ''),
         );
         const consoleNdjson = consoleLogs
-          .slice(-2000)
+          .slice(-MAX_CONSOLE_LOGS)
           .map((entry, idx) =>
             JSON.stringify({
               schema_version: 'browser-debugger-record.v1',
@@ -176,7 +220,7 @@ export async function createE2ePerfMemorySensor(
           .join('\n');
         writeFileSync(join(outputDir, 'console.ndjson'), consoleNdjson ? `${consoleNdjson}\n` : '');
         const networkNdjson = networkLogs
-          .slice(-4000)
+          .slice(-MAX_NETWORK_LOGS)
           .map((entry, idx) =>
             JSON.stringify({
               schema_version: 'browser-debugger-record.v1',

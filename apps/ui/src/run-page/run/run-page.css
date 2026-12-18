@@ -208,10 +208,10 @@ button.run-achievement-stamp:focus-visible,
 .browser-debugger-records li { display: grid; grid-template-columns: 68px 170px minmax(0, 1fr); gap: 10px; padding: 7px 10px; border-bottom: 1px solid #24262a; font: 10px var(--font-mono); }
 .browser-debugger-records time { color: #9ca3af; }
 .browser-debugger-records code { overflow-wrap: anywhere; white-space: pre-wrap; color: #d1d5db; }
-.browser-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0 0; }
-.browser-metrics div { padding: 14px; border: 1px solid var(--line-soft); background: var(--surface); }
+.browser-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 14px 0 0; }
+.browser-metrics div { min-width: 0; padding: 14px; border: 1px solid var(--line-soft); background: var(--surface); }
 .browser-metrics dt { color: var(--muted); font: 700 9px var(--font-mono); text-transform: uppercase; }
-.browser-metrics dd { margin: 8px 0 0; font: 700 20px var(--font-mono); }
+.browser-metrics dd { margin: 8px 0 0; font: 700 clamp(14px, 2vw, 18px)/1.3 var(--font-mono); overflow-wrap: anywhere; }
 .run-pane-toolbar {
   min-height: 58px;
   padding: 10px 18px;
@@ -411,9 +411,9 @@ button.run-achievement-stamp:focus-visible,
 .run-stop:disabled { cursor: default; opacity: .6; }
 .run-cancel-error { padding: 8px 18px; border-bottom: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font: 12px var(--font-mono); }
 @media (max-width: 900px) {
-  .run-header { align-items: flex-start; flex-wrap: wrap; }
+  .run-header { align-items: stretch; flex-direction: column; }
   .run-header__actions { flex-wrap: wrap; }
-  .run-header__identity h1 { max-width: 44vw; }
+  .run-header__identity h1 { max-width: 100%; }
   .run-header__actions .theme-toggle,
   .run-header__duration { display: none; }
   .run-workbench { height: auto; min-height: calc(100vh - 66px); grid-template-columns: 1fr; }
@@ -423,7 +423,7 @@ button.run-achievement-stamp:focus-visible,
 @media (max-width: 560px) {
   .run-shell { background: var(--surface-raised); }
   .run-header { min-height: 74px; padding: 12px 14px; background: var(--surface-raised); }
-  .run-header__identity { max-width: calc(100vw - 112px); }
+  .run-header__identity { max-width: none; width: 100%; }
   .run-status-dot { display: none; }
   .run-header__identity h1 { max-width: 100%; font-size: 17px; }
   .run-header__identity p { margin-top: 5px; font-size: 9px; }
@@ -446,7 +446,7 @@ button.run-achievement-stamp:focus-visible,
   .recording-replay__heading button, .recording-replay__empty button { width: 100%; }
   .browser-media__tabs { overflow-x: auto; }
   .browser-debugger-records li { grid-template-columns: 58px 110px minmax(180px, 1fr); }
-  .browser-metrics { grid-template-columns: 1fr; }
+  .browser-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .run-achievement-timeline { right: 10px; bottom: 8px; left: 10px; height: 10px; }
   .browser-media__viewport.is-replay .run-achievement-timeline { bottom: 26px; }
   .run-achievement-timeline__rail { height: 10px; }

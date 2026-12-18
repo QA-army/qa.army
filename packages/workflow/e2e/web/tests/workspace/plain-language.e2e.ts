@@ -191,11 +191,11 @@ async function safeObservedUrl(browser: unknown): Promise<string | undefined> {
   }
 }
 
-async function executePlanSteps(
-  steps: PlainStep[],
-  { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>,
-  planInfo: { projectId?: string; continueOnAssertionFailure?: boolean },
-): Promise<void> {
+async function attachRunCapture(
+  browser: Fixtures['browser'],
+  projectId?: string,
+  options?: { readonly sensorOnly?: boolean; readonly existingSensor?: Awaited<ReturnType<typeof createE2ePerfMemorySensor>> },
+) {
   const activeSurface = getActiveWebSurface();
   const playwrightContext = maybePlaywrightContext(browser) ?? (() => {
     try {
@@ -205,21 +205,38 @@ async function executePlanSteps(
     }
   })();
   const resolvePlaywrightPage = () => {
+    try {
+      const surfacePage = activeSurface?.page();
+      if (surfacePage) return surfacePage;
+    } catch {
+      // Fall through to browser/context fallback.
+    }
+    if (typeof (browser as { on?: unknown } | null | undefined)?.on === 'function') {
+      return browser as unknown as Parameters<typeof attachLiveFrameCapture>[1];
+    }
     if (typeof (browser as { screenshot?: unknown } | null | undefined)?.screenshot === 'function') {
       return browser as unknown as Parameters<typeof attachLiveFrameCapture>[1];
     }
-    try {
-      return activeSurface?.page();
-    } catch {
-      return undefined;
-    }
+    return playwrightContext?.pages?.().find((p) => !p.isClosed?.());
   };
-  const liveFrames = await attachLiveFrameCapture(
-    playwrightContext,
-    () => resolvePlaywrightPage() as never,
-    { outputDir: process.env.E2E_OUTPUT },
-  );
-  const sensor = await createE2ePerfMemorySensor(playwrightContext, resolvePlaywrightPage(), planInfo.projectId);
+  const sensor = options?.existingSensor ?? await createE2ePerfMemorySensor(playwrightContext, resolvePlaywrightPage(), projectId);
+  const liveFrames = options?.sensorOnly
+    ? { stop: async () => {} }
+    : await attachLiveFrameCapture(
+        playwrightContext,
+        () => resolvePlaywrightPage() as never,
+        { outputDir: process.env.E2E_OUTPUT },
+      );
+  return { liveFrames, sensor, resolvePlaywrightPage };
+}
+
+async function executePlanSteps(
+  steps: PlainStep[],
+  { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>,
+  planInfo: { projectId?: string; continueOnAssertionFailure?: boolean },
+  preattached?: Awaited<ReturnType<typeof attachRunCapture>>,
+): Promise<void> {
+  const { liveFrames, sensor, resolvePlaywrightPage } = preattached ?? await attachRunCapture(browser, planInfo.projectId);
   const continueOnAssert = planInfo.continueOnAssertionFailure === true;
   const softFailures: string[] = [];
   try {
@@ -646,7 +663,15 @@ if (plan && plan.stepHandoff) {
   );
 } else if (plan) {
   test(`plain-language ${plan.key}`, { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) }, async ({ app, agent, browser }) => {
-    await app.open();
-    await executePlanSteps(plan.steps, { app, agent, browser }, plan);
+    const pre = await attachRunCapture(browser, plan.projectId, { sensorOnly: true });
+    let handedOff = false;
+    try {
+      await app.open();
+      const attached = await attachRunCapture(browser, plan.projectId, { existingSensor: pre.sensor });
+      handedOff = true;
+      await executePlanSteps(plan.steps, { app, agent, browser }, plan, attached);
+    } finally {
+      if (!handedOff) pre.sensor.flushToOutputDir();
+    }
   });
 }
