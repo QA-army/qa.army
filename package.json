@@ -28,6 +28,8 @@
     "test:api": "npm test --workspace @qa-army/api",
     "start:api": "npm start --workspace @qa-army/api",
     "start:worker": "npm start --workspace @qa-army/worker",
+    "bench": "npm run bench:open --workspace @qa-army/bench",
+    "bench:summarize": "npm run bench:summarize --workspace @qa-army/bench",
     "quickstart": "node docs/quickstart/first-run.mjs",
     "build:packages": "npm run build --workspace @qa-army-platform/contracts && npm run build --workspace @qa-army/workflow",
     "typecheck:workflow": "npm run typecheck --workspace @qa-army-platform/contracts && npm run typecheck --workspace @qa-army/workflow",

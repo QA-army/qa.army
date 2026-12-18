@@ -1,0 +1,39 @@
+{
+  "schema": "qa.receipt-verify-bench.v1",
+  "recordedAt": "2026-12-18T12:31:27.377Z",
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "nodeVersion": "v26.8.1"
+  },
+  "bytesRounds": 250,
+  "bytesTotalMs": 2.15,
+  "bytesOpsPerSec": 116279.07,
+  "bytesSummary": {
+    "samples": 250,
+    "minMs": 0.01,
+    "medianMs": 0.01,
+    "p95Ms": 0.02,
+    "maxMs": 0.14
+  },
+  "dirRounds": 60,
+  "dirTotalMs": 18,
+  "dirOpsPerSec": 3333.33,
+  "dirSummary": {
+    "samples": 60,
+    "minMs": 0.12,
+    "medianMs": 0.19,
+    "p95Ms": 0.56,
+    "maxMs": 3.2
+  },
+  "tamperVectorsBlocked": 6,
+  "tamperVectorsTotal": 6,
+  "tamperVectors": [
+    "wrong-revision",
+    "unbound-step",
+    "extra-file",
+    "bit-flip",
+    "missing-file",
+    "symlink-file"
+  ]
+}

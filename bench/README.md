@@ -37,6 +37,9 @@ See [MACOS_BOOT_BENCH.md](MACOS_BOOT_BENCH.md) and [macos-boot-bench.results.jso
 ## Commands
 
 ```sh
+npm run build:packages
+npm run bench
+npm run bench:summarize
 npm test --workspace @qa-army/bench
 npm run bench --workspace @qa-army/bench
 node bench/runner.mjs --markdown
@@ -44,3 +47,5 @@ node bench/runner.mjs --out /tmp/qa-bench-out
 node bench/runner.mjs --compare /tmp/qa-bench-out/report.json --markdown
 node bench/macos-boot-bench.mjs --out /tmp/macos-boot.json
 ```
+
+See [OPEN_BENCHMARKS.md](OPEN_BENCHMARKS.md) for the live `$0`-infra measured scorecard, [results/](results/) for raw JSON outputs, and [badges/](badges/) for the generated SVG badges.

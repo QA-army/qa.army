@@ -7,6 +7,8 @@
   "main": "./runner.mjs",
   "scripts": {
     "bench": "node runner.mjs",
+    "bench:open": "node run-open-benchmarks.mjs",
+    "bench:summarize": "node run-open-benchmarks.mjs --summarize-only",
     "bench:macos": "node macos-boot-bench.mjs",
     "test": "node --test test/*.test.mjs"
   }

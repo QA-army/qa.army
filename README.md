@@ -16,6 +16,18 @@
 </a>
 </p>
 
+<p align="center">
+  <a href="bench/runner.mjs" title="qa-bench 12-scenario scorecard (bench/results/qa-bench.json)"><img src="bench/badges/qa-bench.svg" alt="qa-bench F1"></a>
+  <a href="bench/suites/chromium-e2e-run.mjs" title="Headless Chromium e2e Run + WebM replay (bench/results/chromium-e2e-run.json)"><img src="bench/badges/chromium-e2e-run.svg" alt="Chromium e2e Run"></a>
+  <a href="bench/suites/cdp-multi-bug.mjs" title="CDP passive perf/memory multi-bug capture (bench/results/cdp-multi-bug.json)"><img src="bench/badges/cdp-multi-bug.svg" alt="CDP Multi-Bug"></a>
+  <a href="bench/suites/e2e-cache-replay.mjs" title=".e2e/cache/ 0-LLM pack/unpack & secret scrub (bench/results/e2e-cache-replay.json)"><img src="bench/badges/e2e-cache-replay.svg" alt="0-LLM Cache"></a>
+  <a href="bench/suites/receipt-verify.mjs" title="Offline SHA-256 receipt verification & tamper rejection (bench/results/receipt-verify.json)"><img src="bench/badges/receipt-verify.svg" alt="Receipt Verify"></a>
+  <a href="bench/suites/temporal-durable-run.mjs" title="Temporal + PGlite + Chromium durable Run (bench/results/temporal-durable-run.json)"><img src="bench/badges/temporal-durable-run.svg" alt="Temporal + PGlite"></a>
+  <a href="bench/macos-boot-bench.mjs" title="Apple Silicon stack boot benchmark (bench/macos-boot-bench.results.json)"><img src="bench/badges/macos-boot.svg" alt="macOS Stack p50"></a>
+  <br />
+  <sub>Reproducible <code>$0</code>-infra benchmarks: <a href="bench/OPEN_BENCHMARKS.md"><strong>Scorecard</strong></a> · <a href="bench/results/summary.json"><strong>Measured JSON</strong></a> · <a href=".github/workflows/benchmarks.yml"><strong>CI Workflow</strong></a></sub>
+</p>
+
 <div align="center">
   <strong>
     <a href="https://www.qa.army/">QA.army</a> is an agentic QA platform for writing, running, and verifying plain-language end-to-end tests with verifiable evidence.
@@ -190,9 +202,15 @@ The local stdio MCP server (`apps/cli/local-mcp.mjs`) and `npm run pr:test` CLI 
 
 ## 📊 Benchmarks
 
-QA.army separates benchmark evidence into three strict tiers across the [Benchmarks Observatory](https://www.qa.army/benchmarks) and [Docs Reference](https://docs.qa.army/reference/benchmarks):
+QA.army separates benchmark evidence into three strict tiers across the [Benchmarks Observatory](https://www.qa.army/benchmarks), [Docs Reference](https://docs.qa.army/reference/benchmarks), and [Open Benchmarks Scorecard](bench/OPEN_BENCHMARKS.md) (executed on every push to `main` via [`.github/workflows/benchmarks.yml`](.github/workflows/benchmarks.yml) with `npm run bench`):
 
-- **Deterministic Capability Model (`qa-bench`):** Reproducible 12-scenario matrix (`bench/runner.mjs`) comparing `qa-army-adr007` (`1.000` F1, `0` FP, `100%` 0-LLM repeat replay savings, `1`-wave 5,000-slot burst model, `Pinned + Receipt + Scrub`, Verified Fix) against `e2e-vanilla` and `vostride-agent-qa`. See [bench/README.md](bench/README.md).
+- **Live `$0`-Infra Execution & Verification (`bench/OPEN_BENCHMARKS.md`):**
+  - **Chromium `e2e` Run + WebM Replay ([script](bench/suites/chromium-e2e-run.mjs) · [JSON](bench/results/chromium-e2e-run.json)):** `308.1 ms` warm p50 (`735.6 ms` cold), `14,031` bytes WebM decoded (`800x450`), origin isolation & cleanup verified.
+  - **CDP Multi-Bug Passive Sensor ([script](bench/suites/cdp-multi-bug.mjs) · [JSON](bench/results/cdp-multi-bug.json)):** `3/3` seeded bug kinds (`HTTP_5XX`, `MEMORY_REGRESSION`, `ASSERTION_FAILED`) caught in 1 Run (`4,043 ms`), `2/2` multi-fail captured, `0` clean false positives.
+  - **`.e2e/cache/` 0-LLM Pack/Unpack ([script](bench/suites/e2e-cache-replay.mjs) · [JSON](bench/results/e2e-cache-replay.json)):** `254.6 ops/s` (`3.86 ms` p50), `256`-file LRU cap verified, `6/6` credential leaks blocked, `0` repeat LLM calls.
+  - **Offline SHA-256 Receipt Verification ([script](bench/suites/receipt-verify.mjs) · [JSON](bench/results/receipt-verify.json)):** `3,333 ops/s` directory verification (`116,279 ops/s` in-memory), `6/6` tamper vectors rejected.
+  - **Temporal + `PGlite` Durable Run ([script](bench/suites/temporal-durable-run.mjs) · [JSON](bench/results/temporal-durable-run.json)):** `432.8 ms` warm p50 (`535.5 ms` cold) end-to-end `testRunWorkflow` + Chromium + receipt verification + `PGlite` persistence.
+- **Deterministic Capability Model (`qa-bench`):** Reproducible 12-scenario matrix ([`bench/runner.mjs`](bench/runner.mjs) · [JSON](bench/results/qa-bench.json)) comparing `qa-army-adr007` (`1.000` F1, `0` FP, `100%` 0-LLM repeat replay savings, `1`-wave 5,000-slot burst model, `Pinned + Receipt + Scrub`, Verified Fix) against `e2e-vanilla` and `vostride-agent-qa`. See [bench/README.md](bench/README.md).
 - **Hardware-Measured (`desktop-macos-arm64` Boot):** Recorded on Apple Silicon (`darwin/arm64`) across Temporal, Hermes Agent, `e2e` + Chromium, Midscene, and `odr sweep` — cutting stack iteration from `1,401.95 ms` cold to `774.70 ms` warm median p50 (`-44.7%`). See [bench/MACOS_BOOT_BENCH.md](bench/MACOS_BOOT_BENCH.md).
 - **CI-Verified Live Runs (`OpenDeviceRouter`):** `85` public GitHub Actions samples across mobile sessions (`48.0 s` Android, `162.4 s` iOS median to first frame, `0` dropped / `0` missed screenshots across `303` frames) and cold boots (`33.2 s` Android, `89.3 s` iOS). See [opendevicerouter.com/bench](https://opendevicerouter.com/bench).
 

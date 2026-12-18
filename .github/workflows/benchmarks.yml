@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 QA.army
+#
+# Runs all $0-infra reproducible open benchmarks on every push to main and on manual dispatch,
+# emits measured JSON results (bench/results/*.json) and square-corner SVG badges (bench/badges/*.svg),
+# and publishes the live scorecard to the workflow summary and artifact bundle.
+name: Open Benchmarks
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: open-benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmarks:
+    name: Reproducible $0-infra open benchmarks (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build workspace packages
+        run: npm run build:packages
+
+      - name: Install Chromium headless shell
+        run: npm exec -- playwright install --with-deps --only-shell chromium
+
+      - name: Run all open benchmarks live
+        run: npm run bench
+
+      - name: Verify emitted JSON results and SVG badges
+        run: |
+          set -euo pipefail
+          for f in \
+            bench/results/qa-bench.json \
+            bench/results/chromium-e2e-run.json \
+            bench/results/cdp-multi-bug.json \
+            bench/results/e2e-cache-replay.json \
+            bench/results/receipt-verify.json \
+            bench/results/temporal-durable-run.json \
+            bench/results/summary.json \
+            bench/badges/qa-bench.svg \
+            bench/badges/chromium-e2e-run.svg \
+            bench/badges/cdp-multi-bug.svg \
+            bench/badges/e2e-cache-replay.svg \
+            bench/badges/receipt-verify.svg \
+            bench/badges/temporal-durable-run.svg \
+            bench/badges/macos-boot.svg \
+            bench/OPEN_BENCHMARKS.md; do
+            test -s "$f"
+          done
+          cat bench/OPEN_BENCHMARKS.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload measured benchmark results and badges
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-army-open-benchmarks-${{ github.sha }}
+          path: |
+            bench/results/
+            bench/badges/
+            bench/OPEN_BENCHMARKS.md
+          retention-days: 30
+          if-no-files-found: error
