@@ -345,6 +345,7 @@
         onTriage={handleTriage}
         onDispatchFix={handleDispatchFix}
         onOpenRun={adapter.openRun ? (runId, replayOffsetMs, testId) => adapter.openRun?.(runId, replayOffsetMs, testId) : undefined}
+        openEvidence={adapter.openEvidence}
       />
     {/if}
   </div>
