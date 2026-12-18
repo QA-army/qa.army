@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="195" height="24" viewBox="0 0 195 24" role="img" aria-label="qa-bench F1: 1.000 · 0 FP">
+  <title>qa-bench F1: 1.000 · 0 FP</title>
+  <rect x="0" y="0" width="94" height="24" fill="#111111"/>
+  <rect x="94" y="0" width="101" height="24" fill="#15803D"/>
+  <rect x="0.5" y="0.5" width="194" height="23" fill="none" stroke="#111111" stroke-width="1"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" text-anchor="middle" dominant-baseline="central">
+    <text x="47" y="12" fill="#F2F0E9">qa-bench F1</text>
+    <text x="145" y="12" fill="#FFFFFF">1.000 · 0 FP</text>
+  </g>
+</svg>

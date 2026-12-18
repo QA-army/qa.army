@@ -1,0 +1,25 @@
+{
+  "schema": "qa.e2e-cache-replay-bench.v1",
+  "recordedAt": "2026-12-18T12:31:27.283Z",
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "nodeVersion": "v26.8.1"
+  },
+  "rounds": 40,
+  "filesPerBundle": 24,
+  "totalBytesProcessed": 255311,
+  "totalMs": 157.14,
+  "roundTripsPerSec": 254.55,
+  "summary": {
+    "samples": 40,
+    "minMs": 3.53,
+    "medianMs": 3.86,
+    "p95Ms": 4.35,
+    "maxMs": 4.77
+  },
+  "lruCapVerified": 256,
+  "secretsBlocked": 6,
+  "secretVectorsTested": 6,
+  "repeatLlmCalls": 0
+}

@@ -1,0 +1,448 @@
+{
+  "schema": "qa.bench-report.v1",
+  "suiteId": "e2e-bench-and-vostride-core",
+  "scenarioCount": 12,
+  "results": [
+    {
+      "harness": "e2e-vanilla",
+      "totalScenarios": 12,
+      "bugDetection": {
+        "tp": 0,
+        "fp": 3,
+        "fn": 6,
+        "tn": 3,
+        "precision": 0,
+        "recall": 0,
+        "f1": 0
+      },
+      "surfaces": {
+        "android": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "api": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "ios": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "web": {
+          "scenarios": 9,
+          "tp": 0,
+          "fp": 3,
+          "fn": 3,
+          "tn": 3,
+          "precision": 0,
+          "recall": 0,
+          "f1": 0
+        }
+      },
+      "tracks": {
+        "api-contract": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "bug-garden": {
+          "scenarios": 4,
+          "tp": 0,
+          "fp": 1,
+          "fn": 3,
+          "tn": 0,
+          "precision": 0,
+          "recall": 0,
+          "f1": 0
+        },
+        "explore-bench": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 1,
+          "fn": 0,
+          "tn": 0,
+          "precision": 0,
+          "recall": 1,
+          "f1": 0
+        },
+        "memory-learning": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 1,
+          "fn": 0,
+          "tn": 0,
+          "precision": 0,
+          "recall": 1,
+          "f1": 0
+        },
+        "mobile-benchmark": {
+          "scenarios": 2,
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "self-healing": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "web-benchmark": {
+          "scenarios": 2,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 2,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      "memoryContract": {
+        "sessionStartPinnedRead": false,
+        "sessionEndReceiptRequired": false,
+        "secretScrubEnforced": false,
+        "falsePositivesSuppressed": 0
+      },
+      "repeatRunEfficiency": {
+        "coldModelCalls": 71,
+        "repeatModelCalls": 0,
+        "tokenSavingsPercent": 100,
+        "cacheReplayMode": "strict-0-llm"
+      },
+      "scale5000Burst": {
+        "requestedConcurrentRuns": 5000,
+        "effectiveConcurrentSlots": 250,
+        "wavesRequired": 20,
+        "estimatedP95WallClockSeconds": 840,
+        "odrClosureVerified": false
+      },
+      "verifiedFixCapable": false
+    },
+    {
+      "harness": "vostride-agent-qa",
+      "totalScenarios": 12,
+      "bugDetection": {
+        "tp": 0,
+        "fp": 1,
+        "fn": 6,
+        "tn": 5,
+        "precision": 0,
+        "recall": 0,
+        "f1": 0
+      },
+      "surfaces": {
+        "android": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "api": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "ios": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "web": {
+          "scenarios": 9,
+          "tp": 0,
+          "fp": 1,
+          "fn": 3,
+          "tn": 5,
+          "precision": 0,
+          "recall": 0,
+          "f1": 0
+        }
+      },
+      "tracks": {
+        "api-contract": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "bug-garden": {
+          "scenarios": 4,
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "tn": 1,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "explore-bench": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 1,
+          "fn": 0,
+          "tn": 0,
+          "precision": 0,
+          "recall": 1,
+          "f1": 0
+        },
+        "memory-learning": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "mobile-benchmark": {
+          "scenarios": 2,
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "tn": 0,
+          "precision": 1,
+          "recall": 0,
+          "f1": 0
+        },
+        "self-healing": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "web-benchmark": {
+          "scenarios": 2,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 2,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      "memoryContract": {
+        "sessionStartPinnedRead": true,
+        "sessionEndReceiptRequired": false,
+        "secretScrubEnforced": false,
+        "falsePositivesSuppressed": 2
+      },
+      "repeatRunEfficiency": {
+        "coldModelCalls": 71,
+        "repeatModelCalls": 23,
+        "tokenSavingsPercent": 68,
+        "cacheReplayMode": "healing-llm"
+      },
+      "scale5000Burst": {
+        "requestedConcurrentRuns": 5000,
+        "effectiveConcurrentSlots": 16,
+        "wavesRequired": 313,
+        "estimatedP95WallClockSeconds": 13146,
+        "odrClosureVerified": false
+      },
+      "verifiedFixCapable": false
+    },
+    {
+      "harness": "qa-army-adr007",
+      "totalScenarios": 12,
+      "bugDetection": {
+        "tp": 6,
+        "fp": 0,
+        "fn": 0,
+        "tn": 6,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "surfaces": {
+        "android": {
+          "scenarios": 1,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "api": {
+          "scenarios": 1,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "ios": {
+          "scenarios": 1,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "web": {
+          "scenarios": 9,
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "tn": 6,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      "tracks": {
+        "api-contract": {
+          "scenarios": 1,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "bug-garden": {
+          "scenarios": 4,
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "explore-bench": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "memory-learning": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "mobile-benchmark": {
+          "scenarios": 2,
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "self-healing": {
+          "scenarios": 1,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "web-benchmark": {
+          "scenarios": 2,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "tn": 2,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      "memoryContract": {
+        "sessionStartPinnedRead": true,
+        "sessionEndReceiptRequired": true,
+        "secretScrubEnforced": true,
+        "falsePositivesSuppressed": 2
+      },
+      "repeatRunEfficiency": {
+        "coldModelCalls": 71,
+        "repeatModelCalls": 0,
+        "tokenSavingsPercent": 100,
+        "cacheReplayMode": "strict-0-llm"
+      },
+      "scale5000Burst": {
+        "requestedConcurrentRuns": 5000,
+        "effectiveConcurrentSlots": 5000,
+        "wavesRequired": 1,
+        "estimatedP95WallClockSeconds": 42,
+        "odrClosureVerified": true
+      },
+      "verifiedFixCapable": true
+    }
+  ]
+}

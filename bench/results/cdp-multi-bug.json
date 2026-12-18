@@ -1,0 +1,26 @@
+{
+  "schema": "qa.cdp-multi-bug-bench.v1",
+  "recordedAt": "2026-12-18T12:31:27.088Z",
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "nodeVersion": "v26.8.1"
+  },
+  "seededBugKinds": 3,
+  "caughtBugKinds": 3,
+  "kindsCaught": [
+    "ASSERTION_FAILED",
+    "HTTP_5XX",
+    "MEMORY_REGRESSION",
+    "UNCAUGHT_EXCEPTION"
+  ],
+  "multiFailCaptured": 2,
+  "multiFailExpected": 2,
+  "cleanFalsePositives": 0,
+  "timingsMs": {
+    "multiBugRunMs": 4043.48,
+    "continueRunMs": 7469.52,
+    "cleanRunMs": 328.99,
+    "totalMs": 11841.99
+  }
+}

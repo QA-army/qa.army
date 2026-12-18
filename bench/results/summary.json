@@ -1,0 +1,134 @@
+{
+  "schema": "qa.open-benchmarks-summary.v1",
+  "generatedAt": "2026-12-18T12:31:57.156Z",
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "nodeVersion": "v26.8.1"
+  },
+  "badges": [
+    {
+      "id": "qa-bench",
+      "file": "qa-bench.svg",
+      "label": "qa-bench F1",
+      "value": "1.000 · 0 FP",
+      "color": "#15803D",
+      "valueTextColor": "#FFFFFF",
+      "script": "bench/runner.mjs",
+      "resultFile": "bench/results/qa-bench.json"
+    },
+    {
+      "id": "chromium-e2e-run",
+      "file": "chromium-e2e-run.svg",
+      "label": "Chromium e2e Run",
+      "value": "308.1 ms",
+      "color": "#4338CA",
+      "valueTextColor": "#FFFFFF",
+      "script": "bench/suites/chromium-e2e-run.mjs",
+      "resultFile": "bench/results/chromium-e2e-run.json"
+    },
+    {
+      "id": "cdp-multi-bug",
+      "file": "cdp-multi-bug.svg",
+      "label": "CDP Multi-Bug",
+      "value": "3/3 · 4043 ms",
+      "color": "#0F766E",
+      "valueTextColor": "#FFFFFF",
+      "script": "bench/suites/cdp-multi-bug.mjs",
+      "resultFile": "bench/results/cdp-multi-bug.json"
+    },
+    {
+      "id": "e2e-cache-replay",
+      "file": "e2e-cache-replay.svg",
+      "label": "0-LLM Cache",
+      "value": "255 ops/s · 0 leaks",
+      "color": "#1D4ED8",
+      "valueTextColor": "#FFFFFF",
+      "script": "bench/suites/e2e-cache-replay.mjs",
+      "resultFile": "bench/results/e2e-cache-replay.json"
+    },
+    {
+      "id": "receipt-verify",
+      "file": "receipt-verify.svg",
+      "label": "Receipt Verify",
+      "value": "3333 ops/s · 6/6 blocked",
+      "color": "#15803D",
+      "valueTextColor": "#FFFFFF",
+      "script": "bench/suites/receipt-verify.mjs",
+      "resultFile": "bench/results/receipt-verify.json"
+    },
+    {
+      "id": "temporal-durable-run",
+      "file": "temporal-durable-run.svg",
+      "label": "Temporal + PGlite",
+      "value": "432.8 ms",
+      "color": "#4338CA",
+      "valueTextColor": "#FFFFFF",
+      "script": "bench/suites/temporal-durable-run.mjs",
+      "resultFile": "bench/results/temporal-durable-run.json"
+    },
+    {
+      "id": "macos-boot",
+      "file": "macos-boot.svg",
+      "label": "macOS Stack p50",
+      "value": "774.7 ms",
+      "color": "#7E86FF",
+      "valueTextColor": "#111111",
+      "script": "bench/macos-boot-bench.mjs",
+      "resultFile": "bench/macos-boot-bench.results.json"
+    }
+  ],
+  "metrics": {
+    "qaBench": {
+      "f1": 1,
+      "falsePositives": 0,
+      "repeatTokenSavingsPercent": 100,
+      "burst5000P95Seconds": 42
+    },
+    "chromiumE2eRun": {
+      "coldMs": 735.57,
+      "warmMedianMs": 308.08,
+      "warmP95Ms": 308.13,
+      "replayBytes": 14031,
+      "decodedResolution": "800x450",
+      "originIsolationVerified": true
+    },
+    "cdpMultiBug": {
+      "caughtBugKinds": 3,
+      "seededBugKinds": 3,
+      "multiBugRunMs": 4043.48,
+      "multiFailCaptured": 2,
+      "cleanFalsePositives": 0
+    },
+    "e2eCacheReplay": {
+      "roundTripsPerSec": 254.55,
+      "medianMs": 3.86,
+      "p95Ms": 4.35,
+      "lruCapVerified": 256,
+      "secretsBlocked": 6,
+      "repeatLlmCalls": 0
+    },
+    "receiptVerify": {
+      "bytesOpsPerSec": 116279.07,
+      "dirOpsPerSec": 3333.33,
+      "dirMedianMs": 0.19,
+      "dirP95Ms": 0.56,
+      "tamperVectorsBlocked": 6,
+      "tamperVectorsTotal": 6
+    },
+    "temporalDurableRun": {
+      "pgliteBootMs": 751.1,
+      "temporalLocalServerBootMs": 364.85,
+      "coldMs": 535.53,
+      "warmMedianMs": 432.8,
+      "warmP95Ms": 434.36,
+      "receiptsVerified": 3
+    },
+    "macosBoot": {
+      "recordedAt": "2026-12-14T11:54:03.100Z",
+      "coldMs": 1401.95,
+      "warmMedianMs": 774.7,
+      "warmP95Ms": 794.07
+    }
+  }
+}
