@@ -1,0 +1,269 @@
+{
+  "schema": "qa.e2e-bench-results.v1",
+  "recordedAt": "2026-12-19T04:31:59.138Z",
+  "upstream": {
+    "repo": "https://github.com/e2e-inc/e2e-bench",
+    "commit": "e12f20bca512506fd98b00b8850e8e799e36f174",
+    "track": "dashboard"
+  },
+  "runner": {
+    "package": "qa.army",
+    "e2eVersion": "0.26.1",
+    "webVersion": "0.17.2",
+    "executionMode": "local-loopback"
+  },
+  "model": {
+    "provider": "openai",
+    "id": "gpt-6.3-astra",
+    "effort": "high"
+  },
+  "setup": {
+    "seed": 42,
+    "anchor": "2026-11-23",
+    "attemptsPerVariant": 3,
+    "chaos": true,
+    "scoreIntervalMethod": "hoeffding-case"
+  },
+  "summary": {
+    "attempts": {
+      "total": 90,
+      "buggy": 30,
+      "clean": 30,
+      "decoy": 30
+    },
+    "score": {
+      "value": 0.75,
+      "ci95": [
+        0.3205,
+        1
+      ]
+    },
+    "bugsCaught": {
+      "value": 0.7,
+      "ci95": [
+        0.3968,
+        0.8922
+      ]
+    },
+    "cleanPassed": {
+      "value": 0.8,
+      "ci95": [
+        0.4902,
+        0.9433
+      ]
+    },
+    "decoysPassed": {
+      "value": 0.8,
+      "ci95": [
+        0.4902,
+        0.9433
+      ]
+    },
+    "errors": {
+      "falsePass": 4,
+      "falseFail": 0,
+      "unsupported": 0,
+      "noVerdict": 11
+    },
+    "perAttempt": {
+      "costUsd": null,
+      "timeSec": 36,
+      "tokens": 179431,
+      "reasoningTokens": 15,
+      "cachedTokens": 177549,
+      "steps": 9
+    }
+  },
+  "cases": [
+    {
+      "id": "invoice-tax-approval",
+      "title": "Invoice wizard: total ignores tax",
+      "module": "finance",
+      "bug": "invoice_total_ignores_tax",
+      "decoyFlag": "decoy_invoice_tax_breakdown",
+      "buggy": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "invoice-pagination",
+      "title": "Invoices: pagination off by one",
+      "module": "finance",
+      "bug": "pagination_off_by_one",
+      "decoyFlag": "decoy_invoice_lookalike_rows",
+      "buggy": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "invoice-sort",
+      "title": "Invoices: sort ignores later pages",
+      "module": "finance",
+      "bug": "sort_ignores_second_page",
+      "decoyFlag": "decoy_invoice_original_amounts",
+      "buggy": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "date-filter",
+      "title": "Date ranges: end day excluded",
+      "module": "core",
+      "bug": "date_filter_excludes_end",
+      "decoyFlag": "decoy_invoice_relative_dates",
+      "buggy": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "time-off-overlap",
+      "title": "Time off: overlapping approvals allowed",
+      "module": "people",
+      "bug": "timeoff_approval_allows_overlap",
+      "decoyFlag": "decoy_timeoff_adjacent_request",
+      "buggy": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "pipeline-stage",
+      "title": "Pipeline: drop saves the previous stage",
+      "module": "sales",
+      "bug": "kanban_drop_wrong_stage",
+      "decoyFlag": "decoy_deal_moved_to_column_end",
+      "buggy": {
+        "correct": 2,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "deal-amount",
+      "title": "Pipeline: inline amount edit not persisted",
+      "module": "sales",
+      "bug": "deal_amount_optimistic_lost",
+      "decoyFlag": "decoy_deal_compact_amount",
+      "buggy": {
+        "correct": 0,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "widget-order",
+      "title": "Overview: widget order not saved",
+      "module": "overview",
+      "bug": "widget_order_not_saved",
+      "decoyFlag": "decoy_widget_restored_toast",
+      "buggy": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 2,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 2,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "audit-revoke",
+      "title": "Audit log: API key revokes not logged",
+      "module": "settings",
+      "bug": "audit_log_missing_revoke",
+      "decoyFlag": "decoy_audit_actor_email",
+      "buggy": {
+        "correct": 0,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 0,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 0,
+        "attempts": 3
+      }
+    },
+    {
+      "id": "mention",
+      "title": "Support: mention notifies the wrong user",
+      "module": "support",
+      "bug": "mention_wrong_user",
+      "decoyFlag": "decoy_mention_short_name",
+      "buggy": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "clean": {
+        "correct": 3,
+        "attempts": 3
+      },
+      "decoy": {
+        "correct": 3,
+        "attempts": 3
+      }
+    }
+  ]
+}
