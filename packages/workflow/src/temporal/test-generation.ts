@@ -17,6 +17,7 @@ import type {
   DiscoveryExecutionResult,
   DiscoveryRunInput,
   DiscoveryRunWorkflow,
+  DiscoveryTargetJourney,
   ExplorePrContext,
 } from './discovery-run.ts';
 import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE } from './shared.ts';
@@ -117,6 +118,12 @@ export interface AuthoringStrategyPlan {
   readonly intentConstraints: readonly string[];
   readonly memoryHints: readonly string[];
   readonly knownRoutes: readonly string[];
+  readonly focusRoutes?: readonly string[];
+  readonly avoidRoutes?: readonly string[];
+  readonly targetJourney?: DiscoveryTargetJourney;
+  readonly priorFindings?: readonly string[];
+  readonly explorationRound?: number;
+  readonly contextEnriched?: boolean;
   readonly candidateDraft?: unknown;
 }
 
@@ -241,6 +248,12 @@ export async function TestGenerationWorkflow(
         ...(strategy.intentConstraints.length > 0 ? { intentConstraints: strategy.intentConstraints } : {}),
         ...(strategy.memoryHints.length > 0 ? { memoryHints: strategy.memoryHints } : {}),
         ...(strategy.knownRoutes.length > 0 ? { knownRoutes: strategy.knownRoutes } : {}),
+        ...(strategy.focusRoutes?.length ? { focusRoutes: strategy.focusRoutes } : {}),
+        ...(strategy.avoidRoutes?.length ? { avoidRoutes: strategy.avoidRoutes } : {}),
+        ...(strategy.targetJourney ? { targetJourney: strategy.targetJourney } : {}),
+        ...(strategy.priorFindings?.length ? { priorFindings: strategy.priorFindings } : {}),
+        ...(strategy.explorationRound !== undefined ? { explorationRound: strategy.explorationRound } : {}),
+        ...(strategy.contextEnriched !== undefined ? { contextEnriched: strategy.contextEnriched } : {}),
         ...(input.prContext
           ? { prContext: input.prContext }
           : context.prShipLaneContext?.prNumber && context.prShipLaneContext.headSha

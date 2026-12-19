@@ -33,7 +33,7 @@ import { SqliteStore } from './store/sqlite.ts';
 import type { Store } from './store/store.ts';
 import { createActivities, type UserPool } from './temporal/activities.ts';
 import type { BugHuntActivities } from './temporal/bug-hunt.ts';
-import type { DiscoveryExecutionResult } from './temporal/discovery-run.ts';
+import type { DiscoveryExecutionResult, DiscoveryRunInput } from './temporal/discovery-run.ts';
 import type { FirecrawlContextCrawlActivities } from './temporal/firecrawl-context-crawl.ts';
 import type { IntentSynthesisActivities } from './temporal/intent-synthesis.ts';
 import type { OnboardingProjectActivities } from './temporal/onboarding-project.ts';
@@ -85,11 +85,16 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   scoutActivities?: Partial<ScoutCoordinatorActivities>;
   /** Optional control-queue activities for BugHuntWorkflow. */
   bugHuntActivities?: Partial<BugHuntActivities>;
+  /** Optional context enricher run on CONTROL_QUEUE before DiscoveryRunWorkflow executes. */
+  enrichExploreContext?: (input: DiscoveryRunInput) => Promise<DiscoveryRunInput>;
   /** Optional callback invoked when DiscoveryRunWorkflow finishes persisting artifacts. */
   onDiscoveryComplete?: (input: {
     exploreRunId: string;
     workspaceId: string;
     projectId: string;
+    startRoute?: string;
+    goal?: string;
+    personaId?: string;
     result: DiscoveryExecutionResult;
   }) => Promise<void>;
   /** Optional callback invoked when DiscoveryRunWorkflow or BugHuntWorkflow emits bug candidates. */
@@ -253,6 +258,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       workDir,
       evidence,
       env: options.env,
+      ...(ports.enrichExploreContext ? { enrichExploreContext: ports.enrichExploreContext } : {}),
       ...(ports.onDiscoveryComplete ? { onDiscoveryComplete: ports.onDiscoveryComplete } : {}),
       ...(ports.onBugCandidates ? { onBugCandidates: ports.onBugCandidates } : {}),
     });
@@ -265,6 +271,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         activities: {
           ...prSelection,
           selectPrCheckTests: prCheck.selectPrCheckTests,
+          enrichExploreContext: controlOnlyExplore.enrichExploreContext ?? (async (input: DiscoveryRunInput) => input),
           persistDiscoveryArtifacts: controlOnlyExplore.persistDiscoveryArtifacts,
           ...createLocalStepCombinationActivities(),
           ...(ports.stepCombinationActivities ?? {}),

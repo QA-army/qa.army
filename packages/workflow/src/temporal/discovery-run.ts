@@ -84,6 +84,14 @@ export interface ExploreFindingRecord {
   readonly screenshotEvidenceId?: string;
 }
 
+export interface DiscoveryTargetJourney {
+  readonly id?: string;
+  readonly title: string;
+  readonly criticality?: 'P0' | 'P1' | 'P2';
+  readonly routes?: readonly string[];
+  readonly description?: string;
+}
+
 export interface DiscoveryRunInput {
   readonly exploreRunId: string;
   readonly runId?: string;
@@ -106,6 +114,12 @@ export interface DiscoveryRunInput {
   readonly intentConstraints?: readonly string[];
   readonly memoryHints?: readonly string[];
   readonly knownRoutes?: readonly string[];
+  readonly focusRoutes?: readonly string[];
+  readonly avoidRoutes?: readonly string[];
+  readonly targetJourney?: DiscoveryTargetJourney;
+  readonly priorFindings?: readonly string[];
+  readonly explorationRound?: number;
+  readonly contextEnriched?: boolean;
   readonly prContext?: ExplorePrContext;
 }
 
@@ -135,17 +149,22 @@ export interface DiscoveryExecutionResult {
   readonly newScreens: number;
   readonly unboxTraceEvidenceId?: string;
   readonly observedSteps?: readonly ObservedExploreStep[];
+  readonly visitedRoutes?: readonly string[];
   readonly compiledTests?: readonly CompiledOnboardingTestCandidate[];
   readonly appMap?: CompiledExploreAppMap;
 }
 
 export interface DiscoveryActivities {
+  enrichExploreContext?(input: DiscoveryRunInput): Promise<DiscoveryRunInput>;
   acquireExploreSession(input: DiscoveryRunInput): Promise<DiscoveryLeaseHandle>;
   executeExploreOrScout(input: { run: DiscoveryRunInput; lease: DiscoveryLeaseHandle }): Promise<DiscoveryExecutionResult>;
   persistDiscoveryArtifacts(input: {
     exploreRunId: string;
     workspaceId: string;
     projectId: string;
+    startRoute?: string;
+    goal?: string;
+    personaId?: string;
     result: DiscoveryExecutionResult;
   }): Promise<void>;
   releaseExploreSession(input: {
@@ -159,7 +178,10 @@ export interface DiscoveryActivities {
 export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<DiscoveryExecutionResult> {
   const runnerQueue = input.dedicatedSoldier ? dedicatedSoldierQueue(input.workspaceId) : SOLDIER_QUEUE;
 
-  const controlActs = proxyActivities<Pick<DiscoveryActivities, 'persistDiscoveryArtifacts'>>({
+  const controlActs = proxyActivities<{
+    enrichExploreContext(input: DiscoveryRunInput): Promise<DiscoveryRunInput>;
+    persistDiscoveryArtifacts: DiscoveryActivities['persistDiscoveryArtifacts'];
+  }>({
     taskQueue: CONTROL_QUEUE,
     startToCloseTimeout: '2 minutes',
     retry: { maximumAttempts: 3 },
@@ -174,16 +196,30 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
     retry: { maximumAttempts: 1 },
   });
 
+  let effectiveInput = input;
+  if (patched('explore-context-loop-v1') && !input.contextEnriched) {
+    try {
+      const enriched = await controlActs.enrichExploreContext(input);
+      if (enriched) effectiveInput = enriched;
+    } catch (err) {
+      if (isCancellation(err)) throw err;
+      // Fail open: keep original input if enrichment is unavailable.
+    }
+  }
+
   let lease: DiscoveryLeaseHandle | undefined;
   let releaseOutcome: 'ok' | 'failed' | 'cancelled' = 'ok';
 
   try {
-    lease = await soldierActs.acquireExploreSession(input);
-    const result = await soldierActs.executeExploreOrScout({ run: input, lease });
+    lease = await soldierActs.acquireExploreSession(effectiveInput);
+    const result = await soldierActs.executeExploreOrScout({ run: effectiveInput, lease });
     await controlActs.persistDiscoveryArtifacts({
-      exploreRunId: input.exploreRunId,
-      workspaceId: input.workspaceId,
-      projectId: input.projectId,
+      exploreRunId: effectiveInput.exploreRunId,
+      workspaceId: effectiveInput.workspaceId,
+      projectId: effectiveInput.projectId,
+      ...(effectiveInput.startRoute ? { startRoute: effectiveInput.startRoute } : {}),
+      ...(effectiveInput.goal ? { goal: effectiveInput.goal } : {}),
+      ...(effectiveInput.personaId ? { personaId: effectiveInput.personaId } : {}),
       result,
     });
     if (patched('intent-synthesis-trigger-v1')) {

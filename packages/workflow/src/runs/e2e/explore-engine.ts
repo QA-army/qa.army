@@ -29,6 +29,7 @@ import type {
   DiscoveryExecutionResult,
   DiscoveryLeaseHandle,
   DiscoveryRunInput,
+  DiscoveryTargetJourney,
   ExploreFindingRecord,
   ExplorePrContext,
   ExploreReconSeed,
@@ -89,10 +90,14 @@ export interface ExploreEngineDeps {
   graceMs?: number;
   onSubstep?: (event: ExploreSubstepEvent) => void | Promise<void>;
   resolvePreviewHeaders?: PreviewHeaderResolver;
+  enrichExploreContext?: (input: DiscoveryRunInput) => Promise<DiscoveryRunInput>;
   onDiscoveryComplete?: (input: {
     exploreRunId: string;
     workspaceId: string;
     projectId: string;
+    startRoute?: string;
+    goal?: string;
+    personaId?: string;
     result: DiscoveryExecutionResult;
   }) => Promise<void>;
   onBugCandidates?: (input: {
@@ -159,11 +164,37 @@ export interface ExploreGoalContext {
   readonly intentConstraints?: readonly string[];
   readonly memoryHints?: readonly string[];
   readonly knownRoutes?: readonly string[];
+  readonly focusRoutes?: readonly string[];
+  readonly avoidRoutes?: readonly string[];
+  readonly targetJourney?: DiscoveryTargetJourney;
+  readonly priorFindings?: readonly string[];
+  readonly explorationRound?: number;
   readonly prContext?: ExplorePrContext;
 }
 
+function normalizeSameOriginRoute(raw: string | undefined, targetUrl?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    const clean = trimmed.split('?')[0]?.split('#')[0] ?? '/';
+    return clean.length > 1 && clean.endsWith('/') ? clean.slice(0, -1) : clean || '/';
+  }
+  if (!targetUrl) return null;
+  try {
+    const base = new URL(targetUrl);
+    const resolved = new URL(trimmed, base);
+    if (resolved.origin !== base.origin) return null;
+    const clean = resolved.pathname || '/';
+    return clean.length > 1 && clean.endsWith('/') ? clean.slice(0, -1) : clean || '/';
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Formats the exploration goal with optional persona, recon seed, and Intent/Memory/PR context,
+ * Formats the exploration goal with optional persona, target journey, anti-repetition
+ * coverage steering, prior findings, Intent/Memory/PR context, and recon seed,
  * bounded strictly within e2e's 2000-character goal ceiling.
  */
 export function formatExploreGoalWithRecon(
@@ -175,6 +206,37 @@ export function formatExploreGoalWithRecon(
   const persona = personaPrompt?.trim();
   const baseParts: string[] = [goal.trim()];
   if (persona) baseParts.push(`Persona: ${persona}`);
+
+  if (context?.targetJourney?.title?.trim()) {
+    const j = context.targetJourney;
+    const crit = j.criticality ? ` [${j.criticality}]` : '';
+    const desc = j.description?.trim() ? ` — ${j.description.trim().slice(0, 140)}` : '';
+    baseParts.push(`Target journey: ${j.title.trim().slice(0, 100)}${crit}${desc}`);
+  }
+
+  const focusRoutes = normalizeReconRoutes(context?.focusRoutes).slice(0, 8);
+  const focusSet = new Set(focusRoutes);
+  if (focusRoutes.length > 0) {
+    baseParts.push(`Focus on uncovered routes: ${focusRoutes.join(', ')}`);
+  }
+
+  const avoidRoutes = normalizeReconRoutes(context?.avoidRoutes)
+    .filter((r) => !focusSet.has(r))
+    .slice(0, 10);
+  const avoidSet = new Set(avoidRoutes);
+  if (avoidRoutes.length > 0) {
+    baseParts.push(`Already explored (avoid re-walking unless needed to reach new areas): ${avoidRoutes.join(', ')}`);
+  }
+
+  const priorFindings = (context?.priorFindings ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  if (priorFindings.length > 0) {
+    baseParts.push(
+      `Known open issues (find NEW issues or deeper regressions):\n- ${priorFindings.map((f) => f.slice(0, 110)).join('\n- ')}`,
+    );
+  }
 
   const prRoutes = normalizeReconRoutes(context?.prContext?.changedRoutes);
   if (context?.prContext) {
@@ -201,7 +263,9 @@ export function formatExploreGoalWithRecon(
 
   const base = baseParts.join('\n\n');
   const knownRoutes = normalizeReconRoutes(context?.knownRoutes);
-  const routes = normalizeReconRoutes([...(reconSeed?.routes ?? []), ...knownRoutes]);
+  const routes = normalizeReconRoutes([...(reconSeed?.routes ?? []), ...knownRoutes]).filter(
+    (r) => !avoidSet.has(r),
+  );
   const title = reconSeed?.title?.trim() || '';
   const summary = reconSeed?.summary?.trim() || '';
   if (!title && !summary && routes.length === 0) {
@@ -625,7 +689,12 @@ export function toDiscoveryResult(
   explore: NonNullable<NonNullable<RawExploreReport['run']>['explore']>,
   reportSteps: readonly ReportStep[] = [],
   secrets: readonly (string | undefined)[] = [],
-  options: { projectId?: string; rawBugCandidates?: readonly unknown[] } = {},
+  options: {
+    projectId?: string;
+    rawBugCandidates?: readonly unknown[];
+    targetUrl?: string;
+    startRoute?: string;
+  } = {},
 ): DiscoveryExecutionResult {
   const findings: ExploreFindingRecord[] = (explore.findings ?? []).map((f) => ({
     id: f.id,
@@ -683,6 +752,17 @@ export function toDiscoveryResult(
       ...(substeps ? { substeps } : {}),
     };
   });
+  const visitedSet = new Set<string>();
+  const addVisited = (raw: string | undefined) => {
+    const norm = normalizeSameOriginRoute(raw, options.targetUrl);
+    if (norm) visitedSet.add(norm);
+  };
+  addVisited(options.startRoute);
+  for (const step of observedSteps) addVisited(step.observedUrl);
+  for (const finding of findings) addVisited(finding.path);
+  for (const packet of bugCandidates) addVisited(packet.observedUrlPath);
+  const visitedRoutes = [...visitedSet].slice(0, MAX_RECON_ROUTES);
+
   const ended = explore.ended === 'skipped' || !explore.ended ? 'aborted' : explore.ended;
   return {
     ended,
@@ -690,15 +770,31 @@ export function toDiscoveryResult(
     stepsCompleted: observedSteps.length,
     findings,
     ...(bugCandidates.length > 0 ? { bugCandidates } : {}),
-    screensPlaced: observedSteps.length,
+    screensPlaced: Math.max(observedSteps.length, visitedRoutes.length),
     newScreens: 0,
     ...(observedSteps.length > 0 ? { observedSteps } : {}),
+    ...(visitedRoutes.length > 0 ? { visitedRoutes } : {}),
+    ...(visitedRoutes.length > 0
+      ? {
+          appMap: {
+            routes: visitedRoutes,
+            redirects: [],
+            verifiedFlows: observedSteps.map((s) => s.title).filter(Boolean).slice(0, 12),
+            updatedAt: new Date().toISOString(),
+          },
+        }
+      : {}),
   };
 }
 
 export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActivities {
   const spawn = pgidRecordingSpawn(deps.spawn ?? spawnRunner);
   return {
+    async enrichExploreContext(input: DiscoveryRunInput): Promise<DiscoveryRunInput> {
+      if (!deps.enrichExploreContext) return input;
+      return deps.enrichExploreContext(input);
+    },
+
     async acquireExploreSession(input: DiscoveryRunInput): Promise<DiscoveryLeaseHandle> {
       if (input.surface !== 'web') {
         throw new EngineError('PLATFORM_UNSUPPORTED', `Web explore lane cannot run surface ${input.surface}`, { stage: 'dispatch' });
@@ -723,6 +819,11 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         ...(run.intentConstraints ? { intentConstraints: run.intentConstraints } : {}),
         ...(run.memoryHints ? { memoryHints: run.memoryHints } : {}),
         ...(run.knownRoutes ? { knownRoutes: run.knownRoutes } : {}),
+        ...(run.focusRoutes ? { focusRoutes: run.focusRoutes } : {}),
+        ...(run.avoidRoutes ? { avoidRoutes: run.avoidRoutes } : {}),
+        ...(run.targetJourney ? { targetJourney: run.targetJourney } : {}),
+        ...(run.priorFindings ? { priorFindings: run.priorFindings } : {}),
+        ...(run.explorationRound !== undefined ? { explorationRound: run.explorationRound } : {}),
         ...(run.prContext ? { prContext: run.prContext } : {}),
       });
 
@@ -845,6 +946,8 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         const result = toDiscoveryResult(full.explore, full.reportSteps, secrets, {
           projectId: run.projectId,
           rawBugCandidates,
+          targetUrl: run.targetUrl,
+          ...(run.startRoute ? { startRoute: run.startRoute } : {}),
         });
         if (deps.evidence) {
           await deps.evidence.put(run.workspaceId, run.exploreRunId, 'report.json', Buffer.from(rawReport, 'utf8')).catch(() => {});
@@ -870,9 +973,9 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
       }
     },
 
-    async persistDiscoveryArtifacts({ exploreRunId, workspaceId, projectId, result }): Promise<void> {
+    async persistDiscoveryArtifacts({ exploreRunId, workspaceId, projectId, startRoute, goal, personaId, result }): Promise<void> {
       if (deps.evidence) {
-        const body = Buffer.from(JSON.stringify({ exploreRunId, workspaceId, projectId, ...result }, null, 2), 'utf8');
+        const body = Buffer.from(JSON.stringify({ exploreRunId, workspaceId, projectId, ...(startRoute ? { startRoute } : {}), ...result }, null, 2), 'utf8');
         await deps.evidence.put(workspaceId, exploreRunId, 'discovery-summary.json', body, { mediaType: 'application/json' }).catch(() => {});
         if (result.bugCandidates && result.bugCandidates.length > 0) {
           const bugBody = Buffer.from(JSON.stringify({ schemaVersion: 'bug-candidates.v1', bugs: result.bugCandidates }, null, 2), 'utf8');
@@ -880,7 +983,15 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         }
       }
       if (deps.onDiscoveryComplete) {
-        await deps.onDiscoveryComplete({ exploreRunId, workspaceId, projectId, result });
+        await deps.onDiscoveryComplete({
+          exploreRunId,
+          workspaceId,
+          projectId,
+          ...(startRoute ? { startRoute } : {}),
+          ...(goal ? { goal } : {}),
+          ...(personaId ? { personaId } : {}),
+          result,
+        });
       }
       if (deps.onBugCandidates && result.bugCandidates && result.bugCandidates.length > 0) {
         const source = exploreRunId.startsWith('hunt') || /-exp-\d+$/.test(exploreRunId) ? 'HUNT' : 'DISCOVERY';
