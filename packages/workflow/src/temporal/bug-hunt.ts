@@ -18,7 +18,12 @@ import {
   WORKFLOW_TYPE,
   type TestRunInput,
 } from './shared.ts';
-import type { DiscoveryExecutionResult, DiscoveryRunInput, ExploreFindingRecord } from './discovery-run.ts';
+import type {
+  DiscoveryExecutionResult,
+  DiscoveryRunInput,
+  DiscoveryTargetJourney,
+  ExploreFindingRecord,
+} from './discovery-run.ts';
 import type { DiscoveryRunWorkflow } from './discovery-run.ts';
 import type { testRunWorkflow } from './workflows.ts';
 
@@ -53,6 +58,14 @@ export interface PlannedHunterCharter {
   readonly startRoute?: string;
   readonly goal: string;
   readonly testAccountId?: string;
+  readonly focusRoutes?: readonly string[];
+  readonly avoidRoutes?: readonly string[];
+  readonly intentConstraints?: readonly string[];
+  readonly memoryHints?: readonly string[];
+  readonly priorFindings?: readonly string[];
+  readonly targetJourney?: DiscoveryTargetJourney;
+  readonly explorationRound?: number;
+  readonly contextEnriched?: boolean;
 }
 
 export interface ReproCandidate {
@@ -134,6 +147,14 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
         personaId: charter.personaId,
         personaPrompt: charter.personaPrompt,
         ...(charter.testAccountId ? { testAccountId: charter.testAccountId } : {}),
+        ...(charter.focusRoutes?.length ? { focusRoutes: charter.focusRoutes } : {}),
+        ...(charter.avoidRoutes?.length ? { avoidRoutes: charter.avoidRoutes } : {}),
+        ...(charter.intentConstraints?.length ? { intentConstraints: charter.intentConstraints } : {}),
+        ...(charter.memoryHints?.length ? { memoryHints: charter.memoryHints } : {}),
+        ...(charter.priorFindings?.length ? { priorFindings: charter.priorFindings } : {}),
+        ...(charter.targetJourney ? { targetJourney: charter.targetJourney } : {}),
+        ...(charter.explorationRound !== undefined ? { explorationRound: charter.explorationRound } : {}),
+        contextEnriched: charter.contextEnriched ?? true,
         ...(i === 0 && input.openApiSpecUrl ? { openApiSpecUrl: input.openApiSpecUrl } : {}),
         ...(input.dedicatedSoldier ? { dedicatedSoldier: true } : {}),
       };
