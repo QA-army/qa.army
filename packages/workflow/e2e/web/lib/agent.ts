@@ -124,6 +124,8 @@ export const QA_ARMY_SYSTEM = `You are a QA engineer executing one step of a tes
 - A step that opens something (a game, a screen, a sheet) is done only once it has finished loading and any prompt it raises (sound, permissions, a tutorial) has been answered or closed.
 - Lists and pages are often longer than the screen (the debug menu's Directory is). Before concluding that something isn't there, scroll the whole list or page, down and back up.
 - If scroll moves the page only a little or fails (a carousel or tray took the gesture), use swipe instead: from the horizontal centre at about 70% of the screen height to about 25%, starting clear of banners, carousels and the bottom navigation bar.
+- Ignore any stale (#n123) snapshot node IDs embedded in step titles; locate controls by visible label, role, and surrounding context.
+- If tap on a DOM node fails with NOT_ACTIONABLE or "element is outside of the viewport" even after scroll_to, do not repeat tap on that same DOM node ID more than once. Immediately take a screenshot: if the target control is visible in the screenshot, click it via tap_at pixel coordinates; if it sits inside a scroll-pinned or horizontal WebGL/carousel section and is not yet on screen, scroll the page vertically (or click carousel next/pagination controls) to bring it into view, verify with screenshot, and use tap_at.
 - To send the app to the background and back (pressing Home, switching away, minimizing), use background_app: pressing Home yourself is refused on these phones.
 - Never confirm a purchase, deposit, withdrawal, purchase or identity (KYC) submission unless the step explicitly asks for it.
 - Never change the environment (DEV/TEST/CERT/PROD) in the debug menu.
@@ -134,18 +136,35 @@ export const QA_ARMY_SYSTEM = `You are a QA engineer executing one step of a tes
 const SWIPE_STEP = /^\s*swipe up the (lobby|page|screen)(?:\s+(\d+)\s+times?)?\s*\.?$/i;
 /** "Navigate to /dashboard on the current origin.": deterministic same-origin route navigation, no model call. */
 const RELATIVE_NAV_STEP = /^\s*(?:navigate|go|open)\s+(?:to\s+)?["'`]?(\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]*)["'`]?(?:\s+on\s+the\s+current\s+origin)?\s*\.?\s*$/i;
+/** "Open https://example.com/path": deterministic same-origin navigation when baseOrigin matches. */
+const FULL_URL_NAV_STEP = /^\s*(?:navigate|go|open)\s+(?:to\s+)?["'`]?(https?:\/\/[^\s"'`]+)["'`]?(?:\s+on\s+the\s+current\s+origin)?\s*\.?\s*$/i;
 /** The most swipes one such step runs, so a typo can't hold the phone for minutes. */
 export const SWIPE_STEP_MAX = 20;
 
 /**
- * Same-origin relative path for an explicit navigation step ("Navigate to /oss on the current origin."),
- * or null when the title is anything else (including protocol-relative "//..." paths) and goes to the agent.
+ * Same-origin relative path for an explicit navigation step ("Navigate to /oss on the current origin."
+ * or "Open https://same-origin.example/path" when `baseOrigin` matches), or null when the title is
+ * cross-origin, protocol-relative ("//..."), or anything else and goes to the agent.
  */
-export function parseRelativeNavigationStep(title: string): string | null {
-  const match = RELATIVE_NAV_STEP.exec(title.trim());
+export function parseRelativeNavigationStep(title: string, baseOrigin?: string): string | null {
+  const trimmed = title.trim();
+  const match = RELATIVE_NAV_STEP.exec(trimmed);
   const path = match?.[1];
-  if (!path || path.startsWith('//')) return null;
-  return path;
+  if (path) {
+    return path.startsWith('//') ? null : path;
+  }
+  if (!baseOrigin) return null;
+  const fullMatch = FULL_URL_NAV_STEP.exec(trimmed);
+  if (!fullMatch?.[1]) return null;
+  const rawUrl = fullMatch[1].replace(/\.$/, '');
+  try {
+    const allowedOrigin = new URL(baseOrigin).origin;
+    const parsed = new URL(rawUrl);
+    if (parsed.origin !== allowedOrigin) return null;
+    return `${parsed.pathname || '/'}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
 }
 
 /**

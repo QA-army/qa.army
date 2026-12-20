@@ -7,6 +7,8 @@ import {
   DEFAULT_BEDROCK_JUDGE_MODEL,
   DEFAULT_GEMINI_JUDGE_MODEL,
   normalizeAnthropicModelId,
+  parseRelativeNavigationStep,
+  QA_ARMY_SYSTEM,
   qaArmyAgent,
   qaArmyFastAgent,
   resolveAgentSelection,
@@ -166,4 +168,19 @@ test('applyBedrockPromptCachePoints injects cachePoint on system and marked turn
   assert.deepEqual(out[5]?.providerOptions?.bedrock, { cachePoint: { type: 'default' } });
   // 5th breakpoint would exceed Bedrock's 4-point limit, so it is omitted cleanly.
   assert.equal(out[6]?.providerOptions?.bedrock, undefined);
+});
+
+test('parseRelativeNavigationStep handles relative paths and same-origin full URLs only', () => {
+  assert.equal(parseRelativeNavigationStep('Navigate to /pricing on the current origin.'), '/pricing');
+  assert.equal(parseRelativeNavigationStep('Open //evil.example/foo', 'https://theanshumdev.site'), null);
+  assert.equal(parseRelativeNavigationStep('Open https://theanshumdev.site/', 'https://theanshumdev.site'), '/');
+  assert.equal(
+    parseRelativeNavigationStep('Open https://theanshumdev.site/projects?tab=ai#top.', 'https://theanshumdev.site/'),
+    '/projects?tab=ai#top',
+  );
+  assert.equal(parseRelativeNavigationStep('Open https://other.example/dashboard', 'https://theanshumdev.site'), null);
+  assert.equal(parseRelativeNavigationStep('Open https://theanshumdev.site/', undefined), null);
+  assert.match(QA_ARMY_SYSTEM, /tap_at/);
+  assert.match(QA_ARMY_SYSTEM, /NOT_ACTIONABLE/);
+  assert.match(QA_ARMY_SYSTEM, /#n123/);
 });

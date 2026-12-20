@@ -112,12 +112,22 @@ function trimAssertionCleanly(text: string, maxChars = 220): string {
   return trimmed;
 }
 
+function stripSnapshotNodeRefs(text: string): string {
+  return text
+    .replace(/\s*\(\s*#n\d+\s*\)/gi, '')
+    .replace(/(?:^|\s)#n\d+\b/gi, ' ')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function assertionTextFor(step: ObservedExploreStep, route: string): string {
-  const summary = step.summary?.replace(/\s+/g, ' ').trim();
+  const summary = stripSnapshotNodeRefs(step.summary?.replace(/\s+/g, ' ').trim() ?? '');
   if (summary && !INCONCLUSIVE_SUMMARY.test(summary)) {
     return trimAssertionCleanly(summary, 220);
   }
-  return trimAssertionCleanly(`Verify ${route} renders and completes "${step.title}" cleanly`, 220);
+  const safeTitle = stripSnapshotNodeRefs(step.title);
+  return trimAssertionCleanly(`Verify ${route} renders and completes "${safeTitle}" cleanly`, 220);
 }
 
 function extractRedirects(
@@ -183,7 +193,7 @@ function compileReproCandidate(
   stepIdx += 1;
 
   for (const rawAction of finding.reproduction) {
-    const action = rawAction.trim();
+    const action = stripSnapshotNodeRefs(rawAction.trim());
     if (!action) continue;
     steps.push({
       type: 'act',
@@ -199,7 +209,7 @@ function compileReproCandidate(
   }
 
   if (steps.length < 2) {
-    const fallbackTitle = (goal?.trim() || finding.title).slice(0, 200);
+    const fallbackTitle = stripSnapshotNodeRefs(goal?.trim() || finding.title).slice(0, 200);
     steps.push({
       type: 'act',
       title: fallbackTitle,
@@ -213,7 +223,7 @@ function compileReproCandidate(
     stepIdx += 1;
   }
 
-  const assertTitle = `${finding.expected.trim()} (observed failure: ${finding.actual.trim()})`.slice(0, 240);
+  const assertTitle = stripSnapshotNodeRefs(`${finding.expected.trim()} (observed failure: ${finding.actual.trim()})`).slice(0, 240);
   steps.push({
     type: 'assert',
     title: assertTitle,
@@ -255,29 +265,31 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
   const baseRoute = toSameOriginRoute(`${base.pathname}${base.search}`, base) ?? '/';
   const observedSteps = input.result.observedSteps ?? [];
 
-  // 1. Collect all observed and discovered same-origin routes.
+  // 1. Collect verified same-origin routes (base, recon seed, and observedUrl only; never prose regex guesses).
+  const verifiedRoutes = new Set<string>([baseRoute]);
   const routeSet = new Set<string>([baseRoute]);
-  const addRoute = (route: string | null) => {
+  const addVerifiedRoute = (route: string | null) => {
     if (!route || routeSet.size >= MAX_APP_MAP_ROUTES) return;
+    verifiedRoutes.add(route);
     routeSet.add(route);
   };
-  for (const r of input.reconSeed?.routes ?? []) addRoute(toSameOriginRoute(r, base));
+  for (const r of input.reconSeed?.routes ?? []) addVerifiedRoute(toSameOriginRoute(r, base));
   for (const step of observedSteps) {
-    addRoute(toSameOriginRoute(step.observedUrl, base));
-    for (const r of extractMentionedRoutes(step.title, base)) addRoute(r);
-    for (const r of extractMentionedRoutes(step.instruction, base)) addRoute(r);
+    addVerifiedRoute(toSameOriginRoute(step.observedUrl, base));
   }
   for (const finding of input.result.findings) {
-    addRoute(toSameOriginRoute(finding.path, base));
+    addVerifiedRoute(toSameOriginRoute(finding.path, base));
   }
 
-  // 2. Annotate each observed step with its normalized route + full observed URL.
+  // 2. Annotate each observed step with its normalized verified route + full observed URL.
   let currentRoute = baseRoute;
   const annotated: StepWithContext[] = observedSteps.map((step, idx) => {
+    const mentionedVerified =
+      extractMentionedRoutes(step.title, base).find((r) => verifiedRoutes.has(r)) ??
+      extractMentionedRoutes(step.instruction, base).find((r) => verifiedRoutes.has(r));
     const resolvedRoute =
       toSameOriginRoute(step.observedUrl, base) ??
-      extractMentionedRoutes(step.title, base)[0] ??
-      extractMentionedRoutes(step.instruction, base)[0] ??
+      mentionedVerified ??
       currentRoute;
     currentRoute = resolvedRoute;
     return {
@@ -304,11 +316,12 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
 
     for (const item of items) {
       observedUrls.add(item.observedUrl);
-      const actTitle = item.step.title.trim() || `Exercise ${routeDisplayName(route)}`;
+      const actTitle = stripSnapshotNodeRefs(item.step.title) || `Exercise ${routeDisplayName(route)}`;
+      const actInstruction = stripSnapshotNodeRefs(item.step.instruction || actTitle) || actTitle;
       steps.push({
         type: 'act',
         title: actTitle.slice(0, 200),
-        instruction: (item.step.instruction || actTitle).trim(),
+        instruction: actInstruction,
         replayHint: {
           observedUrl: item.observedUrl,
           stepIndex: item.stepIndex,
@@ -330,7 +343,10 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
       },
     });
 
-    const title = items.length === 1 ? items[0]!.step.title.trim().slice(0, 120) : `Verify ${routeDisplayName(route)} flow`.slice(0, 120);
+    const title =
+      items.length === 1
+        ? (stripSnapshotNodeRefs(items[0]!.step.title) || `Verify ${routeDisplayName(route)}`).slice(0, 120)
+        : `Verify ${routeDisplayName(route)} flow`.slice(0, 120);
     const description =
       items
         .map((i) => i.step.summary?.trim())

@@ -17,6 +17,7 @@ import {
   proxyActivities,
   TimeoutFailure,
 } from '@temporalio/workflow';
+import type { RunJob } from '../runs/engine.ts';
 import type { RunError, RunOutcome } from '../runs/lifecycle.ts';
 import type { RunActivities } from './activities.ts';
 import {
@@ -27,6 +28,7 @@ import {
   ENGINE_FAILURE,
   INFRA_ATTEMPTS_PER_LANE,
   type Lane,
+  MIDSCENE_FALLBACK_PATCH,
   MIDSCENE_QUEUE,
   MIDSCENE_RUNNER_PATCH,
   RECORDING_PREVIEW_PATCH,
@@ -36,6 +38,7 @@ import {
   STEP_HANDOFF_PATCH,
   type StepHandoffWorkflowResolution,
   type TestRunInput,
+  type Verdict,
 } from './shared.ts';
 
 const control = proxyActivities<RunActivities>({
@@ -284,6 +287,29 @@ async function placeOnAppMap(input: TestRunInput): Promise<void> {
   }
 }
 
+const MUTATING_ACT_VERB_RE =
+  /\b(?:delete|remove|destroy|purchase|buy|pay|checkout|place\s+order|submit\s+(?:order|payment|application)|transfer|withdraw|deposit|sign\s*up|create\s+account|register)\b/i;
+
+/**
+ * Pure guard: returns true only when an `e2e` web Run ended `BLOCKED` (automation/DOM limitation,
+ * never an evaluated `FAILED` assertion) and every enabled step is safe to replay on `qaarmy-midscene`.
+ */
+export function canEscalateBlockedWebRunToMidscene(job: RunJob, lane: Lane, verdict: Verdict): boolean {
+  if (lane === 'devicefarm') return false;
+  if (job.platform !== 'web') return false;
+  if (job.runner === 'midscene' || job.runner === 'hermes') return false;
+  if (job.strictReplay) return false;
+  if (verdict.output.result !== 'BLOCKED') return false;
+  if (job.disposableInbox || job.e2e) return false;
+  const allSteps = [...(job.setup ?? []), ...job.steps];
+  for (const step of allSteps) {
+    if (step.disabled) continue;
+    if (step.type !== 'act' && step.type !== 'assert' && step.type !== 'screenshot') return false;
+    if (step.type === 'act' && MUTATING_ACT_VERB_RE.test(step.title)) return false;
+  }
+  return true;
+}
+
 async function runLanes(
   input: TestRunInput,
   lanes: Lane[],
@@ -313,6 +339,30 @@ async function runLanes(
               ? farmDevice
               : device;
         const verdict = await runnerProxy.runFlow(attemptInput);
+        if (
+          runnerProxy === device &&
+          canEscalateBlockedWebRunToMidscene(input.job, lane, verdict) &&
+          patched(MIDSCENE_FALLBACK_PATCH)
+        ) {
+          try {
+            const fallbackAttemptInput = {
+              ...attemptInput,
+              attempt: attempt + 1,
+              runAttempt: ++runAttempt,
+              job: { ...attemptInput.job, runner: 'midscene' as const },
+            };
+            await preflight.acquireDevice(fallbackAttemptInput);
+            const midsceneVerdict = await midsceneDevice.runFlow(fallbackAttemptInput);
+            return { kind: 'verdict', ...midsceneVerdict };
+          } catch (fallbackErr) {
+            if (isCancellation(fallbackErr)) throw fallbackErr;
+            log.warn('midscene fallback unavailable; preserving primary e2e blocked verdict', {
+              lane,
+              attempt,
+              error: String(fallbackErr).slice(0, 200),
+            });
+          }
+        }
         return { kind: 'verdict', ...verdict };
       } catch (error) {
         if (isCancellation(error)) throw error;

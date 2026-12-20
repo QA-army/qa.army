@@ -179,3 +179,8 @@ export const STEP_HANDOFF_PATCH = 'step-handoff-v1';
  * The workflow's patch id for routing specialist `job.runner === 'midscene'` Runs to `MIDSCENE_QUEUE`.
  */
 export const MIDSCENE_RUNNER_PATCH = 'midscene-specialist-runner-v1';
+
+/**
+ * The workflow's patch id for escalating non-mutating `BLOCKED` web Runs from `e2e` to `MIDSCENE_QUEUE`.
+ */
+export const MIDSCENE_FALLBACK_PATCH = 'midscene-blocked-fallback-v1';
