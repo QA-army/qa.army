@@ -14,6 +14,7 @@
 //   QA_ARMY_TARGET_URL     Sample app URL as seen from the worker   (default http://127.0.0.1:8081/)
 //   CANDIDATE_SHA          Candidate revision  (default: git rev-parse HEAD)
 //   CANDIDATE_DIGEST       Candidate artifact SHA-256 (default: SHA-256 of docs/quickstart/sample-app/index.html)
+//   QA_ARMY_BREAK          Set to 1 (or pass --break) to run against ?break=1 and verify a failed receipt
 //   QA_ARMY_OUT            Output directory    (default ./qa-army-runs/<runId>)
 
 import { createHash } from "node:crypto";
@@ -29,9 +30,19 @@ const api = (process.env.QA_ARMY_API ?? `http://127.0.0.1:${port("QA_ARMY_API_PO
 const ui = (process.env.QA_ARMY_UI ?? `http://127.0.0.1:${port("QA_ARMY_UI_PORT", "4300")}`).replace(/\/$/, "");
 const sampleUrl = process.env.QA_ARMY_SAMPLE_URL ?? `http://127.0.0.1:${port("QA_ARMY_SAMPLE_PORT", "4301")}/`;
 const targetUrl = process.env.QA_ARMY_TARGET_URL ?? "http://127.0.0.1:8081/";
+const breakMode = process.env.QA_ARMY_BREAK === "1" || process.argv.includes("--break");
+const runUrl = new URL(targetUrl);
+if (breakMode) runUrl.searchParams.set("break", "1");
+const stepUrl = runUrl.href;
 const origin = new URL(targetUrl).origin;
 const expectedText = "All checks passed";
-const ids = { workspaceId: "local", projectId: "sample-app", testId: "release-checklist", memoryId: "release-vocabulary" };
+const ids = {
+  workspaceId: "local",
+  projectId: "sample-app",
+  testId: breakMode ? "release-checklist-break" : "release-checklist",
+  memoryId: "release-vocabulary",
+};
+const testName = breakMode ? "Release checklist catches ?break=1" : "Release checklist is green";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 async function call(method, path, body) {
@@ -85,8 +96,8 @@ const tests = await json("GET", `${proj}/tests`);
 const testRevision = 1 + Math.max(0, ...tests.filter((t) => t.id === ids.testId).map((t) => t.revision));
 await json("PUT", `${proj}/tests/${ids.testId}/versions/${testRevision}`, {
   id: ids.testId, workspaceId: ids.workspaceId, projectId: ids.projectId, revision: testRevision,
-  name: "Release checklist is green", contextDigest, memoryRevisions,
-  steps: [{ id: "checklist-status", label: "Read the checklist status", url: targetUrl, expectedText, source }],
+  name: testName, contextDigest, memoryRevisions,
+  steps: [{ id: "checklist-status", label: "Read the checklist status", url: stepUrl, expectedText, source }],
 });
 console.log(`Saved Test ${ids.testId} revision ${testRevision} with Memory ${ids.memoryId} revision ${memoryRevision}`);
 
@@ -97,7 +108,7 @@ const admitted = await json("POST", `${proj}/runs`, {
   workspaceId: ids.workspaceId, projectId: ids.projectId, testId: ids.testId, testRevision, contextDigest, memoryRevisions,
   candidate: { revision, artifactDigest, previewUrl: targetUrl },
   engine, spend: { unit: "run", units: 0, reservationId: "local" },
-  idempotencyKey: `${ids.testId}-${testRevision}-${artifactDigest.slice(0, 16)}`,
+  idempotencyKey: `${ids.testId}-${testRevision}-${artifactDigest.slice(0, 16)}${breakMode ? "-break" : ""}`,
 });
 const runPath = `${proj}/runs/${admitted.runId}`;
 console.log(`Admitted Run ${admitted.runId}\nOpen ${ui}/run/${admitted.runId}`);
@@ -126,6 +137,9 @@ if (run.receiptState === "available") {
 }
 await writeFile(join(out, "candidate.json"), JSON.stringify({ revision, artifactDigest }, null, 2) + "\n");
 console.log(`Saved ${out}/receipt.json, ${out}/evidence/ and ${out}/candidate.json`);
+if (breakMode) {
+  console.log("Break mode (?break=1): a failed verdict is expected and its receipt still verifies offline.");
+}
 console.log("\nVerify offline:");
 console.log(`./node_modules/.bin/qa-army-verify-receipt --receipt ${out}/receipt.json --evidence ${out}/evidence --revision ${revision} --artifact-digest ${artifactDigest}`);
 process.exitCode = run.state === "passed" ? 0 : 1;

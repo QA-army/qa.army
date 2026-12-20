@@ -9,16 +9,94 @@
     main { max-width: 40rem; margin: 4rem auto; padding: 0 1rem; }
     h1 { font-size: 2rem; margin: 0 0 1rem; }
     .panel { background: #fff; border: 1px solid #111; border-radius: 0; padding: 1rem 1.25rem; }
-    .status { display: inline-block; border: 1px solid #111; padding: 0 .5rem; }
+    .status { display: inline-block; border: 1px solid #111; border-radius: 0; padding: 0 .5rem; font-weight: 600; }
+    .status-failed { border-color: #b91c1c; background: #fef2f2; color: #991b1b; }
+    .checklist { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: .5rem; }
+    .checklist label { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
+    .checklist input[type="checkbox"] { border-radius: 0; accent-color: #111; }
+    .detail { margin: .5rem 0 0; padding: .5rem .75rem; border: 1px solid #b91c1c; background: #fef2f2; color: #991b1b; border-radius: 0; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-top: 1rem; }
+    button { font: inherit; background: #111; color: #fff; border: 0; border-radius: 0; padding: .45rem .85rem; cursor: pointer; }
+    button:focus-visible, a:focus-visible { outline: 2px solid #111; outline-offset: 2px; }
+    a { color: #111; }
   </style>
 </head>
 <body>
   <main>
     <h1>Release checklist</h1>
     <div class="panel">
-      <p>This static page is the target of the QA.army quickstart Run.</p>
-      <p><span class="status">All checks passed</span></p>
+      <p>This local page is the target of the QA.army quickstart Run.</p>
+      <p><span class="status" id="release-status">All checks passed</span></p>
+      <p class="detail" id="failure-detail" hidden></p>
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check checked> Build artifact verified</label></li>
+        <li><label><input type="checkbox" data-check checked> Database migrations ready</label></li>
+        <li><label><input type="checkbox" id="smoke-check" data-check checked> Smoke checks green</label></li>
+      </ul>
+      <div class="actions">
+        <button type="button" id="toggle-failure">Simulate failure (?break=1)</button>
+        <a id="mode-link" href="?break=1">Open failing view</a>
+      </div>
     </div>
   </main>
+  <script>
+    (() => {
+      const checks = Array.from(document.querySelectorAll("[data-check]"));
+      const smokeCheck = document.getElementById("smoke-check");
+      const status = document.getElementById("release-status");
+      const detail = document.getElementById("failure-detail");
+      const toggleButton = document.getElementById("toggle-failure");
+      const modeLink = document.getElementById("mode-link");
+
+      const isBreakQuery = () => new URLSearchParams(window.location.search).get("break") === "1";
+
+      function render() {
+        const allChecked = checks.every((el) => el.checked);
+        if (allChecked) {
+          status.textContent = "All checks passed";
+          status.classList.remove("status-failed");
+          detail.hidden = true;
+          detail.textContent = "";
+          toggleButton.textContent = "Simulate failure (?break=1)";
+          modeLink.setAttribute("href", "?break=1");
+          modeLink.textContent = "Open failing view";
+          return;
+        }
+        status.textContent = "Check failed";
+        status.classList.add("status-failed");
+        detail.hidden = false;
+        detail.textContent = isBreakQuery() || !smokeCheck.checked
+          ? "Simulated failure active (?break=1): smoke check returned error."
+          : "Checklist incomplete: one or more release checks failed.";
+        toggleButton.textContent = "Restore healthy state";
+        modeLink.setAttribute("href", "./");
+        modeLink.textContent = "Open healthy view";
+      }
+
+      if (isBreakQuery()) {
+        smokeCheck.checked = false;
+      }
+      for (const checkbox of checks) {
+        checkbox.addEventListener("change", () => {
+          const allChecked = checks.every((el) => el.checked);
+          window.history.replaceState(null, "", allChecked ? window.location.pathname : "?break=1");
+          render();
+        });
+      }
+      toggleButton.addEventListener("click", () => {
+        const allChecked = checks.every((el) => el.checked);
+        if (allChecked) {
+          smokeCheck.checked = false;
+          window.history.replaceState(null, "", "?break=1");
+        } else {
+          for (const checkbox of checks) checkbox.checked = true;
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+        render();
+      });
+
+      render();
+    })();
+  </script>
 </body>
 </html>
