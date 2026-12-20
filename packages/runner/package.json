@@ -12,6 +12,7 @@
     "./e2e-cache": "./e2e-cache.js",
     "./perf-memory-sensor": "./perf-memory-sensor.js",
     "./midscene": "./midscene.js",
+    "./local-chromium": "./local-chromium.js",
     "./macos": "./macos/index.js"
   },
   "scripts": { "verify:runner": "node verify.mjs && node --test macos/test/*.test.mjs" },

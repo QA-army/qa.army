@@ -1,0 +1,801 @@
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { deflateSync } from 'node:zlib';
+import type { TestStep } from '@qa-army-platform/contracts';
+import type { Browser, BrowserContext, Page } from '@qa-army/runner/midscene';
+import { LocalChromiumSessionManager } from '../src/devices/local-chromium/session-manager.ts';
+import type { DeviceFarm, FarmSession } from '../src/devices/farm.ts';
+import { EngineError, type RunJob } from '../src/runs/engine.ts';
+import { MemoryEvidenceStore } from '../src/runs/evidence.ts';
+import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE } from '../src/runs/e2e/evidence.ts';
+import { E2eStepRunner, classifyE2eStepFailure } from '../src/runs/e2e/step-runner.ts';
+import { LIVE_SUBSTEP_PREFIX } from '../src/runs/e2e/explore-engine.ts';
+import { MidsceneDeviceEngine, MidsceneStepRunner, type MidsceneAgentLike } from '../src/runs/midscene/engine.ts';
+import {
+  assertSafeSessionHandle,
+  type SessionEndpointResolver,
+  type SessionHandle,
+  type StepAttemptInput,
+  type StepRunEventV2,
+} from '../src/runs/session-handle.ts';
+
+function tinyPng(): Buffer {
+  const chunk = (kind: string, data: Buffer) => {
+    const typeAndData = Buffer.concat([Buffer.from(kind), data]);
+    let crc = 0xffffffff;
+    for (const byte of typeAndData) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    const size = Buffer.alloc(4);
+    const checksum = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    checksum.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+    return Buffer.concat([size, typeAndData, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(8, 0);
+  header.writeUInt32BE(8, 4);
+  header[8] = 8;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc(9 * 8, 1))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function makeJob(overrides: Partial<RunJob> = {}): RunJob {
+  return {
+    runId: 'run-11111111-1111-1111-1111-111111111111',
+    teamId: 'team-22222222-2222-2222-2222-222222222222',
+    projectId: 'prj-33333333-3333-3333-3333-333333333333',
+    testId: 'tst-44444444-4444-4444-4444-444444444444',
+    testTitle: 'WebGL carousel journey',
+    steps: [
+      { type: 'act', title: 'Open https://theanshumdev.site/' },
+      { type: 'act', title: 'View case study: TRMS AI Chatbot' },
+    ],
+    platform: 'web',
+    deviceModel: 'desktop',
+    executionMode: 'fast',
+    targetUrl: 'https://theanshumdev.site/',
+    viewport: { width: 1440, height: 900 },
+    ...overrides,
+  };
+}
+
+function makeSessionHandle(overrides: Partial<SessionHandle> = {}): SessionHandle {
+  return assertSafeSessionHandle({
+    sessionId: 'sess_abcdef123456',
+    leaseId: 'res_lease_01',
+    runId: 'run-11111111-1111-1111-1111-111111111111',
+    teamId: 'team-22222222-2222-2222-2222-222222222222',
+    lane: 'real',
+    stickyTaskQueue: 'qaarmy-session-worker-1',
+    endpointRef: 'local-chromium:res_lease_01',
+    provider: 'local-chromium',
+    device: {
+      provider: 'OpenDeviceRouter (local Chromium)',
+      name: 'Chromium',
+      os: 'linux arm64',
+      kind: 'browser',
+    },
+    viewport: { width: 1440, height: 900 },
+    recordingStartEpochMs: 1_700_000_000_000,
+    targetOrigin: 'https://theanshumdev.site',
+    ...overrides,
+  });
+}
+
+test('assertSafeSessionHandle rejects raw CDP URLs, tokens, headers, and oversized payloads', () => {
+  const valid = makeSessionHandle();
+  assert.equal(valid.endpointRef, 'local-chromium:res_lease_01');
+
+  assert.throws(
+    () =>
+      assertSafeSessionHandle({
+        ...valid,
+        endpointRef: 'ws://127.0.0.1:9222/devtools/browser/11111111-1111-1111-1111-111111111111',
+      }),
+    /opaque/,
+  );
+
+  assert.throws(
+    () =>
+      assertSafeSessionHandle({
+        ...valid,
+        endpointRef: 'wss://cdp.example.test/?token=secret123',
+      }),
+    /opaque/,
+  );
+
+  assert.throws(
+    () =>
+      assertSafeSessionHandle({
+        ...valid,
+        provider: 'Bearer secret-token-value',
+      }),
+    /raw CDP endpoints, tokens, or auth headers/,
+  );
+
+  assert.throws(
+    () =>
+      assertSafeSessionHandle({
+        ...valid,
+        targetOrigin: 'https://user:pass@theanshumdev.site',
+      }),
+    /bare http\(s\) origin/,
+  );
+
+  assert.throws(
+    () =>
+      assertSafeSessionHandle({
+        ...valid,
+        provider: 'x'.repeat(2_200),
+      }),
+    /exceeds 2048 byte/,
+  );
+});
+
+test('MidsceneStepRunner attaches to existing CDP BrowserContext/Page, preserves cookies/DOM/scroll on disconnect, and emits SubstepFacts + StepAttemptSummary', async () => {
+  const evidence = new MemoryEvidenceStore();
+  const png = tinyPng();
+
+  // Simulated persistent browser state owned by LocalChromiumSessionManager.
+  const pageState = {
+    url: 'https://theanshumdev.site/#projects',
+    cookies: [{ name: 'session_id', value: 'keep-me-alive' }],
+    domHeading: 'TRMS AI Chatbot',
+    scrollY: 1480,
+    closed: false,
+  };
+  let contextClosed = false;
+  let newContextCalls = 0;
+  let newPageCalls = 0;
+  let cdpDisconnectCalls = 0;
+  let agentDestroyed = false;
+
+  const closedPage = {
+    isClosed: () => true,
+    url: () => 'about:blank',
+  } as unknown as Page;
+
+  const livePage = {
+    isClosed: () => pageState.closed,
+    url: () => pageState.url,
+    goto: async (next: string) => {
+      pageState.url = next;
+    },
+    waitForLoadState: async () => {},
+    screenshot: async () => png,
+    close: async () => {
+      pageState.closed = true;
+    },
+  } as unknown as Page;
+
+  const existingContext = {
+    pages: () => [closedPage, livePage],
+    newPage: async () => {
+      newPageCalls += 1;
+      return livePage;
+    },
+    close: async () => {
+      contextClosed = true;
+      pageState.closed = true;
+    },
+  } as unknown as BrowserContext;
+
+  const fakeBrowser = {
+    contexts: () => [existingContext],
+    newContext: async () => {
+      newContextCalls += 1;
+      return existingContext;
+    },
+    close: async () => {
+      // Playwright connectOverCDP().close() disconnects only the CDP transport, not the remote context/page.
+      cdpDisconnectCalls += 1;
+    },
+  } as unknown as Browser;
+
+  let attachedPageRef: Page | null = null;
+  let clock = 1_700_000_005_000;
+  const session = makeSessionHandle({ recordingStartEpochMs: 1_700_000_000_000 });
+  const endpointResolver: SessionEndpointResolver = {
+    resolveEndpoint(ref) {
+      assert.equal(ref, 'local-chromium:res_lease_01');
+      return { cdpEndpoint: 'ws://127.0.0.1:41234/devtools/browser/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' };
+    },
+  };
+
+  const runner = new MidsceneStepRunner({
+    endpointResolver,
+    evidence,
+    env: { MIDSCENE_MODEL_API_KEY: 'test-key', MIDSCENE_MODEL_NAME: 'qwen.qwen3-vl-235b-a22b' },
+    now: () => {
+      clock += 250;
+      return clock;
+    },
+    launcher: {
+      connectOverCDP: async (endpoint: string) => {
+        assert.equal(endpoint, 'ws://127.0.0.1:41234/devtools/browser/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+        return fakeBrowser;
+      },
+    },
+    createAgent: (page): MidsceneAgentLike => {
+      attachedPageRef = page;
+      return {
+        async aiAct(prompt) {
+          assert.equal(prompt, 'View case study: TRMS AI Chatbot');
+          pageState.url = 'https://theanshumdev.site/case-study/trms-ai-chatbot';
+          return {
+            reasoning: 'Located TRMS AI Chatbot card inside WebGL carousel and clicked its center coordinates.',
+            tokens: { input: 1420, output: 118 },
+          };
+        },
+        async aiAssert() {},
+        async destroy() {
+          agentDestroyed = true;
+        },
+      };
+    },
+  });
+
+  const events: StepRunEventV2[] = [];
+  const input: StepAttemptInput = {
+    session,
+    job: makeJob(),
+    stepOrdinal: 8,
+    stepId: 'stp_08',
+    step: { type: 'act', title: 'View case study: TRMS AI Chatbot' },
+    attempt: 2,
+    runner: 'midscene',
+    userRef: null,
+    escalationReason: 'STEP_BUDGET_EXHAUSTED on WebGL carousel',
+  };
+
+  const summary = await runner.runStep(input, {
+    onEvent: (event) => {
+      events.push(event);
+    },
+  });
+
+  assert.equal(attachedPageRef, livePage, 'Midscene must attach to the active non-closed live page');
+  assert.equal(newContextCalls, 0, 'Midscene must NOT call browser.newContext() when reusing an active session');
+  assert.equal(newPageCalls, 0, 'Midscene must NOT open a blank page when an active page exists');
+  assert.equal(cdpDisconnectCalls, 1, 'Midscene must disconnect CDP transport on step exit');
+  assert.equal(agentDestroyed, true, 'Midscene agent must be destroyed on exit');
+  assert.equal(contextClosed, false, 'Live BrowserContext must remain open after Midscene disconnects');
+  assert.equal(pageState.closed, false, 'Live Page must remain open after Midscene disconnects');
+  assert.deepEqual(pageState.cookies, [{ name: 'session_id', value: 'keep-me-alive' }]);
+  assert.equal(pageState.domHeading, 'TRMS AI Chatbot');
+  assert.equal(pageState.scrollY, 1480);
+
+  assert.equal(summary.stepId, 'stp_08');
+  assert.equal(summary.stepOrdinal, 8);
+  assert.equal(summary.attempt, 2);
+  assert.equal(summary.runner, 'midscene');
+  assert.equal(summary.status, 'PASSED');
+  assert.equal(summary.modelCalls, 1);
+  assert.equal(summary.observedUrl, 'https://theanshumdev.site/case-study/trms-ai-chatbot');
+  assert.ok(summary.replayStartOffsetMs >= 5_000);
+  assert.ok(summary.replayEndOffsetMs > summary.replayStartOffsetMs);
+  assert.equal(summary.screenshotKey, 'step-8-a2-ok.png');
+  assert.ok(await evidence.get(input.job.teamId, input.job.runId, 'step-8-a2-ok.png'));
+
+  // Verify run-event.v2 step.state + SubstepFacts emission.
+  const startedState = events.find((e) => e.kind === 'step.state' && e.type === 'STARTED');
+  const completedState = events.find((e) => e.kind === 'step.state' && e.type === 'COMPLETED');
+  const completedSubstep = events.find((e) => e.kind === 'action' && e.phase === 'COMPLETED');
+  assert.ok(startedState && completedState, 'must emit step.state STARTED and COMPLETED');
+  assert.equal(startedState.attempt, 2);
+  assert.equal(startedState.correlation.stepId, 'stp_08');
+  assert.equal(completedState.attempt, 2);
+  assert.equal(completedState.outcome, 'PASSED');
+  assert.ok(completedSubstep, 'must emit completed substep action');
+  assert.equal(completedSubstep.attempt, 2);
+  assert.equal(completedSubstep.correlation.stepId, 'stp_08');
+  assert.equal(completedSubstep.substepFacts?.source, 'midscene');
+  assert.equal(completedSubstep.substepFacts?.liveActivity, 'action');
+  assert.ok((completedSubstep.substepFacts?.tookMs ?? -1) >= 0);
+  assert.deepEqual(completedSubstep.substepFacts?.tokens, { input: 1420, output: 118 });
+  assert.match(completedSubstep.substepFacts?.reasoning ?? '', /WebGL carousel/);
+  assert.equal(completedSubstep.safePayload.source, 'midscene');
+  assert.equal(completedSubstep.safePayload.live_activity, 'action');
+});
+
+test('MidsceneStepRunner returns FAILED ASSERTION_FAILED on visual assert mismatch and throws EngineError on infra errors', async () => {
+  const evidence = new MemoryEvidenceStore();
+  const png = tinyPng();
+  const fakePage = {
+    isClosed: () => false,
+    url: () => 'https://theanshumdev.site/',
+    screenshot: async () => png,
+  } as unknown as Page;
+  const fakeContext = { pages: () => [fakePage], close: async () => {} } as unknown as BrowserContext;
+  const fakeBrowser = { contexts: () => [fakeContext], close: async () => {} } as unknown as Browser;
+  const endpointResolver: SessionEndpointResolver = {
+    resolveEndpoint: () => ({ cdpEndpoint: 'ws://127.0.0.1:41235/devtools/browser/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' }),
+  };
+
+  const assertRunner = new MidsceneStepRunner({
+    endpointResolver,
+    evidence,
+    env: { MIDSCENE_MODEL_API_KEY: 'k', MIDSCENE_MODEL_NAME: 'm' },
+    launcher: { connectOverCDP: async () => fakeBrowser },
+    createAgent: (): MidsceneAgentLike => ({
+      async aiAct() {},
+      async aiAssert() {},
+      async aiBoolean() {
+        return false;
+      },
+      async destroy() {},
+    }),
+  });
+
+  const assertSummary = await assertRunner.runStep({
+    session: makeSessionHandle(),
+    job: makeJob(),
+    stepOrdinal: 3,
+    stepId: 'stp_03',
+    step: { type: 'assert', title: 'Case study modal is visible' },
+    attempt: 2,
+    runner: 'midscene',
+    userRef: null,
+  });
+  assert.equal(assertSummary.status, 'FAILED');
+  assert.equal(assertSummary.failureCode, 'ASSERTION_FAILED');
+
+  const infraRunner = new MidsceneStepRunner({
+    endpointResolver,
+    evidence,
+    env: { MIDSCENE_MODEL_API_KEY: 'k', MIDSCENE_MODEL_NAME: 'm' },
+    launcher: { connectOverCDP: async () => fakeBrowser },
+    createAgent: (): MidsceneAgentLike => ({
+      async aiAct() {
+        throw new Error('fetch failed: 429 rate limit exceeded');
+      },
+      async aiAssert() {},
+      async destroy() {},
+    }),
+  });
+
+  await assert.rejects(
+    () =>
+      infraRunner.runStep({
+        session: makeSessionHandle(),
+        job: makeJob(),
+        stepOrdinal: 4,
+        stepId: 'stp_04',
+        step: { type: 'act', title: 'Click Next' },
+        attempt: 2,
+        runner: 'midscene',
+        userRef: null,
+      }),
+    (err: unknown) => err instanceof EngineError && err.code === 'MIDSCENE_INFRA_ERROR' && err.retryable === true,
+  );
+});
+
+test('MidsceneDeviceEngine with reuseExistingPage attaches to contexts()[0] active page without calling newContext or closing context', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'qa-midscene-reuse-'));
+  try {
+    const evidence = new MemoryEvidenceStore();
+    const png = tinyPng();
+    let newContextCalls = 0;
+    let contextClosed = false;
+    let browserClosed = false;
+
+    const existingPage = {
+      isClosed: () => false,
+      url: () => 'https://theanshumdev.site/',
+      on: () => {},
+      waitForLoadState: async () => {},
+      screenshot: async () => png,
+    } as unknown as Page;
+
+    const existingContext = {
+      pages: () => [existingPage],
+      on: () => {},
+      close: async () => {
+        contextClosed = true;
+      },
+    } as unknown as BrowserContext;
+
+    const fakeBrowser = {
+      contexts: () => [existingContext],
+      newContext: async () => {
+        newContextCalls += 1;
+        return existingContext;
+      },
+      close: async () => {
+        browserClosed = true;
+      },
+    } as unknown as Browser;
+
+    const farm: DeviceFarm = {
+      name: 'mock-cdp',
+      async preflight() {},
+      async prepare(job): Promise<FarmSession> {
+        return {
+          target: 'web-chromium',
+          env: {
+            QAARMY_TARGET_URL: job.targetUrl!,
+            QAARMY_CDP_ENDPOINT: 'ws://127.0.0.1:41236/devtools/browser/cccccccc-cccc-cccc-cccc-cccccccccccc',
+          },
+          device: { provider: 'mock', name: 'Chromium', os: 'linux', kind: 'real' },
+          appRef: job.targetUrl!,
+        };
+      },
+      async collect() {},
+      async sweep() {},
+      scrubEnv: (e) => e,
+    };
+
+    const engine = new MidsceneDeviceEngine({
+      farm,
+      evidence,
+      workDir,
+      reuseExistingPage: true,
+      env: { MIDSCENE_MODEL_API_KEY: 'k', MIDSCENE_MODEL_NAME: 'm' },
+      launcher: {
+        launch: async () => {
+          throw new Error('should not launch new browser');
+        },
+        connectOverCDP: async () => fakeBrowser,
+      },
+      createAgent: (): MidsceneAgentLike => ({
+        async aiAct() {},
+        async aiAssert() {},
+        async destroy() {},
+      }),
+    });
+
+    const job = makeJob({ steps: [{ type: 'act', title: 'Click Play' }] });
+    const res = await engine.execute(job, {
+      signal: new AbortController().signal,
+      onStepResult: async () => {},
+    });
+
+    assert.equal(res.output.result, 'PASS');
+    assert.equal(newContextCalls, 0);
+    assert.equal(contextClosed, false);
+    assert.equal(browserClosed, true);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('E2eStepRunner streams @@QAARMY_SUBSTEP@@ into run-event.v2 and distinguishes STEP_BUDGET_EXHAUSTED / NOT_ACTIONABLE from ASSERTION_FAILED', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'qa-e2e-step-runner-'));
+  try {
+    const projectDir = join(workDir, 'e2e', 'web');
+    mkdirSync(join(projectDir, 'tests', 'workspace'), { recursive: true });
+    writeFileSync(join(projectDir, 'tests', 'workspace', 'plain-language.e2e.ts'), '// stub\n');
+
+    const evidence = new MemoryEvidenceStore();
+    const session = makeSessionHandle({ recordingStartEpochMs: 1_700_000_000_000 });
+    const bypassFixture = 'a'.repeat(32);
+    const endpointResolver: SessionEndpointResolver = {
+      resolveEndpoint: () => ({
+        cdpEndpoint: 'ws://127.0.0.1:45555/devtools/browser/dddddddd-dddd-dddd-dddd-dddddddddddd',
+        vercelBypassSecret: bypassFixture,
+      }),
+    };
+
+    // Case 1: Step 8 WebGL carousel hits STEP_BUDGET_EXHAUSTED -> BLOCKED (eligible for Attempt 2 Midscene escalation)
+    let capturedEnv: NodeJS.ProcessEnv = {};
+    const events: StepRunEventV2[] = [];
+    const runner = new E2eStepRunner({
+      e2eRoot: workDir,
+      workDir: join(workDir, 'work'),
+      endpointResolver,
+      evidence,
+      now: () => 1_700_000_012_000,
+      spawn: async (_cmd, _args, opts) => {
+        capturedEnv = opts.env;
+        opts.onLine?.(
+          `${LIVE_SUBSTEP_PREFIX}${JSON.stringify({
+            phase: 'activity',
+            source: 'observation',
+            tag: 'screen',
+            live_activity: 'observe',
+            label: 'Reading screen…',
+          })}`,
+        );
+        opts.onLine?.(
+          `${LIVE_SUBSTEP_PREFIX}${JSON.stringify({
+            phase: 'event',
+            source: 'model',
+            tag: 'model',
+            live_activity: 'model',
+            took_ms: 820,
+            tokens: { input: 2400, output: 190 },
+            reasoning: 'Carousel items are inside canvas/WebGL without accessible DOM buttons.',
+            label: 'Model call 1',
+            status: 'passed',
+          })}`,
+        );
+        const outDir = opts.env.E2E_OUTPUT!;
+        mkdirSync(join(outDir, 'results'), { recursive: true });
+        writeFileSync(join(outDir, 'results', 'step-8.png'), tinyPng());
+        writeFileSync(
+          join(outDir, 'report.json'),
+          JSON.stringify({
+            schemaVersion: 'report-1',
+            run: {
+              id: 'r1',
+              status: 'failed',
+              exitCode: 1,
+              errors: [],
+              results: [
+                {
+                  testId: 'plain-language',
+                  kind: 'test',
+                  selected: true,
+                  titlePath: ['plain-language'],
+                  file: 'tests/workspace/plain-language.e2e.ts',
+                  status: 'failed',
+                  attempts: [
+                    {
+                      index: 0,
+                      status: 'failed',
+                      startedAt: '2026-12-20T00:00:00.000Z',
+                      durationMs: 4200,
+                      artifacts: [
+                        {
+                          id: 'shot1',
+                          kind: 'screenshot',
+                          mediaType: 'image/png',
+                          path: 'step-8.png',
+                          producer: { kind: 'step', stepId: 's1' },
+                        },
+                      ],
+                      steps: [
+                        {
+                          id: 's1',
+                          index: 0,
+                          kind: 'agent',
+                          api: 'agent.act',
+                          label: 'View case study: TRMS AI Chatbot',
+                          status: 'failed',
+                          startedAt: '2026-12-20T00:00:00.000Z',
+                          durationMs: 4200,
+                          artifacts: ['shot1'],
+                          metrics: { modelCalls: 5 },
+                          screen: { location: 'https://theanshumdev.site/#projects' },
+                          error: {
+                            category: 'test',
+                            code: 'STEP_BUDGET_EXHAUSTED',
+                            message: 'agent.act exhausted its step budget without activating target',
+                            retryable: false,
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        );
+        return 1;
+      },
+    });
+
+    const summary = await runner.runStep(
+      {
+        session,
+        job: makeJob(),
+        stepOrdinal: 8,
+        stepId: 'stp_08',
+        step: { type: 'act', title: 'View case study: TRMS AI Chatbot' },
+        attempt: 1,
+        runner: 'e2e',
+        userRef: null,
+      },
+      { onEvent: (ev) => { events.push(ev); } },
+    );
+
+    assert.equal(capturedEnv.QAARMY_CDP_ENDPOINT, 'ws://127.0.0.1:45555/devtools/browser/dddddddd-dddd-dddd-dddd-dddddddddddd');
+    assert.equal(capturedEnv.QAARMY_LIVE_SUBSTEPS, '1');
+    assert.equal(capturedEnv.QAARMY_VIDEO, 'off');
+    assert.equal(capturedEnv.QAARMY_LIVE_VIEW, 'off');
+    assert.equal(capturedEnv.QAARMY_VERCEL_BYPASS_SECRET, bypassFixture);
+
+    assert.equal(summary.status, 'BLOCKED');
+    assert.equal(summary.failureCode, 'STEP_BUDGET_EXHAUSTED');
+    assert.equal(summary.attempt, 1);
+    assert.equal(summary.runner, 'e2e');
+    assert.equal(summary.modelCalls, 5);
+    assert.equal(summary.observedUrl, 'https://theanshumdev.site/#projects');
+    assert.equal(summary.screenshotKey, 'step-8-a1.png');
+
+    const streamedModelEvent = events.find((e) => e.substepFacts?.source === 'model');
+    assert.ok(streamedModelEvent, '@@QAARMY_SUBSTEP@@ must stream into run-event.v2');
+    assert.equal(streamedModelEvent.attempt, 1);
+    assert.equal(streamedModelEvent.correlation.stepId, 'stp_08');
+    assert.deepEqual(streamedModelEvent.substepFacts?.tokens, { input: 2400, output: 190 });
+    assert.equal(streamedModelEvent.substepFacts?.tookMs, 820);
+
+    // Case 2: Classification matrix distinguishes NOT_ACTIONABLE / STEP_BUDGET_EXHAUSTED from D16 ASSERTION_FAILED
+    assert.deepEqual(
+      classifyE2eStepFailure({
+        stepType: 'assert',
+        reportStatus: 'failed',
+        verdict: 'FAILED',
+        error: { code: 'ASSERTION_FAILED', message: 'Expected heading "Dashboard" to be visible' },
+      }),
+      { status: 'FAILED', failureCode: 'ASSERTION_FAILED', reason: 'Expected heading "Dashboard" to be visible' },
+    );
+    assert.deepEqual(
+      classifyE2eStepFailure({
+        stepType: 'act',
+        reportStatus: 'blocked',
+        verdict: 'BLOCKED',
+        error: { code: 'NOT_ACTIONABLE', message: 'Element is inside WebGL canvas' },
+      }),
+      { status: 'BLOCKED', failureCode: 'NOT_ACTIONABLE', reason: 'Element is inside WebGL canvas' },
+    );
+    assert.deepEqual(
+      classifyE2eStepFailure({
+        stepType: 'act',
+        reportStatus: 'failed',
+        verdict: 'FAILED',
+        error: { code: 'STEP_BUDGET_EXHAUSTED', message: 'Exceeded 12 turns' },
+      }),
+      { status: 'BLOCKED', failureCode: 'STEP_BUDGET_EXHAUSTED', reason: 'Exceeded 12 turns' },
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('LocalChromiumSessionManager + MidsceneStepRunner preserve real Chromium cookies, localStorage, DOM, and scroll across CDP attach/disconnect and finalize unbroken debugger logs', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'qa-real-session-mgr-'));
+  const server = createServer((req, res) => {
+    if (req.url === '/page') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'set-cookie': 'qa_session=alive_42; Path=/',
+      });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Shared Session Fixture</title></head>
+  <body style="margin:0;height:3000px;">
+    <h1 id="headline">Initial State</h1>
+    <button id="carousel-btn" style="margin-top:1200px;height:40px;">View case study: TRMS AI Chatbot</button>
+    <script>
+      localStorage.setItem('qa_token', 'persisted_local_state');
+      console.info('shared-session-ready');
+      document.getElementById('carousel-btn').addEventListener('click', () => {
+        document.getElementById('headline').textContent = 'TRMS AI Chatbot Opened';
+      });
+    </script>
+  </body>
+</html>`);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const origin = `http://127.0.0.1:${port}`;
+
+  const evidence = new MemoryEvidenceStore();
+  const manager = new LocalChromiumSessionManager({
+    workDir,
+    evidence,
+    workerId: 'test-host-1',
+  });
+
+  try {
+    const job = makeJob({
+      runId: 'run-55555555-5555-5555-5555-555555555555',
+      targetUrl: `${origin}/page`,
+      steps: [{ type: 'act', title: 'View case study: TRMS AI Chatbot' } as TestStep],
+    });
+
+    const handle = await manager.openSession({ job, disableVideo: true });
+    assert.equal(handle.stickyTaskQueue, 'qaarmy-session-test-host-1');
+    assert.match(handle.endpointRef, /^local-chromium:/);
+    assert.equal(handle.targetOrigin, origin);
+    assertSafeSessionHandle(handle);
+
+    // Step 1 (simulated e2e on live session): navigate, set scroll & verify cookie/localStorage on the host live page.
+    const hostPage = manager.getLivePage(handle.sessionId);
+    assert.ok(hostPage, 'host live page must be available');
+    await hostPage.goto(`${origin}/page`, { waitUntil: 'domcontentloaded' });
+    await hostPage.evaluate(() => {
+      window.scrollTo(0, 900);
+    });
+    const scrollBefore = await hostPage.evaluate(() => window.scrollY);
+    assert.equal(scrollBefore, 900);
+
+    // Step 2 (MidsceneStepRunner Attempt 2): attaches over real CDP to the SAME live page without creating a new context.
+    const events: StepRunEventV2[] = [];
+    const midscene = new MidsceneStepRunner({
+      endpointResolver: manager,
+      evidence,
+      env: { MIDSCENE_MODEL_API_KEY: 'test-key', MIDSCENE_MODEL_NAME: 'qwen.qwen3-vl-235b-a22b' },
+      createAgent: (page): MidsceneAgentLike => ({
+        async aiAct() {
+          // Verify Midscene sees the exact live page state (cookies, localStorage, scroll, DOM) from Step 1!
+          const seen = await page.evaluate(() => ({
+            cookie: document.cookie,
+            storage: localStorage.getItem('qa_token'),
+            scrollY: window.scrollY,
+            heading: document.getElementById('headline')?.textContent ?? '',
+          }));
+          assert.match(seen.cookie, /qa_session=alive_42/);
+          assert.equal(seen.storage, 'persisted_local_state');
+          assert.equal(seen.scrollY, 900);
+          assert.equal(seen.heading, 'Initial State');
+          await page.click('#carousel-btn');
+          return {
+            reasoning: 'Clicked #carousel-btn on the live CDP-attached page.',
+            tokens: { input: 610, output: 45 },
+          };
+        },
+        async aiAssert() {},
+        async destroy() {},
+      }),
+    });
+
+    const summary = await midscene.runStep(
+      {
+        session: handle,
+        job,
+        stepOrdinal: 2,
+        stepId: 'stp_02',
+        step: { type: 'act', title: 'View case study: TRMS AI Chatbot' },
+        attempt: 2,
+        runner: 'midscene',
+        userRef: null,
+      },
+      { onEvent: (ev) => { events.push(ev); } },
+    );
+
+    assert.equal(summary.status, 'PASSED');
+    assert.equal(summary.attempt, 2);
+    assert.ok(events.some((e) => e.kind === 'step.state' && e.type === 'COMPLETED' && e.attempt === 2));
+    assert.ok(events.some((e) => e.substepFacts?.source === 'midscene' && e.substepFacts.tokens?.input === 610));
+
+    // After MidsceneStepRunner disconnects CDP, the host live page MUST still be open with all state preserved!
+    const pageAfter = manager.getLivePage(handle.sessionId);
+    assert.ok(pageAfter && !pageAfter.isClosed(), 'host page must remain open after Midscene CDP disconnect');
+    const afterState = await pageAfter.evaluate(() => ({
+      cookie: document.cookie,
+      storage: localStorage.getItem('qa_token'),
+      scrollY: window.scrollY,
+      heading: document.getElementById('headline')?.textContent ?? '',
+    }));
+    assert.match(afterState.cookie, /qa_session=alive_42/);
+    assert.equal(afterState.storage, 'persisted_local_state');
+    assert.equal(afterState.scrollY, 900);
+    assert.equal(afterState.heading, 'TRMS AI Chatbot Opened');
+
+    // Finalize session: uploads continuous console.ndjson & network.ndjson and verifies ODR closure.
+    const finalized = await manager.finalizeSession(handle);
+    assert.equal(finalized.closureVerified, true, 'ODR local Chromium closure must be verified');
+    assert.equal(manager.activeSessionCount(), 0);
+
+    const consoleEvidence = await evidence.get(job.teamId, job.runId, CONSOLE_NDJSON_FILE);
+    const networkEvidence = await evidence.get(job.teamId, job.runId, NETWORK_NDJSON_FILE);
+    assert.ok(consoleEvidence, 'host-owned console.ndjson must be uploaded');
+    assert.ok(networkEvidence, 'host-owned network.ndjson must be uploaded');
+    assert.match(new TextDecoder().decode(consoleEvidence.bytes), /shared-session-ready/);
+    assert.match(new TextDecoder().decode(networkEvidence.bytes), /network\.request/);
+  } finally {
+    await manager.sweepSession('run-55555555-5555-5555-5555-555555555555').catch(() => {});
+    server.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
