@@ -89,11 +89,60 @@ async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision:
   }
 }
 
+async function resolveCurrentPageUrl(browser: unknown): Promise<string | undefined> {
+  try {
+    const surfacePage = getActiveWebSurface()?.page();
+    if (surfacePage && typeof (surfacePage as { url?: unknown }).url === 'function') {
+      const value = (surfacePage as { url: () => string }).url();
+      if (typeof value === 'string' && /^https?:\/\//i.test(value)) return value;
+    }
+  } catch {
+    // Fall back to browser.url().
+  }
+  const observed = await safeObservedUrl(browser);
+  return observed && /^https?:\/\//i.test(observed) ? observed : undefined;
+}
+
+function normalizeHttpUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `${parsed.origin}${parsed.pathname || '/'}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string): Promise<void> {
   switch (step.type) {
     case 'act': {
-      const relativePath = parseRelativeNavigationStep(step.title);
+      const currentUrl = await resolveCurrentPageUrl(browser);
+      let baseOrigin: string | undefined;
+      const envTarget = process.env.QAARMY_TARGET_URL?.trim();
+      if (envTarget) {
+        try {
+          const parsed = new URL(envTarget);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') baseOrigin = parsed.origin;
+        } catch {
+          // Ignore invalid env target URL.
+        }
+      }
+      if (!baseOrigin && currentUrl) {
+        try {
+          baseOrigin = new URL(currentUrl).origin;
+        } catch {
+          // Ignore invalid current URL.
+        }
+      }
+      const relativePath = parseRelativeNavigationStep(step.title, baseOrigin);
       if (relativePath) {
+        if (currentUrl && baseOrigin) {
+          const normalizedCurrent = normalizeHttpUrl(currentUrl);
+          const normalizedDest = normalizeHttpUrl(new URL(relativePath, baseOrigin).href);
+          if (normalizedCurrent && normalizedDest && normalizedCurrent === normalizedDest) {
+            return;
+          }
+        }
         await app.open(relativePath);
         return;
       }
