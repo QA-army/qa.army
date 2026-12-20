@@ -15,7 +15,7 @@ import { EngineError, type RunJob } from '../src/runs/engine.ts';
 import { MemoryEvidenceStore } from '../src/runs/evidence.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE } from '../src/runs/e2e/evidence.ts';
 import { WEB_RECORDING_FILE } from '../src/devices/local-chromium/farm.ts';
-import { E2eStepRunner, classifyE2eStepFailure } from '../src/runs/e2e/step-runner.ts';
+import { E2eStepRunner, classifyE2eStepFailure, findPrimaryReportStep } from '../src/runs/e2e/step-runner.ts';
 import { LIVE_SUBSTEP_PREFIX } from '../src/runs/e2e/explore-engine.ts';
 import { MidsceneDeviceEngine, MidsceneStepRunner, type MidsceneAgentLike } from '../src/runs/midscene/engine.ts';
 import {
@@ -746,6 +746,7 @@ test('Real Chromium E2eStepRunner -> E2eStepRunner -> MidsceneStepRunner share c
     workerId: 'real-continuity-host',
   });
 
+  let e2eRunner: E2eStepRunner | undefined;
   try {
     const step1: TestStep = { type: 'act', title: 'Open /page' };
     const step2 = { type: 'act', title: 'Click Advance to Step 2', selector: '#advance-btn' } as unknown as TestStep;
@@ -806,12 +807,13 @@ test('plain-language slice', async ({ app, browser }) => {
       );
     }
 
-    const e2eRunner = new E2eStepRunner({
+    e2eRunner = new E2eStepRunner({
       e2eRoot: workflowPkgRoot,
       projectDir,
       workDir: join(workDir, 'e2e-work'),
       endpointResolver: manager,
       evidence,
+      persistentServer: false,
       stepTimeoutMs: 45_000,
     });
 
@@ -902,6 +904,7 @@ test('plain-language slice', async ({ app, browser }) => {
     );
 
     // Finalize verifies ODR closure and proves host-owned continuous WebM recording + console.ndjson + network.ndjson recorded BOTH e2e AND Midscene!
+    await e2eRunner?.closeSession(handle.sessionId).catch(() => {});
     const finalized = await manager.finalizeSession(handle);
     assert.equal(finalized.closureVerified, true);
     const webmEvidence = await evidence.get(job.teamId, job.runId, WEB_RECORDING_FILE);
@@ -913,6 +916,7 @@ test('plain-language slice', async ({ app, browser }) => {
     assert.match(consoleText, /midscene-step3-clicked/);
     assert.match(networkText, /\/page/);
   } finally {
+    await e2eRunner?.closeAll().catch(() => {});
     await manager.sweepSession('run-66666666-6666-6666-6666-666666666666').catch(() => {});
     server.close();
     rmSync(workDir, { recursive: true, force: true });
@@ -1059,6 +1063,227 @@ test('LocalChromiumSessionManager + MidsceneStepRunner preserve real Chromium co
     assert.match(new TextDecoder().decode(networkEvidence.bytes), /network\.request/);
   } finally {
     await manager.sweepSession('run-55555555-5555-5555-5555-555555555555').catch(() => {});
+    server.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('Bug 2: MidsceneStepRunner tolerates missing PR check evidence owner on synthetic Discovery turns', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'qa-midscene-missing-owner-'));
+  let fallbackFrames = 0;
+  const fakePage = {
+    url: () => 'https://example.com/',
+    isClosed: () => false,
+    screenshot: async () => Buffer.from('fake-png-bytes'),
+    goto: async () => null,
+    waitForLoadState: async () => {},
+    evaluate: async () => undefined,
+  };
+  const failingEvidence = {
+    put: async () => {
+      throw new Error('PR check evidence owner not found');
+    },
+    get: async () => null,
+    list: async () => [],
+  };
+  const runner = new MidsceneStepRunner({
+    endpointResolver: {
+      resolveEndpoint: () => ({ cdpEndpoint: 'ws://127.0.0.1:9999/devtools/browser/fake' }),
+    },
+    launcher: {
+      connectOverCDP: async () => ({
+        contexts: () => [{ pages: () => [fakePage], newPage: async () => fakePage }],
+        close: async () => {},
+      }) as never,
+    },
+    createAgent: () => ({
+      aiAct: async () => {},
+      aiAssert: async () => {},
+      destroy: async () => {},
+    }),
+    evidence: failingEvidence as never,
+    env: {
+      MIDSCENE_MODEL_API_KEY: 'local',
+      MIDSCENE_MODEL_NAME: 'qwen2.5-vl',
+      MIDSCENE_MODEL_BASE_URL: 'http://127.0.0.1:11434/v1',
+    },
+    recordFallbackFrame: () => {
+      fallbackFrames += 1;
+    },
+  });
+  try {
+    const summary = await runner.runStep({
+      session: {
+        sessionId: 'sess-missing-owner',
+        leaseId: 'lease-1',
+        runId: 'exp-synthetic-1',
+        teamId: 'wsp-1',
+        lane: 'real',
+        stickyTaskQueue: 'qaarmy-session-w1',
+        endpointRef: 'local-chromium:lease-1',
+        targetOrigin: 'https://example.com',
+        viewport: { width: 1280, height: 720 },
+        recordingStartEpochMs: Date.now() - 1000,
+        expiresAtEpochMs: Date.now() + 60_000,
+      },
+      job: {
+        runId: 'exp-synthetic-1',
+        teamId: 'wsp-1',
+        targetUrl: 'https://example.com/',
+        steps: [{ type: 'act', title: 'Click Pricing' }],
+      } as never,
+      stepOrdinal: 1,
+      stepId: 'step-1',
+      step: { type: 'act', title: 'Click Pricing' },
+      attempt: 1,
+      runner: 'midscene',
+      userRef: null,
+    });
+    assert.equal(summary.status, 'PASSED');
+    assert.equal(summary.screenshotKey, undefined);
+    assert.equal(fallbackFrames, 1, 'fallback frame must still be recorded even when evidence owner row is absent');
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('Bug 4: findPrimaryReportStep picks terminal ASSERTION_FAILED over earlier caught waitFor POLICY_DENIED', () => {
+  const report = {
+    schemaVersion: '1',
+    run: {
+      status: 'failed',
+      errors: [],
+      results: [
+        {
+          kind: 'test',
+          selected: true,
+          status: 'failed',
+          attempts: [
+            {
+              status: 'failed',
+              steps: [
+                {
+                  id: 's1',
+                  index: 1,
+                  kind: 'agent',
+                  api: 'agent.waitFor',
+                  label: 'waitFor',
+                  status: 'failed',
+                  error: { code: 'POLICY_DENIED', message: 'pixel evidence is unavailable (UNSUPPORTED_CAPABILITY)' },
+                },
+                {
+                  id: 's2',
+                  index: 2,
+                  kind: 'agent',
+                  api: 'agent.assert',
+                  label: 'assert',
+                  status: 'failed',
+                  error: { code: 'ASSERTION_FAILED', message: 'Modal text not visible' },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const primary = findPrimaryReportStep(report as never);
+  assert.equal(primary?.id, 's2');
+  assert.deepEqual(
+    classifyE2eStepFailure({
+      stepType: 'assert',
+      reportStatus: primary?.status,
+      verdict: 'FAILED',
+      error: primary?.error,
+    }),
+    { status: 'FAILED', failureCode: 'ASSERTION_FAILED', reason: 'Modal text not visible' },
+  );
+});
+
+test('Bug 3: Persistent E2eStepRunner preserves in-page modal DOM state across steps without about:blank reload', async () => {
+  const workflowPkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const workDir = mkdtempSync(join(tmpdir(), 'qa-persistent-e2e-modal-'));
+  const server = createServer((req, res) => {
+    if (req.url === '/modal-page') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Modal Persistence Check</title></head>
+  <body>
+    <button id="open-modal" onclick="const d=document.createElement('div');d.id='case-modal';d.textContent='TRMS Modal Alive';document.body.appendChild(d);">Open Modal</button>
+  </body>
+</html>`);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
+  const port = (server.address() as { port: number }).port;
+  const origin = `http://127.0.0.1:${port}`;
+  const evidence = new MemoryEvidenceStore();
+  const manager = new LocalChromiumSessionManager({
+    workDir,
+    evidence,
+    workerId: 'test-persistent-modal',
+  });
+  const runner = new E2eStepRunner({
+    e2eRoot: workflowPkgRoot,
+    projectDir: join(workflowPkgRoot, 'e2e', 'web'),
+    workDir,
+    endpointResolver: manager,
+    getLivePage: (id) => manager.getLivePage(id),
+    evidence,
+    persistentServer: true,
+    stepTimeoutMs: 30_000,
+  });
+  const job = {
+    runId: 'run-modal-persist-0001',
+    teamId: 'wsp-modal',
+    testId: 'tst-modal',
+    platform: 'web' as const,
+    targetUrl: `${origin}/modal-page`,
+    steps: [
+      { type: 'act' as const, title: 'Open modal', selector: '#open-modal' },
+      { type: 'assert' as const, title: 'Verify modal persists', selector: '#case-modal' },
+    ],
+  };
+  let handle: SessionHandle | undefined;
+  try {
+    handle = await manager.openSession({ job: job as never, lane: 'real', attemptId: 'a1' });
+    const step1 = await runner.runStep({
+      session: handle,
+      job: job as never,
+      stepOrdinal: 1,
+      stepId: 'step-1',
+      step: job.steps[0]!,
+      attempt: 1,
+      runner: 'e2e',
+      userRef: null,
+    });
+    assert.equal(step1.status, 'PASSED', `step 1 failed: ${step1.reason}`);
+
+    const step2 = await runner.runStep({
+      session: handle,
+      job: job as never,
+      stepOrdinal: 2,
+      stepId: 'step-2',
+      step: job.steps[1]!,
+      attempt: 1,
+      runner: 'e2e',
+      userRef: null,
+    });
+    assert.equal(step2.status, 'PASSED', `step 2 failed (modal lost!): ${step2.reason}`);
+
+    const liveText = await manager.getLivePage(handle.sessionId)?.evaluate(() => document.getElementById('case-modal')?.textContent ?? '');
+    assert.equal(liveText, 'TRMS Modal Alive');
+  } finally {
+    if (handle) {
+      await runner.closeSession(handle.sessionId).catch(() => {});
+      await manager.finalizeSession(handle).catch(() => {});
+    } else {
+      await runner.closeAll().catch(() => {});
+    }
     server.close();
     rmSync(workDir, { recursive: true, force: true });
   }

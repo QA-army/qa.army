@@ -1065,9 +1065,16 @@ export class MidsceneStepRunner implements StepRunnerPort {
         const rawShot = await page.screenshot({ type: 'png' }).catch(() => null);
         if (!rawShot) return undefined;
         const key = `step-${stepOrdinal}-a${attempt}-${suffix}.png`;
-        await this.#o.evidence.put(job.teamId, job.runId, key, rawShot, { mediaType: 'image/png' });
         this.#o.recordFallbackFrame?.(session.sessionId, rawShot);
-        return key;
+        try {
+          await this.#o.evidence.put(job.teamId, job.runId, key, rawShot, { mediaType: 'image/png' });
+          return key;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Synthetic DiscoveryRunWorkflow explore turns may run without a prcheck_run_records owner row.
+          if (/PR check evidence owner not found/i.test(msg)) return undefined;
+          throw err;
+        }
       };
 
       const ensureLoadedIfBlank = async () => {

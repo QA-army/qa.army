@@ -403,7 +403,7 @@ async function withActivityHeartbeat<T>(
 
 function createTurnLoopDiscoveryActivities(deps: {
   readonly sessionManager: LocalChromiumSessionManager;
-  readonly e2eStepRunner: StepRunnerPort;
+  readonly e2eStepRunner: StepRunnerPort & { closeSession?: (sessionId: string) => Promise<void> };
   readonly midsceneStepRunner: StepRunnerPort;
   readonly evidence: EvidenceStore;
   readonly legacyRelease: DiscoveryActivities['releaseExploreSession'];
@@ -621,6 +621,7 @@ function createTurnLoopDiscoveryActivities(deps: {
     async releaseExploreSession(input): Promise<void> {
       return withActivityHeartbeat('release-explore-session', async (rt) => {
         if (input.session) {
+          await e2eStepRunner.closeSession?.(input.session.sessionId).catch(() => {});
           const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
           try {
             await sessionManager.finalizeSession(input.session, { status, signal: rt.signal });
@@ -827,7 +828,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     midsceneEngineName = midsceneEngine.name;
 
     let stepSessions: ActivityDeps['stepSessions'] | undefined;
-    let e2eStepRunner: StepRunnerPort | undefined;
+    let e2eStepRunner: (StepRunnerPort & { closeSession?: (sessionId: string) => Promise<void> }) | undefined;
     let midsceneStepRunner: StepRunnerPort | undefined;
     const localSlotCap =
       farm instanceof HybridBrowserFarm
@@ -872,6 +873,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           env: options.env,
           ...(resolveUser ? { user: resolveUser } : {}),
           spawn: pgidRecordingSpawn(spawnRunner),
+          persistentServer: true,
           recordFallbackFrame: (id, png) => activeSessionManager.recordFallbackFrame(id, png),
         });
       midsceneStepRunner =
@@ -916,10 +918,12 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         },
         async finalize(input, ctx) {
           ctx.heartbeat(`finalizing local Chromium session ${input.session.sessionId}`);
+          await activeE2eRunner.closeSession?.(input.session.sessionId).catch(() => {});
           const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
           return activeSessionManager.finalizeSession(input.session, { status, signal: ctx.signal });
         },
         async sweepSession(session) {
+          await activeE2eRunner.closeSession?.(session.sessionId).catch(() => {});
           await activeSessionManager.sweepSession(session.sessionId);
           await activeSessionManager.sweepSession(session.runId);
         },

@@ -27,8 +27,10 @@
 // A setup step that fails is noted in SETUP_FAILED_FILE beside the report, as on e2e/mobile: the worker
 // then reports a setup failure, retried and Grey, never a product failure.
 import { test } from '@e2e-dev/web';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
@@ -724,6 +726,110 @@ if (plan && plan.stepHandoff) {
         : plan.steps;
       const steps = activeSteps.map((rawStep) => ({ ...rawStep, title: resolveHandoffText(rawStep.title, handoff.outputs) }));
       await executePlanSteps(steps, { app, agent, browser }, plan);
+    },
+  );
+} else if (process.env.QAARMY_STEP_SERVER_SOCKET) {
+  const socketPath = process.env.QAARMY_STEP_SERVER_SOCKET;
+  test(
+    `plain-language step-server ${plan?.key ?? 'session'}`,
+    { tags: ['workspace', 'plain-language', 'web'], timeout: Number(process.env.QAARMY_JOURNEY_TIMEOUT_MS ?? 900_000) },
+    async ({ app, agent, browser }) => {
+      const pre = await attachRunCapture(browser, plan?.projectId, { sensorOnly: true });
+      let attached: Awaited<ReturnType<typeof attachRunCapture>> | undefined;
+      let openedOnce = false;
+      try { unlinkSync(socketPath); } catch { /* ignore */ }
+      let resolveDone!: () => void;
+      const done = new Promise<void>((res) => { resolveDone = res; });
+      let chain: Promise<void> = Promise.resolve();
+
+      const server = createServer((conn) => {
+        const rl = createInterface({ input: conn, crlfDelay: Infinity });
+        rl.on('line', (line) => {
+          if (!line.trim()) return;
+          chain = chain.then(async () => {
+            let msg: {
+              cmd?: string;
+              id?: string;
+              stepOrdinal?: number;
+              step?: PlainStep;
+              isLastStep?: boolean;
+            };
+            try {
+              msg = JSON.parse(line) as typeof msg;
+            } catch {
+              conn.write(`${JSON.stringify({ ok: false, errorCode: 'INVALID_REQUEST', errorMessage: 'Invalid JSON command' })}\n`);
+              return;
+            }
+            if (msg.cmd === 'close') {
+              conn.write(`${JSON.stringify({ id: msg.id, ok: true })}\n`);
+              server.close();
+              resolveDone();
+              return;
+            }
+            if (msg.cmd !== 'step' || !msg.step) {
+              conn.write(`${JSON.stringify({ id: msg.id, ok: false, errorCode: 'INVALID_REQUEST', errorMessage: 'Expected step or close command' })}\n`);
+              return;
+            }
+            const step = msg.step;
+            const started = Date.now();
+            try {
+              if (!openedOnce) {
+                const firstOpensDirectly =
+                  step.type === 'act' && Boolean(parseRelativeNavigationStep(step.title));
+                if (!firstOpensDirectly) {
+                  await app.open();
+                }
+                attached = await attachRunCapture(browser, plan?.projectId, { existingSensor: pre.sensor });
+                openedOnce = true;
+              }
+              const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
+              const label = `${msg.stepOrdinal ?? 1}-${words}`;
+              await runStep(step, { app, agent, browser }, label);
+              if (step.type === 'login' || (msg.isLastStep === true && step.type === 'act' && !step.selector)) {
+                await settledOnWeb(agent, outcome(step), true);
+              }
+              const observedUrl = await resolveCurrentPageUrl(browser);
+              conn.write(`${JSON.stringify({
+                id: msg.id,
+                ok: true,
+                observedUrl: observedUrl ?? null,
+                durationMs: Math.max(0, Date.now() - started),
+              })}\n`);
+            } catch (err) {
+              const e = err as { code?: unknown; message?: unknown; name?: unknown };
+              const errorCode = typeof e?.code === 'string' && e.code.trim() ? e.code.trim() : undefined;
+              const errorMessage = err instanceof Error ? err.message : String(err);
+              const observedUrl = await resolveCurrentPageUrl(browser).catch(() => undefined);
+              conn.write(`${JSON.stringify({
+                id: msg.id,
+                ok: false,
+                ...(errorCode ? { errorCode } : {}),
+                errorMessage,
+                observedUrl: observedUrl ?? null,
+                durationMs: Math.max(0, Date.now() - started),
+              })}\n`);
+            }
+          }).catch(() => {});
+        });
+      });
+
+      await new Promise<void>((res, rej) => {
+        server.once('error', rej);
+        server.listen(socketPath, () => {
+          try { chmodSync(socketPath, 0o600); } catch { /* ignore */ }
+          res();
+        });
+      });
+      process.stderr.write('qaarmy:step-server-ready\n');
+      try {
+        await done;
+        await chain;
+      } finally {
+        server.close();
+        try { unlinkSync(socketPath); } catch { /* ignore */ }
+        if (attached) await attached.liveFrames.stop().catch(() => {});
+        pre.sensor.flushToOutputDir();
+      }
     },
   );
 } else if (plan) {
