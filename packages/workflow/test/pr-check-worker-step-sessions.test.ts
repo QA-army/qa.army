@@ -41,6 +41,7 @@ import {
 interface CapturedWorkerDef {
   readonly taskQueue: string;
   readonly activities: Record<string, (...args: unknown[]) => Promise<unknown>>;
+  readonly maxConcurrentActivityTaskExecutions?: number;
   shutdownCalled: boolean;
   runResolved: boolean;
 }
@@ -84,6 +85,7 @@ function makeFakeTemporalHarness() {
   const createWorker = (async (opts: {
     taskQueue: string;
     activities?: Record<string, (...args: unknown[]) => Promise<unknown>>;
+    maxConcurrentActivityTaskExecutions?: number;
   }) => {
     let resolveRun!: () => void;
     const runPromise = new Promise<void>((resolve) => {
@@ -92,6 +94,9 @@ function makeFakeTemporalHarness() {
     const captured: CapturedWorkerDef = {
       taskQueue: opts.taskQueue,
       activities: opts.activities ?? {},
+      ...(opts.maxConcurrentActivityTaskExecutions !== undefined
+        ? { maxConcurrentActivityTaskExecutions: opts.maxConcurrentActivityTaskExecutions }
+        : {}),
       shutdownCalled: false,
       runResolved: false,
     };
@@ -201,11 +206,24 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
     const harness = makeFakeTemporalHarness();
     const { manager, setPageState, getReleasedCount } = makeFakeSessionManager(workDir, evidence, 'host-ec2-1');
 
-    const runnerCalls: Array<{ runner: 'e2e' | 'midscene'; stepId: string; attempt: number }> = [];
+    const runnerCalls: Array<{
+      runner: 'e2e' | 'midscene';
+      stepId: string;
+      attempt: number;
+      hasSignal: boolean;
+      hasOnProgress: boolean;
+    }> = [];
     const makeStubRunner = (kind: 'e2e' | 'midscene'): StepRunnerPort => ({
       runner: kind,
-      async runStep(input: StepAttemptInput): Promise<StepAttemptSummary> {
-        runnerCalls.push({ runner: kind, stepId: input.stepId, attempt: input.attempt });
+      async runStep(input: StepAttemptInput, ctx): Promise<StepAttemptSummary> {
+        runnerCalls.push({
+          runner: kind,
+          stepId: input.stepId,
+          attempt: input.attempt,
+          hasSignal: ctx?.signal instanceof AbortSignal,
+          hasOnProgress: typeof ctx?.onProgress === 'function',
+        });
+        ctx?.onProgress?.(`stub ${kind} progress`);
         return {
           stepId: input.stepId,
           stepOrdinal: input.stepOrdinal,
@@ -251,6 +269,8 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
       },
       temporal: { address: '127.0.0.1:7233', namespace: 'default' },
       workDir,
+      deviceSlots: 25,
+      localSlots: 2,
       env: {
         QA_ARMY_STEP_LEVEL_EXECUTION: 'on',
         QA_ARMY_DB: join(workDir, 'runs.db'),
@@ -279,11 +299,15 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
     assert.equal(typeof controlWorker.activities.decideNextExploreStepActivity, 'function');
     assert.equal(typeof controlWorker.activities.compileAndPersistDiscoveryArtifacts, 'function');
 
-    // 2. Verify DEVICE_QUEUE, MIDSCENE_QUEUE, SOLDIER_QUEUE, and sticky worker register step-level & turn-loop activities.
+    // 2. Verify RUNS_QUEUE, DEVICE_QUEUE, MIDSCENE_QUEUE, SOLDIER_QUEUE, and sticky worker register step-level & turn-loop activities.
+    const runsWorker = byQueue.get(RUNS_QUEUE)!;
     const deviceWorker = byQueue.get(DEVICE_QUEUE)!;
     const midsceneWorker = byQueue.get(MIDSCENE_QUEUE)!;
     const soldierWorker = byQueue.get(SOLDIER_QUEUE)!;
     const stickyWorker = byQueue.get('qaarmy-session-host-ec2-1')!;
+    assert.equal(typeof runsWorker.activities.sweepSessionActivity, 'function', 'RUNS_QUEUE must register sweepSessionActivity for crash-recovery sweeps');
+    assert.equal(deviceWorker.maxConcurrentActivityTaskExecutions, 25);
+    assert.equal(stickyWorker.maxConcurrentActivityTaskExecutions, 2, 'sticky worker concurrency must be capped at localSlots (not deviceSlots=25)');
     assert.equal(typeof deviceWorker.activities.acquireSessionActivity, 'function');
     assert.equal(typeof deviceWorker.activities.runStepActivity, 'function');
     assert.equal(typeof deviceWorker.activities.finalizeSessionActivity, 'function');
@@ -345,8 +369,8 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
       userRef: null,
     });
     assert.deepEqual(runnerCalls, [
-      { runner: 'e2e', stepId: 'stp_01', attempt: 1 },
-      { runner: 'midscene', stepId: 'stp_01', attempt: 2 },
+      { runner: 'e2e', stepId: 'stp_01', attempt: 1, hasSignal: true, hasOnProgress: true },
+      { runner: 'midscene', stepId: 'stp_01', attempt: 2, hasSignal: true, hasOnProgress: true },
     ]);
 
     // 4. Exercise Wave 3 Discovery turn loop activities: acquire -> observe -> decide -> execute -> compile.
@@ -401,6 +425,41 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
     assert.equal(turnResult.status, 'PASSED');
     assert.equal(turnResult.runner, 'midscene');
     assert.equal(turnResult.sameOrigin, true);
+    const exploreRunnerCall = runnerCalls.at(-1);
+    assert.equal(exploreRunnerCall?.stepId, 'explore-turn-1');
+    assert.equal(exploreRunnerCall?.hasSignal, true, 'executeExploreStepActivity must pass cancellationSignal to StepRunnerPort');
+    assert.equal(exploreRunnerCall?.hasOnProgress, true, 'executeExploreStepActivity must pass onProgress heartbeat hook to StepRunnerPort');
+
+    // 4b. Verify localSlots=2 cap prevents OOM by spilling burst runs cleanly to fallback pools.
+    assert.equal(manager.activeSessionCount(), 2);
+    await assert.rejects(
+      () =>
+        deviceWorker.activities.acquireSessionActivity!({
+          teamId: job.teamId,
+          runId: 'run-burst-3',
+          job: { ...job, runId: 'run-burst-3' },
+          lane: 'real',
+          attempt: 1,
+          userRef: null,
+        }),
+      (err: unknown) => {
+        const details = (err as { details?: Array<{ code?: string }> }).details;
+        return details?.[0]?.code === 'STEP_SESSION_UNAVAILABLE';
+      },
+      '3rd concurrent acquireSessionActivity beyond localSlots=2 must reject with STEP_SESSION_UNAVAILABLE to spill cleanly to ODR',
+    );
+    await assert.rejects(
+      () =>
+        soldierWorker.activities.acquireExploreSessionHandle!({
+          ...discoveryInput,
+          exploreRunId: 'exp-burst-3',
+        }),
+      (err: unknown) => {
+        const details = (err as { details?: Array<{ code?: string }> }).details;
+        return details?.[0]?.code === 'DISCOVERY_TURN_LOOP_UNAVAILABLE';
+      },
+      '3rd concurrent acquireExploreSessionHandle beyond localSlots=2 must reject with DISCOVERY_TURN_LOOP_UNAVAILABLE',
+    );
 
     const compiled = (await controlWorker.activities.compileAndPersistDiscoveryArtifacts!({
       exploreRunId: discoveryInput.exploreRunId,
@@ -477,6 +536,7 @@ test('createPrCheckWorker falls back cleanly to monolithic queues with no sticky
 
     assert.equal(byQueue.get(CONTROL_QUEUE)!.activities.decideNextExploreStepActivity, undefined);
     assert.equal(byQueue.get(CONTROL_QUEUE)!.activities.compileAndPersistDiscoveryArtifacts, undefined);
+    assert.equal(byQueue.get(RUNS_QUEUE)!.activities.sweepSessionActivity, undefined);
     assert.equal(byQueue.get(DEVICE_QUEUE)!.activities.acquireSessionActivity, undefined);
     assert.equal(byQueue.get(DEVICE_QUEUE)!.activities.runStepActivity, undefined);
     assert.equal(byQueue.get(MIDSCENE_QUEUE)!.activities.runStepActivity, undefined);

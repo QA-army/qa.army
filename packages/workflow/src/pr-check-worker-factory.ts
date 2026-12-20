@@ -20,9 +20,14 @@ import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promi
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ApplicationFailure, Context } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import type { DeviceFarm } from './devices/farm.ts';
-import { HybridBrowserFarm } from './devices/hybrid-browser/farm.ts';
+import {
+  HybridBrowserFarm,
+  resolveLocalBrowserSlots,
+  resolveOdrPoolsFromEnv,
+} from './devices/hybrid-browser/farm.ts';
 import { pgidRecordingSpawn, previewBuild, type PreviewHeaderResolver } from './devices/local-chromium/farm.ts';
 import { LocalChromiumSessionManager } from './devices/local-chromium/session-manager.ts';
 import { compileExploreTests } from './runs/e2e/compile-explore-tests.ts';
@@ -56,6 +61,7 @@ import type { ScoutCoordinatorActivities } from './temporal/scout-coordinator.ts
 import {
   CONTROL_QUEUE,
   DEVICE_QUEUE,
+  ENGINE_FAILURE,
   MIDSCENE_QUEUE,
   RUNS_QUEUE,
   SOLDIER_QUEUE,
@@ -363,201 +369,268 @@ function makeSyntheticExploreRunJob(run: DiscoveryRunInput, targetUrl: string, t
   };
 }
 
+const DEFAULT_ACTIVITY_HEARTBEAT_MS = 5_000;
+
+interface DiscoveryActivityRuntime {
+  readonly signal: AbortSignal;
+  readonly heartbeat: (details?: unknown) => void;
+}
+
+async function withActivityHeartbeat<T>(
+  stage: string,
+  fn: (rt: DiscoveryActivityRuntime) => Promise<T>,
+  intervalMs: number = DEFAULT_ACTIVITY_HEARTBEAT_MS,
+): Promise<T> {
+  let signal: AbortSignal;
+  let heartbeat: (details?: unknown) => void;
+  try {
+    const ctx = Context.current();
+    signal = ctx.cancellationSignal;
+    heartbeat = (details?: unknown) => ctx.heartbeat(details);
+  } catch {
+    signal = new AbortController().signal;
+    heartbeat = () => {};
+  }
+  heartbeat({ stage });
+  const beat = setInterval(() => heartbeat({ stage }), intervalMs);
+  beat.unref?.();
+  try {
+    return await fn({ signal, heartbeat });
+  } finally {
+    clearInterval(beat);
+  }
+}
+
 function createTurnLoopDiscoveryActivities(deps: {
   readonly sessionManager: LocalChromiumSessionManager;
   readonly e2eStepRunner: StepRunnerPort;
   readonly midsceneStepRunner: StepRunnerPort;
   readonly evidence: EvidenceStore;
   readonly legacyRelease: DiscoveryActivities['releaseExploreSession'];
+  readonly tryReserveLocalSlot: () => (() => void) | null;
 }): Pick<
   DiscoveryActivities,
   'acquireExploreSessionHandle' | 'observeScreenActivity' | 'executeExploreStepActivity' | 'releaseExploreSession'
 > {
-  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease } = deps;
+  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease, tryReserveLocalSlot } = deps;
 
   return {
     async acquireExploreSessionHandle(input: DiscoveryRunInput): Promise<SessionHandle> {
-      const startUrl = resolveExploreStartUrl(input.targetUrl, input.startRoute);
-      const job = makeSyntheticExploreRunJob(input, startUrl, 'Open start route', `Open ${startUrl}`);
-      const handle = await sessionManager.openSession({
-        job,
-        lane: 'real',
-        attemptId: `explore-${input.exploreRunId}`,
+      return withActivityHeartbeat('acquire-explore-session', async (rt) => {
+        rt.signal.throwIfAborted();
+        const releaseOpening = tryReserveLocalSlot();
+        if (!releaseOpening) {
+          const runErr = {
+            code: 'DISCOVERY_TURN_LOOP_UNAVAILABLE',
+            message: 'All local Chromium session slots are busy; spilling discovery run to fallback pool.',
+            stage: 'dispatch',
+            retryable: false,
+          };
+          throw ApplicationFailure.create({
+            type: ENGINE_FAILURE,
+            message: runErr.message,
+            details: [runErr],
+            nonRetryable: true,
+          });
+        }
+        try {
+          const startUrl = resolveExploreStartUrl(input.targetUrl, input.startRoute);
+          const job = makeSyntheticExploreRunJob(input, startUrl, 'Open start route', `Open ${startUrl}`);
+          const handle = await sessionManager.openSession({
+            job,
+            lane: 'real',
+            attemptId: `explore-${input.exploreRunId}`,
+          });
+          rt.heartbeat({ stage: 'acquire-explore-session', sessionId: handle.sessionId });
+          const livePage = sessionManager.getLivePage(handle.sessionId);
+          if (livePage && typeof livePage.goto === 'function') {
+            await livePage.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+          }
+          return handle;
+        } finally {
+          releaseOpening();
+        }
       });
-      const livePage = sessionManager.getLivePage(handle.sessionId);
-      if (livePage && typeof livePage.goto === 'function') {
-        await livePage.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-      }
-      return handle;
     },
 
     async observeScreenActivity(input: ObserveScreenInput): Promise<ExploreObservationRef> {
-      const livePage = sessionManager.getLivePage(input.session.sessionId);
-      if (!livePage) {
-        throw new EngineError(
-          'SESSION_PAGE_UNAVAILABLE',
-          `Live page unavailable for discovery session "${input.session.sessionId}"`,
-          { stage: 'execute', retryable: true },
-        );
-      }
-      const rawUrl = typeof livePage.url === 'function' ? livePage.url() : input.session.targetOrigin;
-      const { observedUrl, observedOrigin, routePath, sameOrigin } = normalizeUrlOriginAndRoute(rawUrl, input.targetOrigin);
-
-      const pageMeta = await livePage
-        .evaluate(() => {
-          const doc = (globalThis as unknown as {
-            document?: {
-              title?: string;
-              querySelectorAll?: (selector: string) => Iterable<{
-                tagName?: string;
-                textContent?: string | null;
-                getAttribute?: (name: string) => string | null;
-              }>;
-            };
-          }).document;
-          const title = typeof doc?.title === 'string' ? doc.title.trim().slice(0, 160) : '';
-          let hasCanvasOrWebGL = false;
-          const interactive: string[] = [];
-          try {
-            if (doc?.querySelectorAll) {
-              for (const _canvas of doc.querySelectorAll('canvas')) {
-                hasCanvasOrWebGL = true;
-                break;
-              }
-              for (const el of doc.querySelectorAll('a[href], button, [role="button"], input, select, textarea')) {
-                if (interactive.length >= 25) break;
-                const tag = (el.tagName ?? '').toLowerCase();
-                const label = (el.getAttribute?.('aria-label') || el.textContent || el.getAttribute?.('placeholder') || el.getAttribute?.('href') || '')
-                  .replace(/\s+/g, ' ')
-                  .trim()
-                  .slice(0, 60);
-                if (label) interactive.push(`${tag}:${label}`);
-              }
-            }
-          } catch {
-            // Best-effort DOM summary.
-          }
-          return {
-            pageTitle: title || undefined,
-            hasCanvasOrWebGL,
-            interactiveSummary: interactive.join(' | ').slice(0, 1_500) || undefined,
-          };
-        })
-        .catch(() => ({ pageTitle: undefined, hasCanvasOrWebGL: false, interactiveSummary: undefined }));
-
-      let screenshotKey: string | undefined;
-      if (typeof livePage.screenshot === 'function') {
-        const png = await livePage.screenshot({ type: 'png' }).catch(() => null);
-        if (png && png.byteLength > 0) {
-          const key = `explore-turn-${input.turn}.png`;
-          const runId = input.runId ?? input.exploreRunId;
-          await evidence
-            .put(input.workspaceId, runId, key, png, { mediaType: 'image/png' })
-            .then(() => {
-              screenshotKey = key;
-            })
-            .catch(() => {});
-          sessionManager.recordFallbackFrame(input.session.sessionId, png);
+      return withActivityHeartbeat('observe-screen', async (rt) => {
+        rt.signal.throwIfAborted();
+        const livePage = sessionManager.getLivePage(input.session.sessionId);
+        if (!livePage) {
+          throw new EngineError(
+            'SESSION_PAGE_UNAVAILABLE',
+            `Live page unavailable for discovery session "${input.session.sessionId}"`,
+            { stage: 'execute', retryable: true },
+          );
         }
-      }
+        const rawUrl = typeof livePage.url === 'function' ? livePage.url() : input.session.targetOrigin;
+        const { observedUrl, observedOrigin, routePath, sameOrigin } = normalizeUrlOriginAndRoute(rawUrl, input.targetOrigin);
 
-      const nowMs = Date.now();
-      return {
-        turn: input.turn,
-        observedUrl,
-        observedOrigin,
-        routePath,
-        sameOrigin,
-        ...(pageMeta.pageTitle ? { pageTitle: pageMeta.pageTitle } : {}),
-        ...(screenshotKey ? { screenshotKey } : {}),
-        ...(pageMeta.interactiveSummary ? { interactiveSummary: pageMeta.interactiveSummary } : {}),
-        hasCanvasOrWebGL: pageMeta.hasCanvasOrWebGL,
-        replayOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, nowMs),
-        capturedAt: new Date(nowMs).toISOString(),
-      };
+        const pageMeta = await livePage
+          .evaluate(() => {
+            const doc = (globalThis as unknown as {
+              document?: {
+                title?: string;
+                querySelectorAll?: (selector: string) => Iterable<{
+                  tagName?: string;
+                  textContent?: string | null;
+                  getAttribute?: (name: string) => string | null;
+                }>;
+              };
+            }).document;
+            const title = typeof doc?.title === 'string' ? doc.title.trim().slice(0, 160) : '';
+            let hasCanvasOrWebGL = false;
+            const interactive: string[] = [];
+            try {
+              if (doc?.querySelectorAll) {
+                for (const _canvas of doc.querySelectorAll('canvas')) {
+                  hasCanvasOrWebGL = true;
+                  break;
+                }
+                for (const el of doc.querySelectorAll('a[href], button, [role="button"], input, select, textarea')) {
+                  if (interactive.length >= 25) break;
+                  const tag = (el.tagName ?? '').toLowerCase();
+                  const label = (el.getAttribute?.('aria-label') || el.textContent || el.getAttribute?.('placeholder') || el.getAttribute?.('href') || '')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .slice(0, 60);
+                  if (label) interactive.push(`${tag}:${label}`);
+                }
+              }
+            } catch {
+              // Best-effort DOM summary.
+            }
+            return {
+              pageTitle: title || undefined,
+              hasCanvasOrWebGL,
+              interactiveSummary: interactive.join(' | ').slice(0, 1_500) || undefined,
+            };
+          })
+          .catch(() => ({ pageTitle: undefined, hasCanvasOrWebGL: false, interactiveSummary: undefined }));
+
+        let screenshotKey: string | undefined;
+        if (typeof livePage.screenshot === 'function') {
+          const png = await livePage.screenshot({ type: 'png' }).catch(() => null);
+          if (png && png.byteLength > 0) {
+            const key = `explore-turn-${input.turn}.png`;
+            const runId = input.runId ?? input.exploreRunId;
+            await evidence
+              .put(input.workspaceId, runId, key, png, { mediaType: 'image/png' })
+              .then(() => {
+                screenshotKey = key;
+              })
+              .catch(() => {});
+            sessionManager.recordFallbackFrame(input.session.sessionId, png);
+          }
+        }
+
+        const nowMs = Date.now();
+        return {
+          turn: input.turn,
+          observedUrl,
+          observedOrigin,
+          routePath,
+          sameOrigin,
+          ...(pageMeta.pageTitle ? { pageTitle: pageMeta.pageTitle } : {}),
+          ...(screenshotKey ? { screenshotKey } : {}),
+          ...(pageMeta.interactiveSummary ? { interactiveSummary: pageMeta.interactiveSummary } : {}),
+          hasCanvasOrWebGL: pageMeta.hasCanvasOrWebGL,
+          replayOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, nowMs),
+          capturedAt: new Date(nowMs).toISOString(),
+        };
+      });
     },
 
     async executeExploreStepActivity(input: ExecuteExploreStepInput): Promise<ExploreTurnResult> {
-      const startedMs = Date.now();
-      const replayStartOffsetMs = replayOffsetFrom(input.session.recordingStartEpochMs, startedMs);
+      return withActivityHeartbeat('execute-explore-step', async (rt) => {
+        rt.signal.throwIfAborted();
+        const startedMs = Date.now();
+        const replayStartOffsetMs = replayOffsetFrom(input.session.recordingStartEpochMs, startedMs);
 
-      if (input.policyDenied) {
-        const returnRoute = input.targetRoute?.startsWith('/') ? input.targetRoute : '/';
-        const returnUrl = `${input.session.targetOrigin}${returnRoute}`;
-        const livePage = sessionManager.getLivePage(input.session.sessionId);
-        if (livePage && typeof livePage.goto === 'function') {
-          await livePage.goto(returnUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+        if (input.policyDenied) {
+          const returnRoute = input.targetRoute?.startsWith('/') ? input.targetRoute : '/';
+          const returnUrl = `${input.session.targetOrigin}${returnRoute}`;
+          const livePage = sessionManager.getLivePage(input.session.sessionId);
+          if (livePage && typeof livePage.goto === 'function') {
+            await livePage.goto(returnUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+          }
+          const endedMs = Date.now();
+          return {
+            turn: input.turn,
+            stepId: input.stepId,
+            runner: input.runner,
+            title: input.title,
+            instruction: input.instruction,
+            status: 'BLOCKED',
+            failureCode: 'POLICY_DENIED',
+            observedUrl: returnUrl,
+            routePath: returnRoute,
+            sameOrigin: true,
+            summary: input.policyReason ?? `Returned to ${returnUrl} after policy denial.`,
+            durationMs: Math.max(0, endedMs - startedMs),
+            modelCalls: 0,
+            replayStartOffsetMs,
+            replayEndOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, endedMs),
+            policyDenied: true,
+          };
         }
-        const endedMs = Date.now();
+
+        const job = makeSyntheticExploreRunJob(input.run, input.run.targetUrl, input.title, input.instruction);
+        const attemptInput: StepAttemptInput = {
+          session: input.session,
+          job,
+          stepOrdinal: input.turn,
+          stepId: input.stepId,
+          step: { type: 'act', title: input.instruction },
+          attempt: 1,
+          runner: input.runner,
+          userRef: null,
+        };
+        const runnerPort = input.runner === 'midscene' ? midsceneStepRunner : e2eStepRunner;
+        const summary = await runnerPort.runStep(attemptInput, {
+          signal: rt.signal,
+          onProgress: (line) => rt.heartbeat({ stage: 'execute-explore-step', turn: input.turn, progress: line }),
+        });
+
+        const livePage = sessionManager.getLivePage(input.session.sessionId);
+        const rawUrl = summary.observedUrl || (typeof livePage?.url === 'function' ? livePage.url() : input.session.targetOrigin);
+        const { observedUrl, routePath, sameOrigin } = normalizeUrlOriginAndRoute(rawUrl, input.session.targetOrigin);
+
         return {
           turn: input.turn,
           stepId: input.stepId,
           runner: input.runner,
           title: input.title,
           instruction: input.instruction,
-          status: 'BLOCKED',
-          failureCode: 'POLICY_DENIED',
-          observedUrl: returnUrl,
-          routePath: returnRoute,
-          sameOrigin: true,
-          summary: input.policyReason ?? `Returned to ${returnUrl} after policy denial.`,
-          durationMs: Math.max(0, endedMs - startedMs),
-          modelCalls: 0,
-          replayStartOffsetMs,
-          replayEndOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, endedMs),
-          policyDenied: true,
+          status: summary.status,
+          ...(summary.failureCode ? { failureCode: summary.failureCode } : {}),
+          observedUrl,
+          routePath,
+          sameOrigin,
+          ...(summary.reason ? { summary: summary.reason } : {}),
+          durationMs: summary.durationMs,
+          modelCalls: summary.modelCalls,
+          replayStartOffsetMs: summary.replayStartOffsetMs,
+          replayEndOffsetMs: summary.replayEndOffsetMs,
+          ...(summary.screenshotKey ? { screenshotKey: summary.screenshotKey } : {}),
         };
-      }
-
-      const job = makeSyntheticExploreRunJob(input.run, input.run.targetUrl, input.title, input.instruction);
-      const attemptInput: StepAttemptInput = {
-        session: input.session,
-        job,
-        stepOrdinal: input.turn,
-        stepId: input.stepId,
-        step: { type: 'act', title: input.instruction },
-        attempt: 1,
-        runner: input.runner,
-        userRef: null,
-      };
-      const runnerPort = input.runner === 'midscene' ? midsceneStepRunner : e2eStepRunner;
-      const summary = await runnerPort.runStep(attemptInput);
-
-      const livePage = sessionManager.getLivePage(input.session.sessionId);
-      const rawUrl = summary.observedUrl || (typeof livePage?.url === 'function' ? livePage.url() : input.session.targetOrigin);
-      const { observedUrl, routePath, sameOrigin } = normalizeUrlOriginAndRoute(rawUrl, input.session.targetOrigin);
-
-      return {
-        turn: input.turn,
-        stepId: input.stepId,
-        runner: input.runner,
-        title: input.title,
-        instruction: input.instruction,
-        status: summary.status,
-        ...(summary.failureCode ? { failureCode: summary.failureCode } : {}),
-        observedUrl,
-        routePath,
-        sameOrigin,
-        ...(summary.reason ? { summary: summary.reason } : {}),
-        durationMs: summary.durationMs,
-        modelCalls: summary.modelCalls,
-        replayStartOffsetMs: summary.replayStartOffsetMs,
-        replayEndOffsetMs: summary.replayEndOffsetMs,
-        ...(summary.screenshotKey ? { screenshotKey: summary.screenshotKey } : {}),
-      };
+      });
     },
 
     async releaseExploreSession(input): Promise<void> {
-      if (input.session) {
-        const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
-        try {
-          await sessionManager.finalizeSession(input.session, { status });
-        } catch {
-          await sessionManager.sweepSession(input.session.sessionId).catch(() => {});
+      return withActivityHeartbeat('release-explore-session', async (rt) => {
+        if (input.session) {
+          const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
+          try {
+            await sessionManager.finalizeSession(input.session, { status, signal: rt.signal });
+          } catch {
+            await sessionManager.sweepSession(input.session.sessionId).catch(() => {});
+          }
+          return;
         }
-        return;
-      }
-      await legacyRelease(input);
+        await legacyRelease(input);
+      });
     },
   };
 }
@@ -756,6 +829,26 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     let stepSessions: ActivityDeps['stepSessions'] | undefined;
     let e2eStepRunner: StepRunnerPort | undefined;
     let midsceneStepRunner: StepRunnerPort | undefined;
+    const localSlotCap =
+      farm instanceof HybridBrowserFarm
+        ? farm.localCapacity
+        : resolveLocalBrowserSlots(
+            { localSlots: options.localSlots, deviceSlots },
+            options.env,
+            resolveOdrPoolsFromEnv(options.env, log).length > 0,
+          );
+    let openingLocalSessions = 0;
+    const tryReserveLocalSlot = (): (() => void) | null => {
+      if (!sessionManager || localSlotCap <= 0) return null;
+      if (sessionManager.activeSessionCount() + openingLocalSessions >= localSlotCap) return null;
+      openingLocalSessions += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        openingLocalSessions = Math.max(0, openingLocalSessions - 1);
+      };
+    };
 
     if (stepLevelEnabled) {
       sessionManager =
@@ -795,12 +888,24 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
 
       stepSessions = {
         async acquire(input, ctx) {
-          ctx.heartbeat(`opening local Chromium session (${stickyQueue})`);
-          return activeSessionManager.openSession({
-            job: input.job,
-            lane: input.lane === 'mock' ? 'mock' : 'real',
-            attemptId: `step-session-${input.attempt}`,
-          });
+          const releaseOpening = tryReserveLocalSlot();
+          if (!releaseOpening) {
+            throw new EngineError(
+              'STEP_SESSION_UNAVAILABLE',
+              `All ${localSlotCap} local Chromium session slot(s) are busy; spilling run to HybridBrowserFarm spillover pool`,
+              { stage: 'dispatch', retryable: false },
+            );
+          }
+          try {
+            ctx.heartbeat(`opening local Chromium session (${stickyQueue})`);
+            return await activeSessionManager.openSession({
+              job: input.job,
+              lane: input.lane === 'mock' ? 'mock' : 'real',
+              attemptId: `step-session-${input.attempt}`,
+            });
+          } finally {
+            releaseOpening();
+          }
         },
         async runStep(input, ctx) {
           const runnerPort = input.runner === 'midscene' ? activeMidsceneRunner : activeE2eRunner;
@@ -864,11 +969,22 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
             midsceneStepRunner,
             evidence,
             legacyRelease: explore.releaseExploreSession,
+            tryReserveLocalSlot,
           })
         : null;
 
     workers.push(
-      await createWorker({ connection, namespace, taskQueue: RUNS_QUEUE, ...workflows, activities: { ...control, ...prCheck } }),
+      await createWorker({
+        connection,
+        namespace,
+        taskQueue: RUNS_QUEUE,
+        ...workflows,
+        activities: {
+          ...control,
+          ...prCheck,
+          ...(stepLevelEnabled ? { sweepSessionActivity } : {}),
+        },
+      }),
       await createWorker({
         connection,
         namespace,
@@ -937,7 +1053,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
             executeExploreStepActivity: turnLoopDiscovery.executeExploreStepActivity,
             releaseExploreSession: turnLoopDiscovery.releaseExploreSession,
           },
-          maxConcurrentActivityTaskExecutions: deviceSlots,
+          maxConcurrentActivityTaskExecutions: Math.max(1, localSlotCap),
         }),
       );
       queues.push(activeStickyQueue);
