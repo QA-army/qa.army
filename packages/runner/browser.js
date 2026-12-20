@@ -246,6 +246,7 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
       await verifyIdentity(page);
       checkIdentityOnStep = false;
     }
+    const actionWindow = await perfSensor.endActionWindow();
     const beforeSteps = session.steps().length;
     const stepStartedAt = Date.now();
     let matches;
@@ -289,6 +290,7 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
       consoleLogs,
       networkLogs,
       isProtectedAccount: Boolean(testAccount),
+      actionWindow,
     });
     const substeps = projectE2eSubsteps(step.id, recordedSteps, {
       navigatedUrl: testAccount ? undefined : safePathUrl(page.url()),

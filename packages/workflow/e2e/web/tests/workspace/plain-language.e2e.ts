@@ -293,11 +293,20 @@ async function executePlanSteps(
       // The screenshot after the step is named after it: "3-open-pricing".
       const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
       const label = `${i + 1}-${words}`;
+      const isDirectBrowserStep =
+        step.type === 'screenshot'
+        || Boolean(step.selector && (step.type === 'act' || step.type === 'assert'))
+        || (step.type === 'act' && Boolean(parseRelativeNavigationStep(step.title, process.env.QAARMY_TARGET_URL?.trim() || undefined)));
+      const isLlmOrchestrated = !isDirectBrowserStep;
       const begin = await sensor.beginStep();
+      let actionWindow: unknown;
       let stepStatus: 'passed' | 'failed' | 'error' = 'passed';
       let stepObserved = 'Completed';
       try {
         await runStep(step, { app, agent, browser }, label);
+        if (isDirectBrowserStep) {
+          actionWindow = await sensor.endActionWindow?.();
+        }
         const last = i === steps.length - 1;
         if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) {
           await settledOnWeb(agent, outcome(step), true);
@@ -317,6 +326,8 @@ async function executePlanSteps(
           observed: stepObserved,
           observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(resolvePlaywrightPage()),
           screenshotEvidenceId: label,
+          ...(actionWindow ? { actionWindow } : {}),
+          isLlmOrchestrated,
         });
         if (isAssertion && continueOnAssert) {
           softFailures.push(`Step ${i + 1} (${step.title}): ${message}`);
@@ -332,6 +343,8 @@ async function executePlanSteps(
         observed: stepObserved,
         observedUrl: sensor === NOOP_STEP_SENSOR ? undefined : await safeObservedUrl(resolvePlaywrightPage()),
         screenshotEvidenceId: label,
+        ...(actionWindow ? { actionWindow } : {}),
+        isLlmOrchestrated,
       });
       if (step.type !== 'screenshot') await app.screenshot(label);
     }

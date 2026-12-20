@@ -10,6 +10,8 @@ export const DEFAULT_PERF_MEMORY_THRESHOLDS = Object.freeze({
   inpCriticalMs: 1200,
   totalBlockingTimeMs: 600,
   stepSettleMs: 4000,
+  minBrowserInpForSettleMs: 100,
+  minBrowserTbtForSettleMs: 150,
   jsHeapUsedMb: 250,
   jsHeapCriticalMb: 500,
   retainedHeapDeltaMb: 75,
@@ -38,6 +40,75 @@ export function normalizeRoutePath(rawUrl) {
 export function computeBugFingerprint({ projectId, kind, observedUrlPath, signature }) {
   const input = `${projectId || "default"}::${kind}::${normalizeRoutePath(observedUrlPath)}::${String(signature || "unknown").slice(0, 240)}`;
   return createHash("sha256").update(input).digest("hex");
+}
+
+export function normalizeStepSignatureLabel(label) {
+  return String(label || "")
+    .toLowerCase()
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|mb|kb)\b/gi, ":dur")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
+export function computeLatencyBugFingerprint({ projectId, observedUrlPath, stepId, stepLabel, loafCulpritScript }) {
+  const stepKey = String(stepId || "").trim() || normalizeStepSignatureLabel(stepLabel) || "step";
+  const culprit = loafCulpritScript ? normalizeRoutePath(loafCulpritScript) : "main-thread";
+  return computeBugFingerprint({
+    projectId,
+    kind: "LATENCY_REGRESSION",
+    observedUrlPath,
+    signature: `${stepKey}:latency:${culprit}`,
+  });
+}
+
+const NOT_FOUND_EVIDENCE_RE =
+  /\b(?:http\s*(?:404|410)|404\s*(?:not[_\s-]*found|error)?|410\s*gone|page\s+(?:doesn't|does\s+not)\s+exist|route\s+does\s+not\s+exist)\b/i;
+
+export function isSelfInflictedNotFoundNavigation({ stepLabel, observed, networkLines = [], observedUrlPath }) {
+  const match = /^Open\s+(https?:\/\/\S+)/i.exec(String(stepLabel || "").trim());
+  if (!match) return false;
+  let pathname = "/";
+  try {
+    pathname = new URL(match[1]).pathname || "/";
+  } catch {
+    return false;
+  }
+  if (pathname === "/" && (!observedUrlPath || observedUrlPath === "/")) return false;
+  if (pathname === "/") return false;
+  const combined = [String(observed || ""), ...(Array.isArray(networkLines) ? networkLines.map(String) : [])].join("\n");
+  return NOT_FOUND_EVIDENCE_RE.test(combined);
+}
+
+export function filterBrowserPerfToActiveWindow(browserPerf, { beginPerfNow = 0, isLlmOrchestrated = false } = {}) {
+  const events = Array.isArray(browserPerf?.events) ? browserPerf.events : [];
+  const longTasks = Array.isArray(browserPerf?.longTasks) ? browserPerf.longTasks : [];
+  const loafs = Array.isArray(browserPerf?.loafs) ? browserPerf.loafs : [];
+  const shifts = Array.isArray(browserPerf?.shifts) ? browserPerf.shifts : [];
+  const navEnd = Number(browserPerf?.navEnd || 0);
+  if (!isLlmOrchestrated) {
+    return { events, longTasks, loafs, shifts, navEnd };
+  }
+  const windows = [];
+  if (navEnd > 0 && Number(beginPerfNow || 0) <= navEnd + 3000) {
+    windows.push([0, navEnd + 3000]);
+  }
+  for (const e of events) {
+    const start = Number(e?.startTime || 0);
+    const dur = Math.max(Number(e?.duration || 0), 50);
+    windows.push([Math.max(0, start - 50), start + dur + 1500]);
+  }
+  const inWindow = (ts) => {
+    const t = Number(ts || 0);
+    return windows.some(([lo, hi]) => t >= lo && t <= hi);
+  };
+  return {
+    events,
+    longTasks: longTasks.filter((l) => inWindow(l?.startTime)),
+    loafs: loafs.filter((l) => Number(l?.firstUIEventTimestamp || 0) > 0 || inWindow(l?.startTime)),
+    shifts,
+    navEnd,
+  };
 }
 
 function browserInitScript() {
@@ -81,6 +152,8 @@ function browserInitScript() {
         push(state.loafs, {
           duration: Number(e.duration || 0),
           blockingDuration: Number(e.blockingDuration || 0),
+          startTime: Number(e.startTime || 0),
+          firstUIEventTimestamp: Number(e.firstUIEventTimestamp || 0),
           culpritScript: culprit?.url || "",
         });
       }
@@ -96,11 +169,20 @@ function browserInitScript() {
     }).observe({ type: "layout-shift", buffered: false });
   } catch {}
   window.__qaArmyDrainPerf = () => {
+    let navEnd = 0;
+    try {
+      const nav = performance.getEntriesByType?.("navigation")?.[0];
+      if (nav) {
+        navEnd = Math.max(Number(nav.loadEventEnd || 0), Number(nav.domContentLoadedEventEnd || 0), Number(nav.responseEnd || 0));
+      }
+    } catch {}
     const out = {
       events: state.events.splice(0),
       longTasks: state.longTasks.splice(0),
       loafs: state.loafs.splice(0),
       shifts: state.shifts.splice(0),
+      now: typeof performance !== "undefined" && typeof performance.now === "function" ? Number(performance.now()) : 0,
+      navEnd,
     };
     return out;
   };
@@ -156,13 +238,23 @@ export function evaluateStepBugCandidates({
   };
 
   if (status === "failed") {
+    const selfInflicted404 = isSelfInflictedNotFoundNavigation({
+      stepLabel,
+      observed,
+      networkLines,
+      observedUrlPath: routePath,
+    });
     bugs.push({
       ...basePacket,
       kind: "ASSERTION_FAILED",
       category: "FUNCTIONAL",
-      severity: "P0",
-      title: `Step ${stepSequence} assertion failed: ${String(stepLabel).slice(0, 140)}`,
-      summary: String(observed || "Expected UI state did not match.").slice(0, 2000),
+      severity: selfInflicted404 ? "P3" : "P0",
+      title: selfInflicted404
+        ? `Test configuration: ${String(stepLabel).slice(0, 120)} returned HTTP 404/410`.slice(0, 240)
+        : `Step ${stepSequence} assertion failed: ${String(stepLabel).slice(0, 140)}`,
+      summary: selfInflicted404
+        ? `This Test navigated directly to an unverified start URL that returned HTTP 404/410. Update the Test's start URL rather than treating this as a product regression. (${String(observed || "").slice(0, 400)})`.slice(0, 2000)
+        : String(observed || "Expected UI state did not match.").slice(0, 2000),
       fingerprint: computeBugFingerprint({
         projectId,
         kind: "ASSERTION_FAILED",
@@ -212,22 +304,28 @@ export function evaluateStepBugCandidates({
   const inp = Number(performance?.inpMs ?? 0);
   const tbt = Number(performance?.totalBlockingTimeMs ?? 0);
   const settle = Number(performance?.stepSettleMs ?? 0);
-  const baselineBreach = typeof baselineMedianInpMs === "number" && baselineMedianInpMs > 20 && inp >= baselineMedianInpMs * t.baselineMultiplier;
-  if (inp > t.inpMs || tbt > t.totalBlockingTimeMs || settle > t.stepSettleMs || baselineBreach) {
-    const severe = inp > t.inpCriticalMs || tbt > 1500 || settle > 8000;
+  const inpBreach = inp > t.inpMs;
+  const tbtBreach = tbt > t.totalBlockingTimeMs;
+  const settleWithBrowserLatency =
+    settle > t.stepSettleMs && (inp >= t.minBrowserInpForSettleMs || tbt >= t.minBrowserTbtForSettleMs);
+  const baselineBreach =
+    typeof baselineMedianInpMs === "number" && baselineMedianInpMs > 20 && inp > 0 && inp >= baselineMedianInpMs * t.baselineMultiplier;
+  if (inpBreach || tbtBreach || settleWithBrowserLatency || baselineBreach) {
+    const severe = inp > t.inpCriticalMs || tbt > 1500;
     const culprit = performance?.loafCulpritScript ? ` (${performance.loafCulpritScript})` : "";
     bugs.push({
       ...basePacket,
       kind: "LATENCY_REGRESSION",
       category: "LATENCY_CPU",
       severity: severe ? "P1" : "P2",
-      title: `Latency / CPU stall in Step ${stepSequence}: INP ${Math.round(inp)}ms, TBT ${Math.round(tbt)}ms${culprit}`.slice(0, 240),
+      title: `Latency / CPU stall on ${routePath}: ${String(stepLabel || `Step ${stepSequence}`).slice(0, 120)}${culprit}`.slice(0, 240),
       summary: `Interaction took ${Math.round(settle)}ms to settle (INP ${Math.round(inp)}ms, blocking ${Math.round(tbt)}ms).`.slice(0, 2000),
-      fingerprint: computeBugFingerprint({
+      fingerprint: computeLatencyBugFingerprint({
         projectId,
-        kind: "LATENCY_REGRESSION",
         observedUrlPath: routePath,
-        signature: `${stepId || stepLabel}:${performance?.slowestRequest?.path || performance?.loafCulpritScript || "main-thread"}`,
+        stepId,
+        stepLabel,
+        loafCulpritScript: performance?.loafCulpritScript,
       }),
     });
   }
@@ -248,7 +346,7 @@ export function evaluateStepBugCandidates({
         projectId,
         kind: "MEMORY_REGRESSION",
         observedUrlPath: routePath,
-        signature: `${stepId || stepLabel}:heap_dom`,
+        signature: `${stepId || normalizeStepSignatureLabel(stepLabel)}:memory`,
       }),
     });
   }
@@ -302,13 +400,13 @@ export async function attachPerfMemorySensor({ context, getPage, redactText, saf
     }
   };
   const drainPage = async (page) => {
-    if (!page?.evaluate) return { events: [], longTasks: [], loafs: [], shifts: [] };
+    if (!page?.evaluate) return { events: [], longTasks: [], loafs: [], shifts: [], now: 0, navEnd: 0 };
     try {
       await page.evaluate(browserInitScript);
       const drained = await page.evaluate(() => (typeof window.__qaArmyDrainPerf === "function" ? window.__qaArmyDrainPerf() : null));
-      return drained || { events: [], longTasks: [], loafs: [], shifts: [] };
+      return drained || { events: [], longTasks: [], loafs: [], shifts: [], now: 0, navEnd: 0 };
     } catch {
-      return { events: [], longTasks: [], loafs: [], shifts: [] };
+      return { events: [], longTasks: [], loafs: [], shifts: [], now: 0, navEnd: 0 };
     }
   };
 
@@ -320,15 +418,24 @@ export async function attachPerfMemorySensor({ context, getPage, redactText, saf
   return {
     async beginStep({ consoleCount = 0, networkCount = 0 } = {}) {
       const page = getPage?.();
-      await drainPage(page);
+      const drained = await drainPage(page);
       const startMetrics = await readCdp(page);
       return {
         startedAt: Date.now(),
+        beginPerfNow: Number(drained?.now || 0),
         monotonicStartMs: Math.max(0, Date.now() - startedAtMs),
         consoleCount,
         networkCount,
         startMetrics,
       };
+    },
+
+    async endActionWindow() {
+      const page = getPage?.();
+      const endedAt = Date.now();
+      const endMetrics = await readCdp(page);
+      const browserPerf = await drainPage(page);
+      return { endedAt, endMetrics, browserPerf };
     },
 
     async endStep(beginState, {
@@ -344,12 +451,17 @@ export async function attachPerfMemorySensor({ context, getPage, redactText, saf
       networkLogs = [],
       isProtectedAccount = false,
       baselineMedianInpMs,
+      actionWindow,
+      isLlmOrchestrated = false,
     }) {
       const page = getPage?.();
-      const endMs = Date.now();
-      const stepSettleMs = Math.max(0, endMs - (beginState?.startedAt ?? endMs));
-      const endMetrics = await readCdp(page);
-      const browserPerf = await drainPage(page);
+      const endMs = actionWindow?.endedAt ?? Date.now();
+      const endMetrics = actionWindow ? actionWindow.endMetrics : await readCdp(page);
+      const rawBrowserPerf = actionWindow ? actionWindow.browserPerf : await drainPage(page);
+      const browserPerf = filterBrowserPerfToActiveWindow(rawBrowserPerf, {
+        beginPerfNow: beginState?.beginPerfNow ?? 0,
+        isLlmOrchestrated: Boolean(isLlmOrchestrated),
+      });
 
       const startHeapBytes = beginState?.startMetrics?.get("JSHeapUsedSize");
       const endHeapBytes = endMetrics?.get("JSHeapUsedSize");
@@ -417,6 +529,9 @@ export async function attachPerfMemorySensor({ context, getPage, redactText, saf
         : undefined;
       const clsScore = round2(browserPerf.shifts.reduce((sum, s) => sum + Number(s.value || 0), 0));
       const layoutThrashMs = round2(Math.max(0, (endLayout - startLayout + (endRecalc - startRecalc)) * 1000));
+      const stepSettleMs = isLlmOrchestrated
+        ? round2(Math.max(inpMs, totalBlockingTimeMs))
+        : Math.max(0, endMs - (beginState?.startedAt ?? endMs));
 
       const performance = {
         inpMs,

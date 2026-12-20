@@ -6,6 +6,7 @@ import { attachPerfMemorySensor } from '../../../../runner/perf-memory-sensor.js
 
 export interface StepSensorHandle {
   beginStep(meta?: { consoleCount?: number; networkCount?: number }): Promise<unknown>;
+  endActionWindow?(): Promise<unknown>;
   endStep(beginState: unknown, stepInfo: {
     stepId?: string;
     stepSequence: number;
@@ -16,6 +17,8 @@ export interface StepSensorHandle {
     replayOffsetMs?: number;
     screenshotEvidenceId?: string;
     isProtectedAccount?: boolean;
+    actionWindow?: unknown;
+    isLlmOrchestrated?: boolean;
   }): Promise<void>;
   flushToOutputDir(outputDir?: string): void;
 }
@@ -38,6 +41,7 @@ function redact(text: string): string {
 
 export const NOOP_STEP_SENSOR: StepSensorHandle = {
   beginStep: async () => ({}),
+  endActionWindow: async () => undefined,
   endStep: async () => {},
   flushToOutputDir: () => {},
 };
@@ -162,10 +166,12 @@ export async function createE2ePerfMemorySensor(
 
     let inner: {
       beginStep: (meta?: { consoleCount?: number; networkCount?: number }) => Promise<unknown>;
+      endActionWindow?: () => Promise<unknown>;
       endStep: (beginState: unknown, info: Record<string, unknown>) => Promise<void>;
       summary: () => { bugCandidates: unknown[]; stepTelemetry: unknown[] };
     } = {
       beginStep: async () => ({}),
+      endActionWindow: async () => undefined,
       endStep: async () => {},
       summary: () => ({ bugCandidates: [], stepTelemetry: [] }),
     };
@@ -187,6 +193,7 @@ export async function createE2ePerfMemorySensor(
 
     return {
       beginStep: () => inner.beginStep({ consoleCount: consoleLogs.length, networkCount: networkLogs.length }),
+      endActionWindow: () => inner.endActionWindow ? inner.endActionWindow() : Promise.resolve(undefined),
       endStep: async (beginState, info) => {
         await inner.endStep(beginState, { ...info, consoleLogs, networkLogs });
       },
