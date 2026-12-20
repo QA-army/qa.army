@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyBedrockAdaptiveReasoning,
   applyBedrockPromptCachePoints,
   classifyStepComplexity,
   DEFAULT_ANTHROPIC_JUDGE_MODEL,
@@ -14,6 +15,7 @@ import {
   resolveAgentSelection,
   resolveFastSelection,
   resolveJudgeSelection,
+  supportsBedrockAdaptiveReasoning,
   visionFor,
 } from './agent.ts';
 
@@ -168,6 +170,54 @@ test('applyBedrockPromptCachePoints injects cachePoint on system and marked turn
   assert.deepEqual(out[5]?.providerOptions?.bedrock, { cachePoint: { type: 'default' } });
   // 5th breakpoint would exceed Bedrock's 4-point limit, so it is omitted cleanly.
   assert.equal(out[6]?.providerOptions?.bedrock, undefined);
+});
+
+test('supportsBedrockAdaptiveReasoning and applyBedrockAdaptiveReasoning exclude Haiku and guard mixed primary+judge agents', () => {
+  assert.equal(supportsBedrockAdaptiveReasoning('us.anthropic.claude-sonnet-5-5'), true);
+  assert.equal(supportsBedrockAdaptiveReasoning('global.anthropic.claude-opus-4-6-v1'), true);
+  assert.equal(supportsBedrockAdaptiveReasoning('us.anthropic.claude-opus-4-6-v1'), true);
+  assert.equal(supportsBedrockAdaptiveReasoning('global.anthropic.claude-sonnet-4-6'), true);
+  assert.equal(supportsBedrockAdaptiveReasoning('us.anthropic.claude-haiku-4-5-20251001-v1:0'), false);
+  assert.equal(supportsBedrockAdaptiveReasoning('global.anthropic.claude-haiku-4-5-20251001-v1:0'), false);
+  assert.equal(supportsBedrockAdaptiveReasoning('us.anthropic.claude-sonnet-4-5-20250929-v1:0'), false);
+  assert.equal(supportsBedrockAdaptiveReasoning('qwen.qwen3-vl-235b-a22b'), false);
+
+  const added = applyBedrockAdaptiveReasoning({ other: { ok: true } }, true);
+  assert.deepEqual(added, {
+    other: { ok: true },
+    bedrock: { reasoningConfig: { type: 'adaptive', display: 'summarized' } },
+  });
+
+  const stripped = applyBedrockAdaptiveReasoning(
+    { bedrock: { reasoningConfig: { type: 'adaptive', display: 'summarized' }, extra: 1 }, other: true },
+    false,
+  );
+  assert.deepEqual(stripped, { bedrock: { extra: 1 }, other: true });
+
+  assert.equal(
+    applyBedrockAdaptiveReasoning({ bedrock: { reasoningConfig: { type: 'adaptive' } } }, false),
+    undefined,
+  );
+
+  // Opus 4.6 primary + Opus 4.6 judge keeps top-level providerOptions.
+  const opusBoth = qaArmyAgent({
+    QAARMY_AGENT_MODEL: 'global.anthropic.claude-opus-4-6-v1',
+    QAARMY_JUDGE_MODEL: 'us.anthropic.claude-opus-4-6-v1',
+  });
+  assert.ok('providerOptions' in opusBoth);
+
+  // Opus 4.6 primary + Haiku 4.5 judge omits top-level providerOptions so e2e never forwards adaptive thinking to Haiku.
+  const opusWithHaikuJudge = qaArmyAgent({
+    QAARMY_AGENT_MODEL: 'global.anthropic.claude-opus-4-6-v1',
+    QAARMY_JUDGE_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.equal('providerOptions' in opusWithHaikuJudge, false);
+
+  // Haiku 4.5 primary also omits top-level providerOptions.
+  const haikuPrimary = qaArmyAgent({
+    QAARMY_AGENT_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.equal('providerOptions' in haikuPrimary, false);
 });
 
 test('parseRelativeNavigationStep handles relative paths and same-origin full URLs only', () => {

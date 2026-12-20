@@ -245,6 +245,64 @@ export function supportsBedrockCachePoint(modelId: string): boolean {
 }
 
 /**
+ * Returns true for Bedrock Claude models that support adaptive reasoning (`reasoningConfig.type = 'adaptive'`).
+ * Explicitly excludes Haiku models (e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`), which reject adaptive thinking.
+ */
+export function supportsBedrockAdaptiveReasoning(modelId: string): boolean {
+  if (/haiku/i.test(modelId)) return false;
+  return /anthropic\.claude-(?:sonnet|opus)-(?:4-[6-9]|4-\d{2,}|[5-9]-\d+)/i.test(modelId);
+}
+
+export function applyBedrockAdaptiveReasoning(
+  providerOptions: Record<string, unknown> | undefined,
+  supported: boolean,
+): Record<string, unknown> | undefined {
+  const existingBedrock =
+    providerOptions?.bedrock && typeof providerOptions.bedrock === 'object' && !Array.isArray(providerOptions.bedrock)
+      ? (providerOptions.bedrock as Record<string, unknown>)
+      : undefined;
+
+  if (supported) {
+    if (existingBedrock && 'reasoningConfig' in existingBedrock) return providerOptions;
+    return {
+      ...(providerOptions ?? {}),
+      bedrock: {
+        ...(existingBedrock ?? {}),
+        reasoningConfig: { type: 'adaptive', display: 'summarized' },
+      } satisfies AmazonBedrockLanguageModelChatOptions,
+    };
+  }
+
+  if (!existingBedrock || !('reasoningConfig' in existingBedrock)) return providerOptions;
+  const nextBedrock = { ...existingBedrock };
+  delete nextBedrock.reasoningConfig;
+  const next: Record<string, unknown> = { ...(providerOptions ?? {}) };
+  if (Object.keys(nextBedrock).length > 0) {
+    next.bedrock = nextBedrock;
+  } else {
+    delete next.bedrock;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function bedrockAdaptiveReasoningMiddleware(supported: boolean): LanguageModelMiddleware {
+  return {
+    specificationVersion: 'v3',
+    transformParams: async ({ params }) => {
+      const nextProviderOptions = applyBedrockAdaptiveReasoning(
+        params.providerOptions as Record<string, unknown> | undefined,
+        supported,
+      );
+      if (nextProviderOptions === params.providerOptions) return params;
+      return {
+        ...params,
+        providerOptions: nextProviderOptions as typeof params.providerOptions,
+      };
+    },
+  };
+}
+
+/**
  * Injects Bedrock Converse `cachePoint: { type: 'default' }` on static system messages and any
  * conversation turn already marked with Anthropic `cacheControl` (respecting Bedrock's 4-point ceiling).
  */
@@ -426,10 +484,16 @@ function buildLanguageModel(
           credentialProvider: fromNodeProviderChain(),
         })(selection.modelId);
 
-  if (selection.provider === 'bedrock' && isPromptCachingEnabled(env) && supportsBedrockCachePoint(selection.modelId)) {
+  if (selection.provider === 'bedrock') {
+    const middleware: LanguageModelMiddleware[] = [
+      bedrockAdaptiveReasoningMiddleware(supportsBedrockAdaptiveReasoning(selection.modelId)),
+    ];
+    if (isPromptCachingEnabled(env) && supportsBedrockCachePoint(selection.modelId)) {
+      middleware.push(bedrockPromptCachingMiddleware());
+    }
     return wrapLanguageModel({
       model: rawModel as unknown as WrappableModel,
-      middleware: bedrockPromptCachingMiddleware(),
+      middleware,
     });
   }
   return rawModel as unknown as WrappableModel;
@@ -445,6 +509,10 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
   const judgeModel = judgeSelection.provider === selection.provider && judgeSelection.modelId === selection.modelId
     ? model
     : buildLanguageModel(judgeSelection, env);
+  const emitTopLevelAdaptiveReasoning =
+    selection.provider === 'bedrock' &&
+    supportsBedrockAdaptiveReasoning(selection.modelId) &&
+    (judgeSelection.provider !== 'bedrock' || supportsBedrockAdaptiveReasoning(judgeSelection.modelId));
   return {
     model,
     // Haiku/Flash (when configured) or primary model for judgments (assert, waitFor, extract), writing each
@@ -455,7 +523,7 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
     // A phone screen changes slowly and overlays cost actions: e2e's default of 25 is tight for a whole journey step.
     maxSteps: 40,
     maxModelCalls: 40,
-    ...(selection.provider === 'bedrock'
+    ...(emitTopLevelAdaptiveReasoning
       ? {
           providerOptions: {
             bedrock: { reasoningConfig: { type: 'adaptive', display: 'summarized' } } satisfies AmazonBedrockLanguageModelChatOptions,

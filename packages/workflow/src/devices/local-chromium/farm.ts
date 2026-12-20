@@ -172,15 +172,44 @@ export class LocalChromiumFarm implements DeviceFarm {
     if (original && webm) {
       await this.#o.evidence.put(job.teamId, job.runId, WEB_RECORDING_FILE, original, { mediaType: 'video/webm' });
       const mp4 = join(outDir, 'replay.mp4');
+      let mp4Uploaded = false;
       try {
-        await run(this.#o.ffmpeg ?? 'ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4], { timeout: 120_000, signal: input.signal });
-        await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, await readFile(mp4), { mediaType: 'video/mp4' });
+        await run(
+          this.#o.ffmpeg ?? 'ffmpeg',
+          [
+            '-y',
+            '-loglevel',
+            'error',
+            '-i',
+            webm,
+            '-c:v',
+            'libx264',
+            '-preset',
+            'ultrafast',
+            '-crf',
+            '28',
+            '-threads',
+            '2',
+            '-pix_fmt',
+            'yuv420p',
+            '-movflags',
+            '+faststart',
+            '-an',
+            mp4,
+          ],
+          { timeout: 240_000, signal: input.signal },
+        );
+        const mp4Bytes = await readFile(mp4);
+        if (mp4Bytes.byteLength > 0) {
+          await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
+          mp4Uploaded = true;
+        }
       } catch (error) {
         console.warn(`qa-army worker: run ${job.runId} kept its WebM; the MP4 replay could not be made: ${String(error).slice(0, 200)}`);
       } finally {
         await rm(mp4, { force: true });
       }
-      return;
+      if (mp4Uploaded) return;
     }
 
     const resultsDir = resolve(outDir, 'results');
@@ -243,6 +272,12 @@ export class LocalChromiumFarm implements DeviceFarm {
           screenshotReplayFilter(viewportFromRunJob(job)),
           '-c:v',
           'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '28',
+          '-threads',
+          '2',
           '-pix_fmt',
           'yuv420p',
           '-movflags',

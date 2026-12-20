@@ -73,21 +73,72 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
 const WATCH = /^\s*watch\b[^:]*:/i;
 
 /**
- * e2e 0.25.0 (@e2e-dev/web 0.17.0): when waitFor's last round starts a few ms before its deadline, the
- * screenshot gets no time and vision 'only' throws POLICY_DENIED ("pixel evidence is unavailable"), not
- * STEP_TIMEOUT (an upstream e2e issue is drafted). That one case gets what settled() gives a
- * timeout: one final assert, with a fresh capture. Nothing is reclassified: if pixels really are
- * unavailable, that assert is POLICY_DENIED too and the Step stays ERROR. Remove once e2e reports the
- * deadline as STEP_TIMEOUT.
+ * e2e 0.25.0+ (@e2e-dev/web): when waitFor's last round starts near its deadline or a heavy WebGL/animated
+ * page misses the hardcoded 10s screenshot timeout, vision 'only' throws POLICY_DENIED ("pixel evidence is
+ * unavailable"). Keep strict vision 'only' semantics (never silently downgrade to tree-only), but wait for
+ * load/fonts and retry agent.assert up to 2 times with backoff before failing as POLICY_DENIED.
  */
+async function waitForPageReadyForPixels(): Promise<void> {
+  const page = getActiveWebSurface()?.page() as
+    | {
+        waitForLoadState?: (state: 'load', opts?: { timeout?: number }) => Promise<void>;
+        evaluate?: <T>(fn: () => T | Promise<T>) => Promise<T>;
+      }
+    | undefined;
+  if (!page) return;
+  if (typeof page.waitForLoadState === 'function') {
+    await page.waitForLoadState('load', { timeout: 5_000 }).catch(() => {});
+  }
+  if (typeof page.evaluate === 'function') {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        page
+          .evaluate(() => (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts?.ready)
+          .catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 3_000);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+}
+
+function isPixelUnavailablePolicyDenied(err: unknown): boolean {
+  const e = err as { code?: string; message?: string };
+  return e?.code === 'POLICY_DENIED' && /pixel evidence is unavailable/.test(e?.message ?? '');
+}
+
 async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode): Promise<void> {
   try {
     await settled(agent, condition, vision);
   } catch (err) {
-    const e = err as { code?: string; message?: string };
-    if (vision !== 'only' || e.code !== 'POLICY_DENIED' || !/pixel evidence is unavailable/.test(e.message ?? '')) throw err;
-    console.error(`qaarmy: waitFor lost its screenshot at the deadline (${e.message?.slice(0, 120)}); asserting once more`);
-    await agent.assert(condition, { vision });
+    if (vision !== 'only' || !isPixelUnavailablePolicyDenied(err)) throw err;
+    const rawBaseDelay = Number(process.env.QAARMY_PIXEL_RETRY_DELAY_MS ?? 2_500);
+    const baseDelay = Number.isFinite(rawBaseDelay) && rawBaseDelay >= 0 ? rawBaseDelay : 2_500;
+    const delays = [baseDelay, baseDelay * 2];
+    let lastErr: unknown = err;
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+      const delayMs = delays[attempt]!;
+      const msg = (lastErr as { message?: string }).message?.slice(0, 120) ?? '';
+      console.error(
+        `qaarmy: pixel evidence unavailable (${msg}); waiting for load/fonts + ${delayMs}ms before retry ${attempt + 1}/${delays.length}`,
+      );
+      await waitForPageReadyForPixels();
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      try {
+        await agent.assert(condition, { vision });
+        return;
+      } catch (retryErr) {
+        if (!isPixelUnavailablePolicyDenied(retryErr)) throw retryErr;
+        lastErr = retryErr;
+      }
+    }
+    throw lastErr;
   }
 }
 
