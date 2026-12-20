@@ -117,12 +117,29 @@ CANDIDATE_DIGEST=$(shasum -a 256 docs/quickstart/sample-app/index.html | cut -d'
   --artifact-digest "$CANDIDATE_DIGEST"
 ```
 
-CI reference durations (GitHub Actions on commit `b5af252a`, separate from local runs): full Compose build + first Run + tamper checks + restart took `423 s` on Linux `amd64` and `434 s` on Linux `arm64`; macOS offline receipt verification took `25 s`.
+Flipping 1 bit in a copy of `first-run/evidence/step-1-screenshot.png` (`byte[-1] 0x82 -> 0x83`) exits `1` with:
+
+```text
+Hash or size mismatch for step-1-screenshot.png
+```
+
+Trigger an intentional failure (`?break=1`) and verify the failed Run receipt offline:
+
+```sh
+QA_ARMY_BREAK=1 QA_ARMY_OUT=broken-run npm run quickstart
+```
+
+You can also open `http://127.0.0.1:4301/?break=1` directly or click **Simulate failure (?break=1)** on the sample checklist page. `npm run quickstart` exits `1` with `verdict: "failed"`, captures the failure screenshot and replay, and saves a receipt that still verifies offline with `qa-army-verify-receipt`.
+
+Measured timings:
+
+- **macOS `arm64` (Docker Desktop 4.47.0, cached base images + BuildKit cache, cold npm cache):** `git clone` `1.41 s`, `npm ci` `8.34 s`, `docker compose up -d --build --wait` `21.64 s`, passing `first-run` `2.37 s` (`33.77 s` total); `?break=1` failing Run `5.25 s`; `docker compose restart` + `--wait` `7.83 s` with byte-identical receipt.
+- **Linux CI runners (GitHub Actions on commit `8d3299b`, separate from local runs):** `npm ci` + `docker compose up -d --build --wait` + `first-run` took `106 s` on `amd64` (`13 s` + `91 s` + `2.0 s`) and `81 s` on `arm64` (`7 s` + `73 s` + `1.0 s`). The full CI qualification step (tamper checks, restart, 5 down/up cycles, and parallel Runs) took `482 s` on `amd64` and `431 s` on `arm64`.
 
 ### Troubleshooting & teardown
 
 - If `docker compose` fails to connect, verify Docker Desktop or Docker Engine is running (`docker info`).
-- If ports `4300`, `4301`, `4400`, or `8233` are busy, override `QA_ARMY_UI_PORT`, `QA_ARMY_SAMPLE_PORT`, and `QA_ARMY_API_PORT` in `.env`.
+- If ports `4300`, `4301`, `4400`, or `8233` are busy, override `QA_ARMY_UI_PORT`, `QA_ARMY_SAMPLE_PORT`, `QA_ARMY_API_PORT`, and `QA_ARMY_TEMPORAL_UI_PORT` in `.env`.
 - Tear down cleanly and remove local Postgres volumes:
 
 ```sh
