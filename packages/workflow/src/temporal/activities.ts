@@ -5,7 +5,7 @@
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import type { DeviceFarmName, StepResult } from '@qa-army-platform/contracts';
 import { type AppMapOutcome, appMapWords } from '../runs/app-map.ts';
-import { type Engine, EngineError, type RunJob, type WebPlanAuthContinuation, type WebPlanCapturePolicy, type WebPlanStepHandoff } from '../runs/engine.ts';
+import { type Engine, EngineError, type RunJob, type RunPatch, type WebPlanAuthContinuation, type WebPlanCapturePolicy, type WebPlanStepHandoff } from '../runs/engine.ts';
 import { type DeviceLogsOutcome, deviceLogsWords } from '../runs/device-logs.ts';
 import type { EvidenceStore } from '../runs/evidence.ts';
 import { finishRun, markRunning, recordPatch, type RunError, type RunOutcome, runError, saveStepResult, UNLESS_CANCELLED } from '../runs/lifecycle.ts';
@@ -14,7 +14,24 @@ import { type PreviewOutcome, previewWords } from '../runs/recording-preview.ts'
 import { type ScreengraphOutcome, screengraphWords } from '../runs/screengraph.ts';
 import { stampRun } from '../status/run-status.ts';
 import type { Store } from '../store/store.ts';
-import { type AttemptInput, ENGINE_FAILURE, type Lane, type RunPlan, type RunRef, type StepHandoffWorkflowResolution, type TestRunInput, type Verdict } from './shared.ts';
+import {
+  type AcquireSessionInput,
+  type AttemptInput,
+  ENGINE_FAILURE,
+  type FinalizedSessionArtifacts,
+  type FinalizeSessionInput,
+  type Lane,
+  MAX_SESSION_HANDLE_BYTES,
+  type RunPlan,
+  type RunRef,
+  type SessionHandle,
+  type StepAttemptFailureCode,
+  type StepAttemptInput,
+  type StepAttemptSummary,
+  type StepHandoffWorkflowResolution,
+  type TestRunInput,
+  type Verdict,
+} from './shared.ts';
 
 /** The TEST account a run used, as its run page names it: never an email or password (qa-army/users.ts). */
 export interface AccountLabel {
@@ -95,6 +112,31 @@ export interface ActivityDeps {
     resolve: (input: TestRunInput) => Promise<StepHandoffWorkflowResolution>;
     reconcileCleanup: (ref: RunRef) => Promise<{ cleaned: number; failed: number }>;
   };
+  /**
+   * Optional Wave 1/2 step-level session lifecycle and per-step runner hooks.
+   * When omitted, existing callers remain 100% backwards-compatible and `testRunWorkflow`
+   * falls back cleanly to monolithic `runFlow`.
+   */
+  stepSessions?: {
+    acquire: (
+      input: AcquireSessionInput,
+      context: { signal: AbortSignal; heartbeat: (details?: unknown) => void },
+    ) => Promise<SessionHandle>;
+    runStep: (
+      input: StepAttemptInput,
+      context: {
+        signal: AbortSignal;
+        heartbeat: (details?: unknown) => void;
+        onStepResult: (step: StepResult) => Promise<void>;
+        record: (patch: RunPatch) => Promise<void>;
+      },
+    ) => Promise<StepAttemptSummary>;
+    finalize: (
+      input: FinalizeSessionInput,
+      context: { signal: AbortSignal; heartbeat: (details?: unknown) => void },
+    ) => Promise<FinalizedSessionArtifacts>;
+    sweepSession?: (session: SessionHandle) => Promise<void>;
+  };
 }
 
 const LANES: readonly Lane[] = ['real', 'mock', 'devicefarm'];
@@ -128,6 +170,93 @@ export function sweepByFarm(sweeps: Partial<Record<DeviceFarmName, (runId: strin
 function engineFailure(error: unknown): ApplicationFailure {
   const runErr: RunError = runError(error);
   return ApplicationFailure.create({ type: ENGINE_FAILURE, message: runErr.message, details: [runErr], nonRetryable: !runErr.retryable });
+}
+
+const ENDPOINT_REF_PATTERN = /^[a-z0-9][a-z0-9._-]{1,32}:[A-Za-z0-9._-]{1,128}$/;
+const FORBIDDEN_ENDPOINT_SECRET_RE = /(?:wss?:\/\/|https?:\/\/|[?&](?:token|api[_-]?key|auth|secret|key)=|authorization|bearer\s+)/i;
+
+function validateSessionHandle(handle: SessionHandle): SessionHandle {
+  if (!ENDPOINT_REF_PATTERN.test(handle.endpointRef) || FORBIDDEN_ENDPOINT_SECRET_RE.test(handle.endpointRef)) {
+    throw new EngineError(
+      'UNSAFE_SESSION_HANDLE',
+      'SessionHandle.endpointRef must be an opaque "<provider>:<leaseId>" reference without URLs or secrets',
+      { stage: 'dispatch', retryable: false },
+    );
+  }
+  const serialized = JSON.stringify(handle);
+  if (FORBIDDEN_ENDPOINT_SECRET_RE.test(serialized.replace(handle.targetOrigin, ''))) {
+    throw new EngineError(
+      'UNSAFE_SESSION_HANDLE',
+      'SessionHandle payload must not contain raw CDP endpoints, tokens, or auth headers',
+      { stage: 'dispatch', retryable: false },
+    );
+  }
+  const byteLength = Buffer.byteLength(serialized, 'utf8');
+  if (byteLength > MAX_SESSION_HANDLE_BYTES) {
+    throw new EngineError(
+      'UNSAFE_SESSION_HANDLE',
+      `SessionHandle exceeds ${MAX_SESSION_HANDLE_BYTES} byte Temporal history budget (${byteLength} bytes)`,
+      { stage: 'dispatch', retryable: false },
+    );
+  }
+  return handle;
+}
+
+function stepErrorCodeOf(code: StepAttemptFailureCode | undefined): StepResult['errorCode'] {
+  switch (code) {
+    case 'STEP_BUDGET_EXHAUSTED':
+      return 'STEP_TOOL_LIMIT_EXHAUSTED';
+    case 'STEP_TIMEOUT':
+      return 'STEP_DEADLINE_EXHAUSTED';
+    case 'NOT_ACTIONABLE':
+      return 'AUTOMATION_CAPABILITY_UNSUPPORTED';
+    case 'POLICY_DENIED':
+      return 'STEP_NO_CONCLUSION';
+    default:
+      return null;
+  }
+}
+
+function summaryToStepResult(summary: StepAttemptSummary, startedAt: Date, completedAt: Date): StepResult {
+  return {
+    stepIndex: Math.max(0, summary.stepOrdinal - 1),
+    status:
+      summary.status === 'PASSED'
+        ? 'passed'
+        : summary.status === 'SKIPPED'
+          ? 'skipped'
+          : 'failed',
+    startedAt: startedAt.toISOString(),
+    completedAt: completedAt.toISOString(),
+    error: summary.status === 'FAILED' || summary.status === 'BLOCKED' ? (summary.reason ?? summary.failureCode ?? 'Step did not pass') : null,
+    errorCode: stepErrorCodeOf(summary.failureCode),
+    summary: summary.reason ?? `${summary.runner} attempt ${summary.attempt}: ${summary.status.toLowerCase()}`,
+    retried: summary.attempt > 1,
+    startedAtMs: summary.replayStartOffsetMs,
+    completedAtMs: summary.replayEndOffsetMs,
+  };
+}
+
+function activityRuntime(): {
+  signal: AbortSignal;
+  heartbeat: (details?: unknown) => void;
+  warn: (message: string, attrs?: Record<string, unknown>) => void;
+} {
+  try {
+    const ctx = Context.current();
+    return {
+      signal: ctx.cancellationSignal,
+      heartbeat: (details) => ctx.heartbeat(details),
+      warn: (message, attrs) => ctx.log.warn(message, attrs),
+    };
+  } catch {
+    const controller = new AbortController();
+    return {
+      signal: controller.signal,
+      heartbeat: () => {},
+      warn: (message) => console.warn(message),
+    };
+  }
 }
 
 type ExtendedStepHandoffResolution = StepHandoffWorkflowResolution & {
@@ -486,6 +615,137 @@ export function createActivities(deps: ActivityDeps) {
     async sweepOrphanedSessions(): Promise<{ swept: number; unverified: number }> {
       if (!deps.sweepOrphanedSessions) return { swept: 0, unverified: 0 };
       return deps.sweepOrphanedSessions();
+    },
+
+    /**
+     * Acquires a persistent live browser session (`SessionHandle`) for step-level web execution.
+     * Returns only compact (<2 KB) opaque `endpointRef` metadata — never raw CDP URLs or tokens.
+     */
+    async acquireSessionActivity(input: AcquireSessionInput): Promise<SessionHandle> {
+      renewUser(input.runId, input.userRef);
+      if (!deps.stepSessions) {
+        throw engineFailure(
+          new EngineError('STEP_SESSION_UNAVAILABLE', 'Step-level session execution is not configured on this worker', {
+            stage: 'dispatch',
+            retryable: false,
+          }),
+        );
+      }
+      const rt = activityRuntime();
+      const beat = setInterval(() => {
+        rt.heartbeat({ stage: 'acquire-session', lane: input.lane, attempt: input.attempt });
+        renewUser(input.runId, input.userRef);
+      }, heartbeatMs);
+      try {
+        const jobForAttempt = mergeAttemptStepHandoff(input);
+        const handle = await deps.stepSessions.acquire(
+          { ...input, job: jobForAttempt },
+          { signal: rt.signal, heartbeat: rt.heartbeat },
+        );
+        return validateSessionHandle(handle);
+      } catch (error) {
+        if (rt.signal.aborted) throw rt.signal.reason;
+        throw engineFailure(error);
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /**
+     * Executes a single step attempt (`e2e` Attempt 1 or `midscene` Attempt 2) on an already-open
+     * `SessionHandle`, streaming progress heartbeats and persisting incremental step results.
+     */
+    async runStepActivity(input: StepAttemptInput): Promise<StepAttemptSummary> {
+      renewUser(input.session.runId, input.userRef);
+      if (!deps.stepSessions) {
+        throw engineFailure(
+          new EngineError('STEP_SESSION_UNAVAILABLE', 'Step-level step runner is not configured on this worker', {
+            stage: 'execute',
+            retryable: false,
+          }),
+        );
+      }
+      const rt = activityRuntime();
+      const startedAt = now();
+      const beat = setInterval(() => {
+        rt.heartbeat({
+          sessionId: input.session.sessionId,
+          stepId: input.stepId,
+          stepOrdinal: input.stepOrdinal,
+          attempt: input.attempt,
+          runner: input.runner,
+        });
+        renewUser(input.session.runId, input.userRef);
+      }, heartbeatMs);
+      let stepSaved = false;
+      try {
+        const summary = await deps.stepSessions.runStep(input, {
+          signal: rt.signal,
+          heartbeat: rt.heartbeat,
+          onStepResult: async (step: StepResult) => {
+            stepSaved = true;
+            rt.heartbeat({ sessionId: input.session.sessionId, step: step.stepIndex, attempt: input.attempt });
+            await saveStepResult(store, input.session.teamId, input.session.runId, step).catch((error: unknown) =>
+              rt.warn('step write failed', { error: String(error) }),
+            );
+          },
+          record: (patch) => recordPatch(store, input.session.teamId, input.session.runId, patch),
+        });
+        if (!stepSaved) {
+          await saveStepResult(
+            store,
+            input.session.teamId,
+            input.session.runId,
+            summaryToStepResult(summary, startedAt, now()),
+          ).catch((error: unknown) => rt.warn('step summary write failed', { error: String(error) }));
+        }
+        return summary;
+      } catch (error) {
+        if (rt.signal.aborted) throw rt.signal.reason;
+        throw engineFailure(error);
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /**
+     * Finalizes host-owned continuous recording, console/network logs, and browser closure once
+     * for the session. Invoked inside `CancellationScope.nonCancellable` `finally`.
+     */
+    async finalizeSessionActivity(input: FinalizeSessionInput): Promise<FinalizedSessionArtifacts> {
+      if (!deps.stepSessions) {
+        return {
+          sessionId: input.session.sessionId,
+          leaseId: input.session.leaseId,
+          recordingStartEpochMs: input.session.recordingStartEpochMs,
+          durationMs: 0,
+          closureVerified: false,
+        };
+      }
+      const rt = activityRuntime();
+      const beat = setInterval(() => {
+        rt.heartbeat({ stage: 'finalize-session', sessionId: input.session.sessionId });
+        renewUser(input.runId);
+      }, heartbeatMs);
+      try {
+        return await deps.stepSessions.finalize(input, { signal: rt.signal, heartbeat: rt.heartbeat });
+      } catch (error) {
+        if (rt.signal.aborted) throw rt.signal.reason;
+        throw engineFailure(error);
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /** Sweeps a dead sticky-worker lease when a session's host stops responding. */
+    async sweepSessionActivity(session: SessionHandle): Promise<void> {
+      if (deps.stepSessions?.sweepSession) {
+        await deps.stepSessions.sweepSession(session);
+        return;
+      }
+      if (deps.sweepDevice) {
+        await deps.sweepDevice(session.runId);
+      }
     },
   };
 }
