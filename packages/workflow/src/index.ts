@@ -230,12 +230,33 @@ export {
 } from './runs/e2e/substeps.ts';
 export {
   MidsceneDeviceEngine,
+  MidsceneStepRunner,
+  attachMidsceneCdpPage,
   resolveMidsceneModelConfig,
 } from './runs/midscene/engine.ts';
 export type {
+  AttachedMidsceneCdpPage,
   MidsceneAgentLike,
   MidsceneDeviceEngineOptions,
+  MidsceneStepRunnerOptions,
 } from './runs/midscene/engine.ts';
+export {
+  E2eStepRunner,
+  classifyE2eStepFailure,
+  liveSubstepToRunEventV2,
+} from './runs/e2e/step-runner.ts';
+export type {
+  ClassifiedE2eStepOutcome,
+  E2eStepRunnerOptions,
+} from './runs/e2e/step-runner.ts';
+export {
+  LocalChromiumSessionManager,
+} from './devices/local-chromium/session-manager.ts';
+export type {
+  FinalizeSessionOptions,
+  LocalChromiumSessionManagerOptions,
+  OpenLocalChromiumSessionInput,
+} from './devices/local-chromium/session-manager.ts';
 export {
   MacosDesktopFarm,
   type MacosDesktopFarmOptions,
