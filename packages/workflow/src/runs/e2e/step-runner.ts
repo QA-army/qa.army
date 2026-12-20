@@ -4,9 +4,14 @@
 // streams `@@QAARMY_SUBSTEP@@` stderr lines into `run-event.v2` under `correlation.stepId` + `attempt`,
 // and returns a compact `StepAttemptSummary` distinguishing `NOT_ACTIONABLE` / `STEP_BUDGET_EXHAUSTED`
 // from evaluated `ASSERTION_FAILED` verdicts (D16).
+import { type ChildProcess, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createConnection, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { createInterface } from 'node:readline';
 import type { TestStep } from '@qa-army-platform/contracts';
 import type { Page } from '@qa-army/runner/midscene';
 import { WEB_TARGET } from '../../devices/local-chromium/farm.ts';
@@ -76,6 +81,8 @@ export interface E2eStepRunnerOptions {
   readonly graceMs?: number;
   readonly stallMs?: number;
   readonly stepTimeoutMs?: number;
+  /** Keep a single `npx e2e run` subprocess alive per session via Unix socket so in-page modals/DOM state persist across steps. Defaults to true when `spawn` is not injected. */
+  readonly persistentServer?: boolean;
   /** Optional host live-page accessor (e.g. `(id) => sessionManager.getLivePage(id)`) used to preserve URL/scroll/sessionStorage across per-step `e2e` slices. */
   readonly getLivePage?: (sessionId: string) => Page | null;
   readonly recordFallbackFrame?: (sessionId: string, pngBytes: Buffer) => void;
@@ -315,16 +322,25 @@ export function classifyE2eStepFailure(input: {
   return { status: 'FAILED', failureCode: 'ASSERTION_FAILED', ...(message ? { reason: message } : {}) };
 }
 
-function findPrimaryReportStep(report: Report): ReportStep | undefined {
+/**
+ * Selects the primary report step for failure classification.
+ * Always prefers the LAST non-passed, non-cancelled step so `settledOnWeb`'s terminal
+ * `agent.assert` verdict wins over a caught `agent.waitFor` deadline (`POLICY_DENIED`).
+ */
+export function findPrimaryReportStep(report: Report): ReportStep | undefined {
   const testResult =
     report.run.results.find((r) => r.kind === 'test' && r.selected !== false) ??
     report.run.results.find((r) => r.kind === 'test');
   const attempt = testResult?.attempts.at(-1);
   if (!attempt?.steps?.length) return undefined;
+  const steps = attempt.steps;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const s = steps[i]!;
+    if (s.status !== 'passed' && s.status !== 'cancelled') return s;
+  }
   return (
-    attempt.steps.find((s) => s.status !== 'passed' && s.status !== 'cancelled') ??
-    attempt.steps.find((s) => s.kind === 'agent' || s.api?.startsWith('agent.') || s.api?.startsWith('expect.')) ??
-    attempt.steps.at(-1)
+    steps.find((s) => s.kind === 'agent' || s.api?.startsWith('agent.') || s.api?.startsWith('expect.')) ??
+    steps.at(-1)
   );
 }
 
@@ -340,14 +356,456 @@ function extractObservedUrl(report: Report): string | undefined {
   return undefined;
 }
 
+interface StepServerResponse {
+  readonly id?: string;
+  readonly ok?: boolean;
+  readonly observedUrl?: string | null;
+  readonly durationMs?: number;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+}
+
+interface PersistentE2eSession {
+  readonly sessionId: string;
+  readonly sessionDir: string;
+  readonly socketPath: string;
+  readonly outDir: string;
+  readonly child: ChildProcess;
+  readonly exited: Promise<number | null>;
+  exitCode: number | null | undefined;
+  ready: boolean;
+  onLine: ((line: string) => void) | null;
+  socket: Socket | null;
+  pending: Map<string, { resolve: (res: StepServerResponse) => void; reject: (err: Error) => void }>;
+  reqSeq: number;
+  stderrTail: string;
+}
+
 export class E2eStepRunner implements StepRunnerPort {
   readonly runner = 'e2e' as const;
   readonly #o: E2eStepRunnerOptions;
   readonly #now: () => number;
+  readonly #sessions = new Map<string, PersistentE2eSession>();
 
   constructor(options: E2eStepRunnerOptions) {
     this.#o = options;
     this.#now = options.now ?? (() => Date.now());
+  }
+
+  #usePersistentServer(): boolean {
+    if (this.#o.persistentServer === true) return true;
+    if (this.#o.persistentServer === false) return false;
+    return !this.#o.spawn;
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const entry = this.#sessions.get(sessionId);
+    if (!entry) return;
+    this.#sessions.delete(sessionId);
+    entry.onLine = null;
+    for (const waiter of entry.pending.values()) {
+      waiter.reject(new EngineError('CANCELLED', 'Step server session closed', { stage: 'execute' }));
+    }
+    entry.pending.clear();
+    try {
+      if (entry.exitCode === undefined && entry.socket && !entry.socket.destroyed) {
+        entry.socket.write(`${JSON.stringify({ cmd: 'close', id: 'close' })}\n`);
+      }
+    } catch {
+      // Ignore broken pipe on close.
+    }
+    try {
+      entry.socket?.destroy();
+    } catch {
+      // Ignore destroy errors.
+    }
+    if (entry.exitCode === undefined) {
+      await Promise.race([
+        entry.exited,
+        new Promise<void>((res) => setTimeout(res, 5_000).unref?.()),
+      ]);
+    }
+    if (entry.exitCode === undefined && entry.child.pid) {
+      try {
+        process.kill(-entry.child.pid, 'SIGTERM');
+      } catch {
+        try { entry.child.kill('SIGTERM'); } catch { /* ignore */ }
+      }
+      await Promise.race([
+        entry.exited,
+        new Promise<void>((res) => setTimeout(res, 2_000).unref?.()),
+      ]);
+      if (entry.exitCode === undefined && entry.child.pid) {
+        try {
+          process.kill(-entry.child.pid, 'SIGKILL');
+        } catch {
+          try { entry.child.kill('SIGKILL'); } catch { /* ignore */ }
+        }
+      }
+    }
+    await rm(entry.sessionDir, { recursive: true, force: true }).catch(() => {});
+    await rm(entry.socketPath, { force: true }).catch(() => {});
+  }
+
+  async closeAll(): Promise<void> {
+    const ids = [...this.#sessions.keys()];
+    await Promise.all(ids.map((id) => this.closeSession(id).catch(() => {})));
+  }
+
+  async #ensurePersistentSession(params: {
+    readonly session: StepAttemptInput['session'];
+    readonly job: StepAttemptInput['job'];
+    readonly projectDir: string;
+    readonly testFile: string;
+    readonly resolved: { readonly cdpEndpoint: string; readonly vercelBypassSecret?: string };
+    readonly user?: TestUser;
+    readonly logDir: string;
+    readonly onLine: (line: string) => void;
+  }): Promise<PersistentE2eSession> {
+    const existing = this.#sessions.get(params.session.sessionId);
+    if (existing && existing.exitCode === undefined && existing.ready && existing.socket && !existing.socket.destroyed) {
+      existing.onLine = params.onLine;
+      return existing;
+    }
+    if (existing) {
+      await this.closeSession(params.session.sessionId).catch(() => {});
+    }
+
+    const safeSessionId = params.session.sessionId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64);
+    const sessionDir = join(params.projectDir, '.e2e', 'qaarmy-sessions', safeSessionId);
+    const outDir = join(sessionDir, 'out');
+    // Keep the Unix socket path short (< 104 bytes on macOS sun_path limit).
+    const sockHash = createHash('sha256').update(`${params.session.sessionId}:${Date.now()}:${Math.random()}`).digest('hex').slice(0, 16);
+    const socketPath = join(tmpdir(), `qa-e2e-${sockHash}.sock`);
+    await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+    await mkdir(outDir, { recursive: true });
+
+    const planFile = join(sessionDir, 'plan.json');
+    const planDoc: PlainLanguagePlan = {
+      key: `${params.job.testId ?? params.job.runId}__session`,
+      context: params.job.agentContext?.trim() || null,
+      steps: [],
+      ...(params.job.projectId ? { projectId: params.job.projectId } : {}),
+      ...(params.job.capturePolicy ? { capturePolicy: params.job.capturePolicy } : {}),
+    };
+    await writeFile(planFile, JSON.stringify(planDoc, null, 2), 'utf8');
+
+    const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
+    const baseEnv = scrubEnvFn({ ...process.env, ...this.#o.env });
+    const args = [
+      'e2e',
+      'run',
+      '--target',
+      WEB_TARGET,
+      '--workers',
+      '1',
+      '--retries',
+      '0',
+      '--ai-trace',
+      ...(params.job.strictReplay ? ['--strict-cache'] : []),
+      relative(params.projectDir, params.testFile),
+    ];
+
+    const child = spawn('npx', args, {
+      cwd: params.projectDir,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...baseEnv,
+        QAARMY_TARGET_URL: params.job.targetUrl ?? params.session.targetOrigin,
+        QAARMY_CDP_ENDPOINT: params.resolved.cdpEndpoint,
+        QAARMY_STEP_SLICE: '1',
+        QAARMY_STEP_SERVER_SOCKET: socketPath,
+        QAARMY_VIEWPORT: webViewportEnv(params.session.viewport),
+        ...(params.resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: params.resolved.vercelBypassSecret } : {}),
+        QAARMY_PLAN_FILE: planFile,
+        QAARMY_LIVE_SUBSTEPS: '1',
+        QAARMY_VIDEO: 'off',
+        QAARMY_LIVE_VIEW: 'off',
+        QAARMY_JOURNEY_TIMEOUT_MS: '900000',
+        E2E_OUTPUT: outDir,
+        ...(params.user
+          ? {
+              QAARMY_USER_EMAIL: params.user.email,
+              QAARMY_USER_PASSWORD: params.user.password,
+              ...(params.user.otp ? { QAARMY_USER_OTP: params.user.otp } : {}),
+            }
+          : {}),
+        E2E_TELEMETRY_DISABLED: '1',
+        DO_NOT_TRACK: '1',
+      },
+    });
+
+    const entry: PersistentE2eSession = {
+      sessionId: params.session.sessionId,
+      sessionDir,
+      socketPath,
+      outDir,
+      child,
+      exited: new Promise<number | null>((res) => {
+        child.once('exit', (code) => {
+          entry.exitCode = code ?? -1;
+          for (const waiter of entry.pending.values()) {
+            waiter.reject(new EngineError('E2E_STEP_SERVER_EXITED', `Persistent e2e step server exited (${code})`, {
+              stage: 'execute',
+              retryable: true,
+            }));
+          }
+          entry.pending.clear();
+          res(code);
+        });
+        child.once('error', (err) => {
+          entry.exitCode = -1;
+          for (const waiter of entry.pending.values()) waiter.reject(err);
+          entry.pending.clear();
+          res(-1);
+        });
+      }),
+      exitCode: undefined,
+      ready: false,
+      onLine: params.onLine,
+      socket: null,
+      pending: new Map(),
+      reqSeq: 0,
+      stderrTail: '',
+    };
+    this.#sessions.set(params.session.sessionId, entry);
+
+    let resolveReady!: () => void;
+    let rejectReady!: (err: Error) => void;
+    const readyPromise = new Promise<void>((res, rej) => {
+      resolveReady = res;
+      rejectReady = rej;
+    });
+    const readyTimer = setTimeout(() => {
+      rejectReady(new EngineError('E2E_STEP_SERVER_TIMEOUT', `Persistent e2e step server did not become ready within 45s (stderr: ${entry.stderrTail.slice(-400)})`, {
+        stage: 'setup',
+        retryable: true,
+      }));
+    }, 45_000);
+    readyTimer.unref?.();
+
+    const handleLine = (line: string) => {
+      if (line.includes('qaarmy:step-server-ready')) {
+        entry.ready = true;
+        resolveReady();
+        return;
+      }
+      entry.stderrTail = `${entry.stderrTail}\n${line}`.slice(-2_000);
+      entry.onLine?.(line);
+    };
+    if (child.stderr) {
+      const rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
+      rlErr.on('line', handleLine);
+    }
+    if (child.stdout) {
+      const rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      rlOut.on('line', handleLine);
+    }
+    entry.exited.then((code) => {
+      if (!entry.ready) {
+        rejectReady(new EngineError('E2E_STEP_SERVER_EXITED', `Persistent e2e step server exited before ready (code ${code}): ${entry.stderrTail.slice(-400)}`, {
+          stage: 'setup',
+          retryable: true,
+        }));
+      }
+    });
+
+    try {
+      await readyPromise;
+      const socket = await new Promise<Socket>((res, rej) => {
+        const s = createConnection(socketPath);
+        s.once('connect', () => res(s));
+        s.once('error', rej);
+      });
+      entry.socket = socket;
+      const rlSock = createInterface({ input: socket, crlfDelay: Infinity });
+      rlSock.on('line', (line) => {
+        if (!line.trim()) return;
+        let parsed: StepServerResponse;
+        try {
+          parsed = JSON.parse(line) as StepServerResponse;
+        } catch {
+          return;
+        }
+        const waiter = parsed.id ? entry.pending.get(parsed.id) : undefined;
+        if (waiter && parsed.id) {
+          entry.pending.delete(parsed.id);
+          waiter.resolve(parsed);
+        }
+      });
+      return entry;
+    } catch (err) {
+      await this.closeSession(params.session.sessionId).catch(() => {});
+      throw err;
+    } finally {
+      clearTimeout(readyTimer);
+    }
+  }
+
+  async #runStepPersistent(params: {
+    readonly input: StepAttemptInput;
+    readonly context: StepRunnerContext;
+    readonly plainStep: PlainStep & { selector?: string };
+    readonly projectDir: string;
+    readonly testFile: string;
+    readonly resolved: { readonly cdpEndpoint: string; readonly vercelBypassSecret?: string };
+    readonly user?: TestUser;
+    readonly livePage: Page | null;
+    readonly isLastStep: boolean;
+    readonly startedEpochMs: number;
+    readonly replayStartOffsetMs: number;
+    readonly stepSnapshot: Record<string, unknown>;
+    readonly emit: (event: Omit<StepRunEventV2, 'schemaVersion' | 'runId' | 'attempt'>) => Promise<void>;
+    readonly scrub: (text: string | undefined) => string | undefined;
+    readonly secrets: Array<string | undefined>;
+    readonly logDir: string;
+  }): Promise<StepAttemptSummary> {
+    const { input, context, plainStep, livePage, startedEpochMs, replayStartOffsetMs, stepSnapshot, emit, scrub, secrets } = params;
+    const { session, job, step, stepId, stepOrdinal, attempt } = input;
+    let substepSeq = 0;
+    let eventChain: Promise<void> = Promise.resolve();
+    const queueEvent = (event: StepRunEventV2) => {
+      eventChain = eventChain.then(() => Promise.resolve(context.onEvent?.(event))).catch(() => {});
+    };
+    const onLine = (line: string) => {
+      if (line.startsWith(LIVE_SUBSTEP_PREFIX)) {
+        const parsed = parseLiveSubstepLine(line, { exploreRunId: job.runId, runId: job.runId });
+        if (parsed) {
+          substepSeq += 1;
+          queueEvent(liveSubstepToRunEventV2(parsed, {
+            runId: job.runId,
+            stepId,
+            attempt,
+            sequence: substepSeq,
+            recordingStartEpochMs: session.recordingStartEpochMs,
+            nowEpochMs: this.#now(),
+            stepType: step.type,
+            secrets,
+          }));
+          context.onProgress?.(`e2e step ${stepOrdinal}: ${parsed.label.slice(0, 120)}`);
+          return;
+        }
+      }
+      context.onProgress?.(scrub(line) ?? line);
+    };
+
+    const entry = await this.#ensurePersistentSession({
+      session,
+      job,
+      projectDir: params.projectDir,
+      testFile: params.testFile,
+      resolved: params.resolved,
+      user: params.user,
+      logDir: params.logDir,
+      onLine,
+    });
+
+    const reqId = `req-${++entry.reqSeq}`;
+    const timeoutMs = this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+    const response = await new Promise<StepServerResponse>((res, rej) => {
+      const timer = setTimeout(() => {
+        entry.pending.delete(reqId);
+        rej(new EngineError('STEP_TIMEOUT', `e2e step ${stepOrdinal} timed out after ${timeoutMs}ms`, { stage: 'execute' }));
+      }, timeoutMs);
+      timer.unref?.();
+      const onAbort = () => {
+        clearTimeout(timer);
+        entry.pending.delete(reqId);
+        rej(new EngineError('CANCELLED', 'The step was cancelled', { stage: 'execute' }));
+      };
+      if (context.signal) {
+        if (context.signal.aborted) {
+          clearTimeout(timer);
+          rej(new EngineError('CANCELLED', 'The step was cancelled', { stage: 'execute' }));
+          return;
+        }
+        context.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      entry.pending.set(reqId, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          context.signal?.removeEventListener('abort', onAbort);
+          res(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          context.signal?.removeEventListener('abort', onAbort);
+          rej(err);
+        },
+      });
+      entry.socket!.write(`${JSON.stringify({ cmd: 'step', id: reqId, stepOrdinal, step: plainStep, isLastStep: params.isLastStep })}\n`);
+    }).catch(async (err) => {
+      if (err instanceof EngineError && err.code === 'STEP_TIMEOUT') {
+        await this.closeSession(session.sessionId).catch(() => {});
+        return { ok: false, errorCode: 'STEP_TIMEOUT', errorMessage: err.message } as StepServerResponse;
+      }
+      throw err;
+    });
+    await eventChain;
+
+    let screenshotKey: string | undefined;
+    if (livePage && typeof livePage.screenshot === 'function') {
+      const shotBytes = await livePage.screenshot({ type: 'png' }).catch(() => null);
+      if (shotBytes && shotBytes.byteLength > 0) {
+        this.#o.recordFallbackFrame?.(session.sessionId, shotBytes);
+        const key = `step-${stepOrdinal}-a${attempt}.png`;
+        await this.#o.evidence.put(job.teamId, job.runId, key, shotBytes, { mediaType: 'image/png' }).then(() => {
+          screenshotKey = key;
+        }).catch(() => {
+          screenshotKey = undefined;
+        });
+      }
+    }
+
+    const observedUrl = (response.observedUrl ?? (typeof livePage?.url === 'function' ? livePage.url() : undefined)) || undefined;
+    let status: StepAttemptStatus = 'PASSED';
+    let failureCode: StepAttemptFailureCode | undefined;
+    let reason: string | undefined;
+    if (!response.ok) {
+      const outcome = classifyE2eStepFailure({
+        stepType: step.type,
+        error: { code: response.errorCode ?? '', message: response.errorMessage ?? '' },
+        message: response.errorMessage,
+      });
+      status = outcome.status;
+      failureCode = outcome.failureCode;
+      reason = scrub(outcome.reason ?? response.errorMessage ?? undefined);
+    }
+
+    const endedEpochMs = this.#now();
+    const durationMs = Math.max(0, endedEpochMs - startedEpochMs);
+    const replayEndOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, endedEpochMs);
+    await emit({
+      eventId: `${stepId}:a${attempt}:completed`,
+      elapsedMs: replayEndOffsetMs,
+      replayOffsetMs: replayEndOffsetMs,
+      kind: 'step.state',
+      type: 'COMPLETED',
+      phase: 'COMPLETED',
+      outcome: status,
+      correlation: { stepId, actionId: null, assertionId: null },
+      safePayload: {
+        ...stepSnapshot,
+        ...(failureCode ? { failure_code: failureCode } : {}),
+        ...(reason ? { reason } : {}),
+      },
+    });
+    return {
+      stepId,
+      stepOrdinal,
+      attempt,
+      runner: 'e2e',
+      status,
+      ...(failureCode ? { failureCode } : {}),
+      ...(reason ? { reason } : {}),
+      ...(observedUrl ? { observedUrl } : {}),
+      durationMs,
+      modelCalls: substepSeq > 0 ? 1 : 0,
+      replayStartOffsetMs,
+      replayEndOffsetMs,
+      ...(screenshotKey ? { screenshotKey } : {}),
+    };
   }
 
   #resolveProjectDir(): string {
@@ -510,6 +968,31 @@ export class E2eStepRunner implements StepRunnerPort {
       correlation: { stepId, actionId: null, assertionId: null },
       safePayload: stepSnapshot,
     });
+
+    if (this.#usePersistentServer()) {
+      try {
+        return await this.#runStepPersistent({
+          input,
+          context,
+          plainStep,
+          projectDir,
+          testFile,
+          resolved,
+          user,
+          livePage,
+          isLastStep,
+          startedEpochMs,
+          replayStartOffsetMs,
+          stepSnapshot,
+          emit,
+          scrub,
+          secrets,
+          logDir,
+        });
+      } finally {
+        await rm(outDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
 
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
