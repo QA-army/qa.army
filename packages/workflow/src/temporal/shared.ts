@@ -318,12 +318,22 @@ export interface AcquireSessionInput extends AttemptInput {
   readonly targetOrigin?: string;
 }
 
+export interface FinalizeSessionPlannedStep {
+  readonly stepOrdinal: number;
+  readonly type: 'act' | 'assert' | 'screenshot';
+  readonly title: string;
+}
+
 export interface FinalizeSessionInput {
   readonly session: SessionHandle;
   readonly teamId: string;
   readonly runId: string;
   readonly outcome: 'ok' | 'failed' | 'cancelled';
   readonly stepSummaries?: readonly StepAttemptSummary[];
+  readonly plannedSteps?: readonly FinalizeSessionPlannedStep[];
+  readonly flowName?: string;
+  readonly runAttempt?: number;
+  readonly hasVerdict?: boolean;
 }
 
 /** Compact (<16 KB) observation artifact reference returned by `observeScreenActivity`. */
