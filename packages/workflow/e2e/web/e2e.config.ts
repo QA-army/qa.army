@@ -20,10 +20,23 @@ const rawBypassSecret = process.env.QAARMY_VERCEL_BYPASS_SECRET;
 const bypassSecret = rawBypassSecret && VERCEL_BYPASS_SECRET_RE.test(rawBypassSecret) ? rawBypassSecret : undefined;
 const rawCdpEndpoint = process.env.QAARMY_CDP_ENDPOINT?.trim();
 const cdpEndpoint = rawCdpEndpoint && /^(?:wss?|https?):\/\//.test(rawCdpEndpoint) ? rawCdpEndpoint : undefined;
+// Per-step slice mode (`E2eStepRunner`): attach persistently to the host's existing `contexts()[0]`
+// via `reconnectEndpoint` so cookies, localStorage, and host-owned continuous recording/debugger streams
+// remain unbroken across `e2e -> e2e` and `e2e -> Midscene` steps. `headers` is omitted in persistent
+// mode because `@e2e-dev/web` forbids context-creation options alongside `reconnectEndpoint` (the host
+// `LocalChromiumSessionManager` already applies preview bypass headers on the persistent context).
+const stepSliceMode = process.env.QAARMY_STEP_SLICE === '1' && Boolean(cdpEndpoint);
 
 const webOptions = {
-  ...(cdpEndpoint ? { connect: { cdpEndpoint: async () => cdpEndpoint } } : {}),
-  ...(bypassSecret
+  ...(cdpEndpoint
+    ? {
+        connect: {
+          cdpEndpoint: async () => cdpEndpoint,
+          ...(stepSliceMode ? { reconnectEndpoint: async () => cdpEndpoint } : {}),
+        },
+      }
+    : {}),
+  ...(bypassSecret && !stepSliceMode
     ? {
         headers: {
           'x-vercel-protection-bypass': bypassSecret,

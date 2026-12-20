@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import type { TestStep } from '@qa-army-platform/contracts';
+import type { Page } from '@qa-army/runner/midscene';
 import { WEB_TARGET } from '../../devices/local-chromium/farm.ts';
 import { EngineError } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
@@ -75,6 +76,8 @@ export interface E2eStepRunnerOptions {
   readonly graceMs?: number;
   readonly stallMs?: number;
   readonly stepTimeoutMs?: number;
+  /** Optional host live-page accessor (e.g. `(id) => sessionManager.getLivePage(id)`) used to preserve URL/scroll/sessionStorage across per-step `e2e` slices. */
+  readonly getLivePage?: (sessionId: string) => Page | null;
   readonly recordFallbackFrame?: (sessionId: string, pngBytes: Buffer) => void;
   readonly now?: () => number;
 }
@@ -103,7 +106,7 @@ function stepTypeLabel(step: TestStep): 'ACT' | 'ASSERT' | 'SCREENSHOT' {
   return 'ACT';
 }
 
-function toPlainStep(step: TestStep, job: StepAttemptInput['job'], stepOrdinal: number): PlainStep {
+function toPlainStep(step: TestStep, job: StepAttemptInput['job'], stepOrdinal: number): PlainStep & { selector?: string } {
   const stepType = String(step.type).toLowerCase();
   if (!VALID_STEP_TYPES.has(stepType)) {
     throw new EngineError(
@@ -122,10 +125,13 @@ function toPlainStep(step: TestStep, job: StepAttemptInput['job'], stepOrdinal: 
   const evidence = verifyEntry
     ? { dom: verifyEntry.dom === true, ...(verifyEntry.explore === true ? { explore: true } : {}) }
     : undefined;
+  const rawSelector = (step as { selector?: unknown }).selector;
+  const selector = typeof rawSelector === 'string' && rawSelector.trim() ? rawSelector.trim() : undefined;
   return {
     type: stepType as PlainStepType,
     title: title || 'Log in with the test user',
     ...(evidence ? { evidence } : {}),
+    ...(selector ? { selector } : {}),
   };
 }
 
@@ -268,23 +274,41 @@ export function classifyE2eStepFailure(input: {
   const code = (input.error?.code ?? '').trim().toUpperCase();
   const message = (input.error?.message ?? input.message ?? '').trim();
 
-  if (BUDGET_CODE_RE.test(code) || BUDGET_MSG_RE.test(message)) {
+  // D16: Explicit ASSERTION_FAILED code ALWAYS wins, regardless of words inside the assertion message.
+  if (code === 'ASSERTION_FAILED') {
+    return { status: 'FAILED', failureCode: 'ASSERTION_FAILED', ...(message ? { reason: message } : {}) };
+  }
+
+  // Explicit structured non-assertion error codes / report statuses take precedence next.
+  if (BUDGET_CODE_RE.test(code)) {
     return { status: 'BLOCKED', failureCode: 'STEP_BUDGET_EXHAUSTED', ...(message ? { reason: message } : {}) };
   }
-  if (POLICY_CODE_RE.test(code) || POLICY_MSG_RE.test(message)) {
+  if (POLICY_CODE_RE.test(code)) {
     return { status: 'BLOCKED', failureCode: 'POLICY_DENIED', ...(message ? { reason: message } : {}) };
   }
-  if (TIMEOUT_CODE_RE.test(code) || input.reportStatus === 'timed-out' || TIMEOUT_MSG_RE.test(message)) {
+  if (TIMEOUT_CODE_RE.test(code) || input.reportStatus === 'timed-out') {
     return { status: 'BLOCKED', failureCode: 'STEP_TIMEOUT', ...(message ? { reason: message } : {}) };
   }
   if (NOT_ACTIONABLE_CODE_RE.test(code) || input.reportStatus === 'blocked' || input.verdict === 'BLOCKED') {
     return { status: 'BLOCKED', failureCode: 'NOT_ACTIONABLE', ...(message ? { reason: message } : {}) };
   }
-  // An explicit assertion step that was evaluated and failed is always ASSERTION_FAILED (D16).
-  if (input.stepType === 'assert' || code === 'ASSERTION_FAILED') {
+
+  // D16: For an assert step without an explicit non-assertion error code, NEVER let freeform
+  // message regexes (e.g. "Verify no 'Request timed out' banner appears") reclassify FAILED as BLOCKED.
+  if (input.stepType === 'assert') {
     return { status: 'FAILED', failureCode: 'ASSERTION_FAILED', ...(message ? { reason: message } : {}) };
   }
-  // An act step that could not interact with a non-DOM / obscured target is NOT_ACTIONABLE, not an assertion failure.
+
+  // Non-assert steps (e.g. act) with generic/missing error code fall back to message diagnostics.
+  if (BUDGET_MSG_RE.test(message)) {
+    return { status: 'BLOCKED', failureCode: 'STEP_BUDGET_EXHAUSTED', ...(message ? { reason: message } : {}) };
+  }
+  if (POLICY_MSG_RE.test(message)) {
+    return { status: 'BLOCKED', failureCode: 'POLICY_DENIED', ...(message ? { reason: message } : {}) };
+  }
+  if (TIMEOUT_MSG_RE.test(message)) {
+    return { status: 'BLOCKED', failureCode: 'STEP_TIMEOUT', ...(message ? { reason: message } : {}) };
+  }
   if (NOT_ACTIONABLE_MSG_RE.test(message)) {
     return { status: 'BLOCKED', failureCode: 'NOT_ACTIONABLE', ...(message ? { reason: message } : {}) };
   }
@@ -419,6 +443,62 @@ export class E2eStepRunner implements StepRunnerPort {
     };
     await writeFile(planFile, JSON.stringify(planDoc, null, 2), 'utf8');
 
+    // Snapshot live page URL/scroll/sessionStorage so persistent-CDP reconnection (`@e2e-dev/web`
+    // `reconnectEndpoint`, which briefly resets the first tab to `about:blank` during init)
+    // resumes the exact page state left by prior steps while keeping cookies, localStorage, and
+    // host-owned continuous recording/console/network unbroken on `contexts()[0]`.
+    let resumeFile: string | undefined;
+    const resolverWithPage = this.#o.endpointResolver as SessionEndpointResolver & {
+      getLivePage?: (id: string) => Page | null;
+    };
+    const livePage =
+      this.#o.getLivePage?.(session.sessionId) ??
+      resolverWithPage.getLivePage?.(session.sessionId) ??
+      null;
+    if (livePage && (typeof livePage.isClosed !== 'function' || !livePage.isClosed())) {
+      const currentUrl = typeof livePage.url === 'function' ? livePage.url() : '';
+      if (/^https?:\/\//i.test(currentUrl)) {
+        const snapshot = await livePage
+          .evaluate(() => {
+            const win = globalThis as unknown as {
+              scrollX?: number;
+              scrollY?: number;
+              sessionStorage?: { length: number; key(i: number): string | null; getItem(k: string): string | null };
+            };
+            const entries: Array<[string, string]> = [];
+            try {
+              const store = win.sessionStorage;
+              if (store) {
+                for (let idx = 0; idx < store.length && entries.length < 64; idx += 1) {
+                  const k = store.key(idx);
+                  if (k !== null) {
+                    const v = store.getItem(k);
+                    if (v !== null && v.length <= 4_096) entries.push([k, v]);
+                  }
+                }
+              }
+            } catch {
+              // Ignore opaque-origin storage errors.
+            }
+            return {
+              scrollX: Math.round(win.scrollX || 0),
+              scrollY: Math.round(win.scrollY || 0),
+              sessionStorage: entries,
+            };
+          })
+          .catch(() => ({ scrollX: 0, scrollY: 0, sessionStorage: [] as Array<[string, string]> }));
+        resumeFile = join(outDir, 'step-resume.json');
+        await writeFile(
+          resumeFile,
+          JSON.stringify({ url: currentUrl, ...snapshot }),
+          { mode: 0o600 },
+        );
+      }
+    }
+
+    const totalEnabledSteps = [...(job.setup ?? []), ...(job.steps ?? [])].filter((s) => !s.disabled).length;
+    const isLastStep = totalEnabledSteps > 0 && stepOrdinal >= totalEnabledSteps;
+
     await emit({
       eventId: `${stepId}:a${attempt}:started`,
       elapsedMs: replayStartOffsetMs,
@@ -469,6 +549,9 @@ export class E2eStepRunner implements StepRunnerPort {
           ...baseEnv,
           QAARMY_TARGET_URL: job.targetUrl ?? session.targetOrigin,
           QAARMY_CDP_ENDPOINT: resolved.cdpEndpoint,
+          QAARMY_STEP_SLICE: '1',
+          QAARMY_STEP_IS_LAST: isLastStep ? '1' : '0',
+          ...(resumeFile ? { QAARMY_STEP_RESUME_FILE: resumeFile } : {}),
           QAARMY_VIEWPORT: webViewportEnv(session.viewport),
           ...(resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: resolved.vercelBypassSecret } : {}),
           QAARMY_PLAN_FILE: planFile,

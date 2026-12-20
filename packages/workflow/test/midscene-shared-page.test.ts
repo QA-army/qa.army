@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import type { TestStep } from '@qa-army-platform/contracts';
 import type { Browser, BrowserContext, Page } from '@qa-army/runner/midscene';
@@ -13,6 +14,7 @@ import type { DeviceFarm, FarmSession } from '../src/devices/farm.ts';
 import { EngineError, type RunJob } from '../src/runs/engine.ts';
 import { MemoryEvidenceStore } from '../src/runs/evidence.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE } from '../src/runs/e2e/evidence.ts';
+import { WEB_RECORDING_FILE } from '../src/devices/local-chromium/farm.ts';
 import { E2eStepRunner, classifyE2eStepFailure } from '../src/runs/e2e/step-runner.ts';
 import { LIVE_SUBSTEP_PREFIX } from '../src/runs/e2e/explore-engine.ts';
 import { MidsceneDeviceEngine, MidsceneStepRunner, type MidsceneAgentLike } from '../src/runs/midscene/engine.ts';
@@ -602,6 +604,7 @@ test('E2eStepRunner streams @@QAARMY_SUBSTEP@@ into run-event.v2 and distinguish
     );
 
     assert.equal(capturedEnv.QAARMY_CDP_ENDPOINT, 'ws://127.0.0.1:45555/devtools/browser/dddddddd-dddd-dddd-dddd-dddddddddddd');
+    assert.equal(capturedEnv.QAARMY_STEP_SLICE, '1');
     assert.equal(capturedEnv.QAARMY_LIVE_SUBSTEPS, '1');
     assert.equal(capturedEnv.QAARMY_VIDEO, 'off');
     assert.equal(capturedEnv.QAARMY_LIVE_VIEW, 'off');
@@ -650,7 +653,264 @@ test('E2eStepRunner streams @@QAARMY_SUBSTEP@@ into run-event.v2 and distinguish
       }),
       { status: 'BLOCKED', failureCode: 'STEP_BUDGET_EXHAUSTED', reason: 'Exceeded 12 turns' },
     );
+
+    // D16 regression: assertion messages mentioning "timed out", "max steps", "blocked", or "cross-origin"
+    // must NEVER be reclassified from FAILED / ASSERTION_FAILED into BLOCKED.
+    for (const trickyMessage of [
+      "Verify no 'Request timed out' banner appears",
+      "Verify 'max steps' warning is not displayed",
+      "Verify user is not shown 'Account blocked' notice",
+      "Verify no cross-origin error banner is visible",
+    ]) {
+      assert.deepEqual(
+        classifyE2eStepFailure({
+          stepType: 'assert',
+          reportStatus: 'failed',
+          verdict: 'FAILED',
+          error: { code: 'ASSERTION_FAILED', message: trickyMessage },
+        }),
+        { status: 'FAILED', failureCode: 'ASSERTION_FAILED', reason: trickyMessage },
+      );
+      assert.deepEqual(
+        classifyE2eStepFailure({
+          stepType: 'assert',
+          reportStatus: 'failed',
+          verdict: 'FAILED',
+          error: { code: '', message: trickyMessage },
+        }),
+        { status: 'FAILED', failureCode: 'ASSERTION_FAILED', reason: trickyMessage },
+      );
+    }
+    // Explicit structured STEP_TIMEOUT code on an assert still classifies as BLOCKED / STEP_TIMEOUT.
+    assert.deepEqual(
+      classifyE2eStepFailure({
+        stepType: 'assert',
+        reportStatus: 'timed-out',
+        error: { code: 'STEP_TIMEOUT', message: 'agent.waitFor exceeded its 45000 ms timeout' },
+      }),
+      { status: 'BLOCKED', failureCode: 'STEP_TIMEOUT', reason: 'agent.waitFor exceeded its 45000 ms timeout' },
+    );
   } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('Real Chromium E2eStepRunner -> E2eStepRunner -> MidsceneStepRunner share contexts()[0] live page, state, and continuous host debugger logs', async () => {
+  const workflowPkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const workDir = mkdtempSync(join(tmpdir(), 'qa-real-e2e-to-midscene-'));
+  const server = createServer((req, res) => {
+    if (req.url === '/page') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'set-cookie': 'qa_session=alive_42; Path=/',
+      });
+      res.end(`<!doctype html>
+<html>
+  <head><title>E2e to Midscene Continuity</title></head>
+  <body style="margin:0;height:3000px;">
+    <h1 id="headline">Initial State</h1>
+    <button id="advance-btn" style="margin-top:40px;height:40px;">Advance to Step 2</button>
+    <button id="carousel-btn" style="margin-top:1100px;height:40px;">View case study: TRMS AI Chatbot</button>
+    <script>
+      localStorage.setItem('qa_token', 'persisted_local_state');
+      console.info('e2e-step1-loaded');
+      document.getElementById('advance-btn').addEventListener('click', () => {
+        localStorage.setItem('step2_clicked', 'yes');
+        sessionStorage.setItem('step2_session', 'kept');
+        document.getElementById('headline').textContent = 'Step 2 Mutated DOM';
+        window.scrollTo(0, 900);
+        console.info('e2e-step2-clicked');
+      });
+      document.getElementById('carousel-btn').addEventListener('click', () => {
+        document.getElementById('headline').textContent = 'Midscene Step 3 Completed';
+        console.info('midscene-step3-clicked');
+      });
+    </script>
+  </body>
+</html>`);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  await new Promise<void>((resolveListen, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const origin = `http://127.0.0.1:${port}`;
+
+  const evidence = new MemoryEvidenceStore();
+  const manager = new LocalChromiumSessionManager({
+    workDir,
+    evidence,
+    workerId: 'real-continuity-host',
+  });
+
+  try {
+    const step1: TestStep = { type: 'act', title: 'Open /page' };
+    const step2 = { type: 'act', title: 'Click Advance to Step 2', selector: '#advance-btn' } as unknown as TestStep;
+    const step3: TestStep = { type: 'act', title: 'View case study: TRMS AI Chatbot' };
+    const job = makeJob({
+      runId: 'run-66666666-6666-6666-6666-666666666666',
+      targetUrl: `${origin}/page`,
+      steps: [step1, step2, step3],
+    });
+
+    const handle = await manager.openSession({ job, disableVideo: false });
+
+    const realE2eWebDir = join(workflowPkgRoot, 'e2e', 'web');
+    const hasRealE2eWebDeps = existsSync(join(realE2eWebDir, 'node_modules', '@ai-sdk', 'anthropic'));
+    let projectDir = realE2eWebDir;
+    if (!hasRealE2eWebDeps) {
+      // Bare root `npm ci` fallback (without nested `e2e/web/node_modules`): exercise the exact same
+      // `@e2e-dev/web` persistent `reconnectEndpoint` + `QAARMY_STEP_RESUME_FILE` path using root `node_modules`.
+      projectDir = join(workDir, 'e2e-fallback');
+      mkdirSync(join(projectDir, 'tests', 'workspace'), { recursive: true });
+      writeFileSync(
+        join(projectDir, 'e2e.config.ts'),
+        `import { web } from '@e2e-dev/web';
+const cdp = process.env.QAARMY_CDP_ENDPOINT!;
+const slice = process.env.QAARMY_STEP_SLICE === '1';
+export default {
+  targets: [{ name: 'web-chromium', engine: web({ connect: { cdpEndpoint: async () => cdp, ...(slice ? { reconnectEndpoint: async () => cdp } : {}) } }), app: { url: process.env.QAARMY_TARGET_URL! } }],
+  timeout: 60_000,
+  output: process.env.E2E_OUTPUT ?? '.e2e',
+  workers: 1,
+};
+`,
+      );
+      writeFileSync(
+        join(projectDir, 'tests', 'workspace', 'plain-language.e2e.ts'),
+        `import { readFileSync } from 'node:fs';
+import { test } from '@e2e-dev/web';
+const plan = JSON.parse(readFileSync(process.env.QAARMY_PLAN_FILE!, 'utf8'));
+test('plain-language slice', async ({ app, browser }) => {
+  const resumePath = process.env.QAARMY_STEP_RESUME_FILE;
+  if (resumePath) {
+    const state = JSON.parse(readFileSync(resumePath, 'utf8'));
+    if (state.url) await app.open(state.url);
+  }
+  for (const step of plan.steps) {
+    if (step.title.startsWith('Open /')) {
+      await app.open(step.title.slice('Open '.length));
+    } else if (step.selector) {
+      await browser.locator(step.selector).tap();
+    }
+  }
+});
+`,
+      );
+    }
+
+    const e2eRunner = new E2eStepRunner({
+      e2eRoot: workflowPkgRoot,
+      projectDir,
+      workDir: join(workDir, 'e2e-work'),
+      endpointResolver: manager,
+      evidence,
+      stepTimeoutMs: 45_000,
+    });
+
+    // Step 1: REAL `npx e2e run` connects over persistent CDP (`reconnectEndpoint`) to contexts()[0] and opens /page.
+    const e2eStep1Events: StepRunEventV2[] = [];
+    const s1 = await e2eRunner.runStep(
+      {
+        session: handle,
+        job,
+        stepOrdinal: 1,
+        stepId: 'stp_01',
+        step: step1,
+        attempt: 1,
+        runner: 'e2e',
+        userRef: null,
+      },
+      { onEvent: (ev) => { e2eStep1Events.push(ev); } },
+    );
+    assert.equal(s1.status, 'PASSED', `Step 1 failed: ${s1.reason ?? ''}`);
+    assert.ok(e2eStep1Events.some((e) => e.kind === 'step.state' && e.type === 'COMPLETED' && e.outcome === 'PASSED'));
+
+    // Step 2: REAL `npx e2e run` resumes on contexts()[0]'s live page, clicks `#advance-btn`, mutates DOM + localStorage + scrollY.
+    const s2 = await e2eRunner.runStep({
+      session: handle,
+      job,
+      stepOrdinal: 2,
+      stepId: 'stp_02',
+      step: step2,
+      attempt: 1,
+      runner: 'e2e',
+      userRef: null,
+    });
+    assert.equal(s2.status, 'PASSED', `Step 2 failed: ${s2.reason ?? ''}`);
+
+    // Step 3 (Attempt 2): REAL MidsceneStepRunner attaches over CDP to contexts()[0] and sees the exact live state left by E2eStepRunner!
+    const midscene = new MidsceneStepRunner({
+      endpointResolver: manager,
+      evidence,
+      env: { MIDSCENE_MODEL_API_KEY: 'test-key', MIDSCENE_MODEL_NAME: 'qwen.qwen3-vl-235b-a22b' },
+      createAgent: (page): MidsceneAgentLike => ({
+        async aiAct() {
+          const seen = await page.evaluate(() => ({
+            url: window.location.href,
+            cookie: document.cookie,
+            qaToken: localStorage.getItem('qa_token'),
+            step2Clicked: localStorage.getItem('step2_clicked'),
+            sessionFlag: sessionStorage.getItem('step2_session'),
+            scrollY: window.scrollY,
+            heading: document.getElementById('headline')?.textContent ?? '',
+          }));
+          assert.equal(seen.url, `${origin}/page`);
+          assert.match(seen.cookie, /qa_session=alive_42/);
+          assert.equal(seen.qaToken, 'persisted_local_state');
+          assert.equal(seen.step2Clicked, 'yes');
+          assert.equal(seen.sessionFlag, 'kept');
+          assert.equal(seen.scrollY, 900);
+          assert.equal(seen.heading, 'Step 2 Mutated DOM');
+          await page.click('#carousel-btn');
+          return {
+            reasoning: 'Clicked #carousel-btn on the live page handed off from E2eStepRunner.',
+            tokens: { input: 512, output: 38 },
+          };
+        },
+        async aiAssert() {},
+        async destroy() {},
+      }),
+    });
+
+    const s3 = await midscene.runStep({
+      session: handle,
+      job,
+      stepOrdinal: 3,
+      stepId: 'stp_03',
+      step: step3,
+      attempt: 2,
+      runner: 'midscene',
+      userRef: null,
+    });
+    assert.equal(s3.status, 'PASSED');
+    assert.equal(s3.attempt, 2);
+
+    // Host page remains open with final Midscene DOM mutation intact.
+    const hostPageAfter = manager.getLivePage(handle.sessionId);
+    assert.ok(hostPageAfter && !hostPageAfter.isClosed());
+    assert.equal(
+      await hostPageAfter.evaluate(() => document.getElementById('headline')?.textContent ?? ''),
+      'Midscene Step 3 Completed',
+    );
+
+    // Finalize verifies ODR closure and proves host-owned continuous WebM recording + console.ndjson + network.ndjson recorded BOTH e2e AND Midscene!
+    const finalized = await manager.finalizeSession(handle);
+    assert.equal(finalized.closureVerified, true);
+    const webmEvidence = await evidence.get(job.teamId, job.runId, WEB_RECORDING_FILE);
+    assert.ok(webmEvidence && webmEvidence.byteSize > 0, 'host-owned continuous recording.webm must be captured across e2e -> Midscene');
+    const consoleText = new TextDecoder().decode((await evidence.get(job.teamId, job.runId, CONSOLE_NDJSON_FILE))!.bytes);
+    const networkText = new TextDecoder().decode((await evidence.get(job.teamId, job.runId, NETWORK_NDJSON_FILE))!.bytes);
+    assert.match(consoleText, /e2e-step1-loaded/);
+    assert.match(consoleText, /e2e-step2-clicked/);
+    assert.match(consoleText, /midscene-step3-clicked/);
+    assert.match(networkText, /\/page/);
+  } finally {
+    await manager.sweepSession('run-66666666-6666-6666-6666-666666666666').catch(() => {});
+    server.close();
     rmSync(workDir, { recursive: true, force: true });
   }
 });
