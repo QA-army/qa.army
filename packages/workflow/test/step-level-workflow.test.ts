@@ -239,6 +239,95 @@ test('acquireSessionActivity rejects raw CDP URLs, tokens, or oversized SessionH
     // Oversized >2048 B payload rejected
     handleToReturn = makeSessionHandle({ provider: 'x'.repeat(2_200) });
     await assert.rejects(() => activities.acquireSessionActivity(baseAttempt), /2048 byte Temporal history budget/);
+
+    // Credentials, query tokens, paths, or ws:// in targetOrigin rejected
+    for (const badOrigin of [
+      'https://user:pass@theanshumdev.site',
+      'https://theanshumdev.site/?token=secret',
+      'https://theanshumdev.site/dashboard',
+      'ws://127.0.0.1:9222',
+      'not-a-url',
+    ]) {
+      handleToReturn = makeSessionHandle({ targetOrigin: badOrigin });
+      await assert.rejects(
+        () => activities.acquireSessionActivity(baseAttempt),
+        /targetOrigin must be a (?:valid|clean) http\(s\) origin/,
+        `targetOrigin "${badOrigin}" must be rejected`,
+      );
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('runStepActivity aligns persisted stepIndex with rawIndex when disabled steps precede an enabled step', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'qa-step-raw-index-'));
+  try {
+    const store = new SqliteStore(join(work, 'store.db'));
+    const teamId = 'wsp_test';
+    const runId = 'run_disabled_offset';
+    await store.createRun({
+      id: runId,
+      teamId,
+      projectId: 'prj_test',
+      testId: 'tst_test',
+      status: 'running',
+      createdAt: '2026-12-20T01:00:00.000Z',
+      startedAt: '2026-12-20T01:00:00.000Z',
+      stepResults: [],
+    } as never);
+
+    const job = makeWebJob({
+      runId,
+      steps: [
+        { type: 'act', title: 'Disabled step 0', disabled: true },
+        { type: 'act', title: 'Enabled step 1' },
+        { type: 'act', title: 'Disabled step 2', disabled: true },
+        { type: 'assert', title: 'Enabled step 2 (rawIndex 3)' },
+      ],
+    });
+    const session = makeSessionHandle({ runId, teamId });
+
+    const activities = createActivities({
+      store,
+      engines: {},
+      stepSessions: {
+        async acquire() {
+          return session;
+        },
+        async runStep(input) {
+          return {
+            stepId: input.stepId,
+            stepOrdinal: input.stepOrdinal,
+            attempt: input.attempt,
+            runner: input.runner,
+            status: 'PASSED',
+            durationMs: 40,
+            modelCalls: 1,
+            replayStartOffsetMs: 100,
+            replayEndOffsetMs: 140,
+          };
+        },
+        async finalize() {
+          throw new Error('unused');
+        },
+      },
+    });
+
+    await activities.runStepActivity({
+      session,
+      job,
+      stepOrdinal: 2,
+      stepId: 'step-2',
+      step: job.steps[3]!,
+      attempt: 1,
+      runner: 'e2e',
+      userRef: null,
+    });
+
+    const saved = await store.getRun(teamId, runId);
+    assert.ok(saved?.stepResults?.length === 1);
+    assert.equal(saved!.stepResults![0]!.stepIndex, 3, 'stepIndex must match rawIndex (3) even with two preceding disabled steps');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

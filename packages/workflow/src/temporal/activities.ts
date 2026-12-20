@@ -183,14 +183,37 @@ function validateSessionHandle(handle: SessionHandle): SessionHandle {
       { stage: 'dispatch', retryable: false },
     );
   }
-  const serialized = JSON.stringify(handle);
-  if (FORBIDDEN_ENDPOINT_SECRET_RE.test(serialized.replace(handle.targetOrigin, ''))) {
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(handle.targetOrigin);
+  } catch {
+    throw new EngineError(
+      'UNSAFE_SESSION_HANDLE',
+      'SessionHandle.targetOrigin must be a valid http(s) origin without credentials, paths, or query tokens',
+      { stage: 'dispatch', retryable: false },
+    );
+  }
+  if (
+    (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') ||
+    parsedOrigin.origin !== handle.targetOrigin ||
+    parsedOrigin.username !== '' ||
+    parsedOrigin.password !== ''
+  ) {
+    throw new EngineError(
+      'UNSAFE_SESSION_HANDLE',
+      'SessionHandle.targetOrigin must be a clean http(s) origin without credentials, paths, or query tokens',
+      { stage: 'dispatch', retryable: false },
+    );
+  }
+  const { targetOrigin: _targetOrigin, ...rest } = handle;
+  if (FORBIDDEN_ENDPOINT_SECRET_RE.test(JSON.stringify(rest))) {
     throw new EngineError(
       'UNSAFE_SESSION_HANDLE',
       'SessionHandle payload must not contain raw CDP endpoints, tokens, or auth headers',
       { stage: 'dispatch', retryable: false },
     );
   }
+  const serialized = JSON.stringify(handle);
   const byteLength = Buffer.byteLength(serialized, 'utf8');
   if (byteLength > MAX_SESSION_HANDLE_BYTES) {
     throw new EngineError(
@@ -200,6 +223,17 @@ function validateSessionHandle(handle: SessionHandle): SessionHandle {
     );
   }
   return handle;
+}
+
+function resolveRawStepIndex(job: RunJob, stepOrdinal: number): number {
+  const allSteps = [...(job.setup ?? []), ...(job.steps ?? [])];
+  let enabledOrdinal = 0;
+  for (let rawIndex = 0; rawIndex < allSteps.length; rawIndex++) {
+    if (allSteps[rawIndex]?.disabled) continue;
+    enabledOrdinal += 1;
+    if (enabledOrdinal === stepOrdinal) return rawIndex;
+  }
+  return Math.max(0, stepOrdinal - 1);
 }
 
 function stepErrorCodeOf(code: StepAttemptFailureCode | undefined): StepResult['errorCode'] {
@@ -217,9 +251,9 @@ function stepErrorCodeOf(code: StepAttemptFailureCode | undefined): StepResult['
   }
 }
 
-function summaryToStepResult(summary: StepAttemptSummary, startedAt: Date, completedAt: Date): StepResult {
+function summaryToStepResult(summary: StepAttemptSummary, job: RunJob, startedAt: Date, completedAt: Date): StepResult {
   return {
-    stepIndex: Math.max(0, summary.stepOrdinal - 1),
+    stepIndex: resolveRawStepIndex(job, summary.stepOrdinal),
     status:
       summary.status === 'PASSED'
         ? 'passed'
@@ -696,7 +730,7 @@ export function createActivities(deps: ActivityDeps) {
             store,
             input.session.teamId,
             input.session.runId,
-            summaryToStepResult(summary, startedAt, now()),
+            summaryToStepResult(summary, input.job, startedAt, now()),
           ).catch((error: unknown) => rt.warn('step summary write failed', { error: String(error) }));
         }
         return summary;

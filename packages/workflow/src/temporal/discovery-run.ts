@@ -419,6 +419,7 @@ async function runWebDiscoveryTurnLoop(
   const releaseProxyFor = (taskQueue: string) =>
     proxyActivities<Pick<DiscoveryActivities, 'releaseExploreSession'>>({
       taskQueue,
+      ...(taskQueue !== runnerQueue ? { scheduleToStartTimeout: '15 seconds' } : {}),
       startToCloseTimeout: '2 minutes',
       heartbeatTimeout: '30 seconds',
       retry: { maximumAttempts: 1 },
