@@ -1,7 +1,7 @@
 // Names and shapes shared by the run workflow, its activities, the dispatcher and the worker.
 // The workflow bundle includes this file, so it has type imports only: nothing here may touch
 // Node, the store or the network (Temporal's workflow sandbox forbids it).
-import type { StepResult, TestOutput } from '@qa-army-platform/contracts';
+import type { StepResult, TestOutput, TestStep } from '@qa-army-platform/contracts';
 import type {
   RunJob,
   WebPlanAuthContinuation,
@@ -184,3 +184,206 @@ export const MIDSCENE_RUNNER_PATCH = 'midscene-specialist-runner-v1';
  * The workflow's patch id for escalating non-mutating `BLOCKED` web Runs from `e2e` to `MIDSCENE_QUEUE`.
  */
 export const MIDSCENE_FALLBACK_PATCH = 'midscene-blocked-fallback-v1';
+
+/**
+ * The workflow's patch id for step-level web Run execution (`acquireSessionActivity` -> per-step
+ * `runStepActivity` with Attempt 2 `midscene` escalation on blocked non-mutating steps ->
+ * `finalizeSessionActivity`).
+ */
+export const STEP_LEVEL_EXECUTION_PATCH = 'step-level-execution-v1';
+
+/**
+ * The workflow's patch id for turn-level `DiscoveryRunWorkflow` decomposition (`observeScreenActivity`
+ * -> deterministic same-origin guardrail -> `decideNextExploreStepActivity` ->
+ * `executeExploreStepActivity` with `continueAsNew` every 25 turns).
+ */
+export const DISCOVERY_TURN_LOOP_PATCH = 'discovery-turn-loop-v1';
+
+/** Worker-local sticky task queue for host-owned local Chromium sessions. */
+export function sessionStickyQueue(workerId: string): string {
+  const cleaned = workerId.trim();
+  if (!/^[A-Za-z0-9._:-]{1,120}$/.test(cleaned)) {
+    throw new Error(`Invalid workerId for session sticky queue: "${workerId}"`);
+  }
+  return `qaarmy-session-${cleaned}`;
+}
+
+/** Maximum serialized byte budget for a SessionHandle stored in Temporal workflow history. */
+export const MAX_SESSION_HANDLE_BYTES = 2_048;
+
+/** Maximum serialized byte budget for compact turn-level exploration observations/results. */
+export const MAX_EXPLORE_PAYLOAD_BYTES = 16_384;
+
+export type StepRunnerKind = 'e2e' | 'midscene';
+
+export type StepAttemptStatus = 'PASSED' | 'FAILED' | 'BLOCKED' | 'SKIPPED';
+
+export type StepAttemptFailureCode =
+  | 'ASSERTION_FAILED'
+  | 'NOT_ACTIONABLE'
+  | 'STEP_BUDGET_EXHAUSTED'
+  | 'POLICY_DENIED'
+  | 'STEP_TIMEOUT';
+
+export type StepLiveActivity = 'observe' | 'model' | 'action' | 'replay';
+
+export interface SessionDeviceInfo {
+  readonly provider: string;
+  readonly name: string;
+  readonly os: string;
+  readonly kind: 'real' | 'emulator' | 'simulator' | 'browser';
+}
+
+export interface SessionViewport {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Compact (<2 KB) handle referencing a live browser/device session across per-step activities.
+ * Structurally identical to `runs/session-handle.ts#SessionHandle`.
+ *
+ * Security hygiene: NEVER put raw CDP URLs with embedded tokens, auth headers, cookies, or secrets
+ * in `SessionHandle`. `endpointRef` is an opaque `<provider>:<leaseId>` reference resolved inside
+ * worker activities via a worker-local lease table or governed ODR session store.
+ */
+export interface SessionHandle {
+  readonly sessionId: string;
+  readonly leaseId: string;
+  readonly runId: string;
+  readonly teamId: string;
+  readonly lane: 'real' | 'mock';
+  /** Worker-local sticky queue (e.g. `qaarmy-session-<workerId>`) for local Chromium, or `null` for remote ODR sessions. */
+  readonly stickyTaskQueue: string | null;
+  /** Opaque endpoint reference resolved by worker activities — never a raw tokenized URL or header. */
+  readonly endpointRef: string;
+  readonly provider: string;
+  readonly device: SessionDeviceInfo;
+  readonly viewport: SessionViewport;
+  /** Epoch milliseconds when host-owned continuous recording started (anchors unified `replayOffsetMs`). */
+  readonly recordingStartEpochMs: number;
+  /** Validated target origin (`scheme://host[:port]`) for deterministic same-origin guardrails. */
+  readonly targetOrigin: string;
+}
+
+export interface StepAttemptInput {
+  readonly session: SessionHandle;
+  readonly job: RunJob;
+  /** 1-based step ordinal across the run (project setup steps followed by test steps). */
+  readonly stepOrdinal: number;
+  readonly stepId: string;
+  readonly step: TestStep;
+  /** 1 = default `e2e` attempt, 2 = `midscene` specialist escalation on the same live page. */
+  readonly attempt: number;
+  readonly runner: StepRunnerKind;
+  /** Leased Test Account reference, if any (never raw credentials). */
+  readonly userRef: string | null;
+  /** Optional concise reason for specialist escalation (no secrets). */
+  readonly escalationReason?: string;
+}
+
+export interface StepAttemptSummary {
+  readonly stepId: string;
+  readonly stepOrdinal: number;
+  readonly attempt: number;
+  readonly runner: StepRunnerKind;
+  readonly status: StepAttemptStatus;
+  readonly failureCode?: StepAttemptFailureCode;
+  readonly reason?: string;
+  readonly observedUrl?: string;
+  readonly durationMs: number;
+  readonly modelCalls: number;
+  readonly replayStartOffsetMs: number;
+  readonly replayEndOffsetMs: number;
+  readonly screenshotKey?: string;
+}
+
+export interface FinalizedSessionArtifacts {
+  readonly sessionId: string;
+  readonly leaseId: string;
+  readonly videoKey?: string;
+  readonly webmKey?: string;
+  readonly consoleKey?: string;
+  readonly networkKey?: string;
+  readonly recordingStartEpochMs: number;
+  readonly durationMs: number;
+  readonly closureVerified: boolean;
+  /** Optional engine-assembled final verdict if the session host computed StoredSteps directly. */
+  readonly output?: TestOutput;
+  readonly stepResults?: StepResult[];
+}
+
+export interface AcquireSessionInput extends AttemptInput {
+  /** Optional validated target origin (`scheme://host[:port]`). */
+  readonly targetOrigin?: string;
+}
+
+export interface FinalizeSessionInput {
+  readonly session: SessionHandle;
+  readonly teamId: string;
+  readonly runId: string;
+  readonly outcome: 'ok' | 'failed' | 'cancelled';
+  readonly stepSummaries?: readonly StepAttemptSummary[];
+}
+
+/** Compact (<16 KB) observation artifact reference returned by `observeScreenActivity`. */
+export interface ExploreObservationRef {
+  readonly turn: number;
+  readonly observedUrl: string;
+  readonly observedOrigin: string;
+  readonly routePath: string;
+  readonly sameOrigin: boolean;
+  readonly pageTitle?: string;
+  readonly httpStatus?: number;
+  readonly screenshotKey?: string;
+  readonly domSummaryKey?: string;
+  readonly interactiveSummary?: string;
+  readonly hasCanvasOrWebGL?: boolean;
+  readonly consoleErrorCount?: number;
+  readonly networkErrorCount?: number;
+  readonly replayOffsetMs: number;
+  readonly capturedAt: string;
+}
+
+/** Decision returned by `decideNextExploreStepActivity` on `CONTROL_QUEUE`. */
+export interface ExploreStepDecision {
+  readonly action: 'step' | 'stop';
+  readonly runner?: StepRunnerKind;
+  readonly title?: string;
+  readonly instruction?: string;
+  readonly targetRoute?: string;
+  readonly reason?: string;
+  readonly stopReason?: 'finished' | 'step-limit' | 'time' | 'stuck' | 'policy';
+}
+
+/** Compact (<16 KB) result returned by `executeExploreStepActivity`. */
+export interface ExploreTurnResult {
+  readonly turn: number;
+  readonly stepId: string;
+  readonly runner: StepRunnerKind;
+  readonly title: string;
+  readonly instruction: string;
+  readonly status: StepAttemptStatus;
+  readonly failureCode?: StepAttemptFailureCode;
+  readonly observedUrl?: string;
+  readonly routePath?: string;
+  readonly sameOrigin: boolean;
+  readonly summary?: string;
+  readonly durationMs: number;
+  readonly modelCalls: number;
+  readonly replayStartOffsetMs: number;
+  readonly replayEndOffsetMs: number;
+  readonly screenshotKey?: string;
+  readonly findingsAdded?: number;
+  readonly policyDenied?: boolean;
+}
+
+/** State carried across Temporal `continueAsNew` boundaries in `DiscoveryRunWorkflow`. */
+export interface DiscoveryContinuationState {
+  readonly session: SessionHandle;
+  readonly visitedRoutes: readonly string[];
+  readonly turnsCompleted: number;
+  readonly findingsArtifactKey?: string;
+  readonly blockedOriginCount?: number;
+  readonly startedAtEpochMs: number;
+}

@@ -14,6 +14,9 @@
 <a href="NOTICE">
   <img src="https://img.shields.io/badge/Workspace_Packages-MIT-111111.svg" alt="Workspace Packages: MIT">
 </a>
+<!-- E2E_BENCH_BADGE:START -->
+<a href="#-benchmarks"><img src="https://img.shields.io/badge/e2e_bench-75.0%25_(dashboard)-ca8a04.svg" alt="e2e bench: 75.0% (dashboard track)"></a>
+<!-- E2E_BENCH_BADGE:END -->
 </p>
 
 <p align="center">
@@ -30,14 +33,14 @@
 
 <div align="center">
   <strong>
-    <a href="https://www.qa.army/">QA.army</a> is an agentic QA platform for writing, running, and verifying plain-language end-to-end tests with verifiable evidence.
-
-  Use QA.army Cloud for a fully managed experience, or deploy the open-source edition on your own infrastructure.
+    Self-hosted QA platform with a local web UI, durable Temporal workflows, deterministic <code>e2e</code> and Midscene runners, and SHA-256 Run receipts you can verify offline.
   </strong>
 </div>
 
 <p align="center">
   <br />
+  <a href="#try-locally-no-account-no-api-key"><strong>Try locally »</strong></a>
+  ·
   <a href="https://docs.qa.army" rel="dofollow"><strong>Explore the docs »</strong></a>
   ·
   <a href="https://www.qa.army/benchmarks"><strong>Benchmarks Observatory »</strong></a>
@@ -45,13 +48,13 @@
 </p>
 
 <p align="center">
-  <a href="https://app.qa.army">Get Started Free</a>
+  <a href="https://github.com/QA-army/qa.army/issues">GitHub Issues</a>
+  ·
+  <a href="packages/contracts/openapi.json">OpenAPI Spec</a>
   ·
   <a href="https://discord.gg/8RVerm2eF">Join Our Discord</a>
   ·
-  <a href="https://github.com/QA-army/qa.army/issues">GitHub Issues</a>
-  ·
-  <a href="packages/contracts/openapi.json">OpenAPI Spec</a><br />
+  <a href="https://app.qa.army">Optional Cloud</a><br />
 </p>
 <p align="center">
   <a href="https://github.com/QA-army/cli">CLI (qa-army)</a>
@@ -62,6 +65,76 @@
   ·
   <a href="https://github.com/QA-army/open-device-router">OpenDeviceRouter</a>
 </p>
+
+## Try locally (no account, no API key)
+
+### 1. Docker-free receipt verification fixture (Node.js 24.8+ & Git)
+
+Verify a committed Run receipt and confirm tampering is rejected:
+
+```sh
+git clone https://github.com/QA-army/qa.army.git
+cd qa.army
+npm ci
+npm run verify:receipt
+```
+
+Measured on macOS 27.0 (`arm64`, Node `v26.8.1`, warm `~/.npm` cache): `git clone` `1.48 s`, `npm ci` `5.08 s`, `npm run verify:receipt` `1.22 s` (`7.78 s` total). This is a Docker-free fixture check, not a live browser run.
+
+Expected output:
+
+```text
+Offline receipt CLI accepted the bound candidate and rejected missing, additional, tampered, symlinked and wrong-candidate evidence.
+Installed hosted verifier authenticated the signed fixture, retained its failed verdict, and rejected invalid inputs and changed evidence.
+```
+
+Example 1-byte tamper rejection on `packages/contracts/examples/evidence/observation.txt` (`byte[0] 0x41 -> 0x40`):
+
+```text
+Hash or size mismatch for observation.txt
+```
+
+Trust boundary: `qa-army-verify-receipt` checks SHA-256 artifact integrity and candidate binding (`"producerAuthenticated": false`). It does not authenticate who ran the browser unless paired with a trusted signature or attestation.
+
+### 2. Full self-hosted stack with Docker Compose (Docker Engine 27+ / Desktop + Compose 2.24+)
+
+```sh
+docker compose up -d --build --wait
+QA_ARMY_OUT=first-run npm run quickstart
+```
+
+Open `http://127.0.0.1:4300` (Workspace UI), `http://127.0.0.1:4400` (API OpenAPI), or `http://127.0.0.1:8233` (Temporal UI).
+
+Verify the downloaded Run receipt and evidence offline:
+
+```sh
+CANDIDATE_SHA=$(git rev-parse HEAD)
+CANDIDATE_DIGEST=$(shasum -a 256 docs/quickstart/sample-app/index.html | cut -d' ' -f1)
+./node_modules/.bin/qa-army-verify-receipt \
+  --receipt first-run/receipt.json \
+  --evidence first-run/evidence \
+  --revision "$CANDIDATE_SHA" \
+  --artifact-digest "$CANDIDATE_DIGEST"
+```
+
+CI reference durations (GitHub Actions on commit `b5af252a`, separate from local runs): full Compose build + first Run + tamper checks + restart took `423 s` on Linux `amd64` and `434 s` on Linux `arm64`; macOS offline receipt verification took `25 s`.
+
+### Troubleshooting & teardown
+
+- If `docker compose` fails to connect, verify Docker Desktop or Docker Engine is running (`docker info`).
+- If ports `4300`, `4301`, `4400`, or `8233` are busy, override `QA_ARMY_UI_PORT`, `QA_ARMY_SAMPLE_PORT`, and `QA_ARMY_API_PORT` in `.env`.
+- Tear down cleanly and remove local Postgres volumes:
+
+```sh
+docker compose down -v
+```
+
+### Optional model keys & managed Cloud (not required for quickstart)
+
+- **BYO model keys:** required only for plain-language planning or Midscene vision steps (`docs/midscene.md`).
+- **QA.army Cloud (optional):** managed hosting at [app.qa.army](https://app.qa.army) with GitHub PR gates.
+
+For custom ports, mobile device routing, test accounts, and full Compose proof checks, see [docs.qa.army](https://docs.qa.army), [docs/configuration.md](docs/configuration.md), [docs/devices.md](docs/devices.md), [docs/midscene.md](docs/midscene.md), [docs/test-accounts.md](docs/test-accounts.md), and [docs/verification.md](docs/verification.md).
 
 <br />
 
@@ -111,7 +184,7 @@ https://github.com/user-attachments/assets/bb749132-b69f-4361-a49c-48ae956f197c
 - **Plain-language end-to-end tests across Web, Mobile, and Desktop** — write readable steps powered by deterministic [`e2e`](https://e2e.com/docs) and [`Midscene`](https://midscenejs.com/) visual runners instead of brittle CSS/XPath selectors.
 - **Verifiable Run evidence & offline receipts** — every Run records step screenshots, transcripts, console/network logs, WebM/MP4 replays, and a SHA-256 receipt you can verify offline with `qa-army-verify-receipt`.
 - **Testing Memory & Screengraph AppMap** — pin approved workspace facts, test-account bindings, and skills per revision so agents stop re-guessing routes, and inspect observed screen coverage and frontier gaps.
-- **Claim `$0` browser & device minutes via OpenDeviceRouter** — pool local Chromium, Xcode iOS Simulators, Android Emulators, public CI runners, and free-tier cloud browser accounts (`odr`) with strict free-only spend locks.
+- **Optional device routing via OpenDeviceRouter (`odr`, MIT):** route across local Chromium, Xcode iOS Simulators, Android Emulators, public CI runners, and configured cloud accounts.
 - **Built for coding agents** — trigger PR diff regression + dynamic checks straight from Claude Code, Codex, Cursor, or CI using the local CLI, OpenAPI server, or stdio MCP server.
 
 ## Tech Stack
@@ -125,38 +198,7 @@ https://github.com/user-attachments/assets/bb749132-b69f-4361-a49c-48ae956f197c
 
 ## Quick Start
 
-Requires Docker Engine 27+ (with Compose 2.24+) or Docker Desktop, Node.js 24.8+, and Git.
-
-1. Clone and boot the self-hosted stack:
-
-   ```bash
-   git clone https://github.com/QA-army/qa.army.git
-   cd qa.army
-   npm ci
-   docker compose up -d --build --wait
-   ```
-
-2. Open the Workspace UI at **http://127.0.0.1:4300** (API OpenAPI at **http://127.0.0.1:4400**, Temporal UI at **http://127.0.0.1:8233**).
-
-3. Run your first verified Test against the bundled sample app and inspect the printed `/run/<runId>` link:
-
-   ```bash
-   QA_ARMY_OUT=first-run npm run quickstart
-   ```
-
-4. Verify the downloaded Run receipt and evidence offline:
-
-   ```bash
-   CANDIDATE_SHA=$(git rev-parse HEAD)
-   CANDIDATE_DIGEST=$(shasum -a 256 docs/quickstart/sample-app/index.html | cut -d' ' -f1)
-   ./node_modules/.bin/qa-army-verify-receipt \
-     --receipt first-run/receipt.json \
-     --evidence first-run/evidence \
-     --revision "$CANDIDATE_SHA" \
-     --artifact-digest "$CANDIDATE_DIGEST"
-   ```
-
-For hosted cloud quickstart, custom ports, mobile device routing, Midscene vision models, test accounts, and full Compose proof checks, see [docs.qa.army](https://docs.qa.army), [docs/configuration.md](docs/configuration.md), [docs/devices.md](docs/devices.md), [docs/midscene.md](docs/midscene.md), [docs/test-accounts.md](docs/test-accounts.md), and [docs/verification.md](docs/verification.md).
+See [Try locally (no account, no API key)](#try-locally-no-account-no-api-key) above for the Docker-free receipt fixture check, full Docker Compose stack setup, offline verification command, troubleshooting, and teardown.
 
 <details id="test-this-diff-from-your-coding-agent">
 <summary><strong>Connect your coding agent ("test this diff" via local CLI / stdio MCP)</strong></summary>
@@ -202,7 +244,15 @@ The local stdio MCP server (`apps/cli/local-mcp.mjs`) and `npm run pr:test` CLI 
 
 ## 📊 Benchmarks
 
-QA.army separates benchmark evidence into three strict tiers across the [Benchmarks Observatory](https://www.qa.army/benchmarks), [Docs Reference](https://docs.qa.army/reference/benchmarks), and [Open Benchmarks Scorecard](bench/OPEN_BENCHMARKS.md) (executed on every push to `main` via [`.github/workflows/benchmarks.yml`](.github/workflows/benchmarks.yml) with `npm run bench`):
+QA.army separates benchmark evidence into distinct tiers across the [Benchmarks Observatory](https://www.qa.army/benchmarks), [Docs Reference](https://docs.qa.army/reference/benchmarks), and [Open Benchmarks Scorecard](bench/OPEN_BENCHMARKS.md) (executed on every push to `main` via [`.github/workflows/benchmarks.yml`](.github/workflows/benchmarks.yml) with `npm run bench`):
+
+<!-- E2E_BENCH:START -->
+<!-- Generated by `node bench/e2e-bench-summarize.mjs`. Do not edit by hand. -->
+
+| Evidence Tier | Track | Runner & Model | Balanced Accuracy (95% CI) | Bugs Caught | Clean Passed | Decoys Passed | Attempts | Details |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **Live `e2e-bench`** | Dashboard (10 cases) | `qa.army` (`e2e@0.26.1`, `gpt-6.3-astra:high`) | **75.0%** (32.0%–100.0%) | 70.0% | 80.0% | 80.0% | 90 (3×3) | [Report](bench/E2E_BENCH.md) · [JSON](bench/e2e-bench.results.json) |
+<!-- E2E_BENCH:END -->
 
 - **Live `$0`-Infra Execution & Verification (`bench/OPEN_BENCHMARKS.md`):**
   - **Chromium `e2e` Run + WebM Replay ([script](bench/suites/chromium-e2e-run.mjs) · [JSON](bench/results/chromium-e2e-run.json)):** `308.1 ms` warm p50 (`735.6 ms` cold), `14,031` bytes WebM decoded (`800x450`), origin isolation & cleanup verified.

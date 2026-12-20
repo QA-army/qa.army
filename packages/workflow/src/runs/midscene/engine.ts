@@ -17,6 +17,19 @@ import { publishSessionLiveCapability, startPageLiveFramePublisher } from '../li
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../e2e/evidence.ts';
 import { scrubSecrets } from '../e2e/substeps.ts';
 import {
+  replayOffsetFrom,
+  type SessionEndpointResolver,
+  type StepAttemptFailureCode,
+  type StepAttemptInput,
+  type StepAttemptStatus,
+  type StepAttemptSummary,
+  type StepLiveActivity,
+  type StepRunEventV2,
+  type StepRunnerContext,
+  type StepRunnerPort,
+  type StepSubstepFacts,
+} from '../session-handle.ts';
+import {
   STEPS_FILE,
   toOutputSteps,
   toStepResults,
@@ -47,6 +60,75 @@ export interface MidsceneDeviceEngineOptions {
   readonly needsUser?: ((job: RunJob) => boolean) | boolean;
   readonly createAgent?: (page: Page, modelConfig: Record<string, string>) => MidsceneAgentLike;
   readonly launcher?: Pick<typeof chromium, 'launch' | 'connectOverCDP'>;
+  /** When true and connecting over CDP, attach to `browser.contexts()[0]` and its active non-closed page without closing them on exit. */
+  readonly reuseExistingPage?: boolean;
+}
+
+export interface AttachedMidsceneCdpPage {
+  readonly browser: Browser;
+  readonly browserContext: BrowserContext;
+  readonly page: Page;
+  /** True when attached to an existing host-owned context/page that must remain open after CDP disconnect. */
+  readonly reusedExisting: boolean;
+  /** Disconnects the CDP client without closing the host-owned context/page when `reusedExisting` is true. */
+  disconnect(): Promise<void>;
+}
+
+/**
+ * Connects Midscene to a Chromium CDP endpoint. When `reuseExistingPage` is true, attaches directly
+ * to `browser.contexts()[0]` and its active non-closed page (`pages().at(-1)`) instead of creating
+ * a fresh blank context, and disconnects only the CDP transport on exit.
+ */
+export async function attachMidsceneCdpPage(
+  launcher: Pick<typeof chromium, 'connectOverCDP'>,
+  cdpEndpoint: string,
+  options: {
+    readonly reuseExistingPage?: boolean;
+    readonly viewport?: { readonly width: number; readonly height: number };
+    readonly extraHTTPHeaders?: Readonly<Record<string, string>>;
+  } = {},
+): Promise<AttachedMidsceneCdpPage> {
+  const browser = await launcher.connectOverCDP(cdpEndpoint);
+  const existingContexts = typeof browser.contexts === 'function' ? browser.contexts() : [];
+  const existingContext = options.reuseExistingPage ? existingContexts[0] : undefined;
+
+  if (options.reuseExistingPage && existingContext) {
+    const pages = typeof existingContext.pages === 'function' ? existingContext.pages() : [];
+    const activePages = pages.filter((p) => typeof p.isClosed !== 'function' || !p.isClosed());
+    const page = activePages.at(-1) ?? (await existingContext.newPage());
+    let disconnected = false;
+    return {
+      browser,
+      browserContext: existingContext,
+      page,
+      reusedExisting: true,
+      async disconnect() {
+        if (disconnected) return;
+        disconnected = true;
+        // For connectOverCDP clients, browser.close() disconnects the CDP transport without closing the remote context/page.
+        await browser.close().catch(() => {});
+      },
+    };
+  }
+
+  const browserContext = await browser.newContext({
+    viewport: options.viewport ?? { width: 1440, height: 900 },
+    ...(options.extraHTTPHeaders ? { extraHTTPHeaders: { ...options.extraHTTPHeaders } } : {}),
+  });
+  const page = await browserContext.newPage();
+  let disconnected = false;
+  return {
+    browser,
+    browserContext,
+    page,
+    reusedExisting: false,
+    async disconnect() {
+      if (disconnected) return;
+      disconnected = true;
+      await browserContext.close().catch(() => {});
+      await browser.close().catch(() => {});
+    },
+  };
 }
 
 export function resolveMidsceneModelConfig(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
@@ -219,6 +301,7 @@ export class MidsceneDeviceEngine implements Engine {
 
     let browser: Browser | undefined;
     let browserContext: BrowserContext | undefined;
+    let attachedCdp: AttachedMidsceneCdpPage | undefined;
     let agent: MidsceneAgentLike | undefined;
     let livePublisher: { stop(): Promise<void> } | undefined;
     let modelCalls = 0;
@@ -251,21 +334,26 @@ export class MidsceneDeviceEngine implements Engine {
 
     try {
       context.signal.throwIfAborted();
+      let page: Page;
+      const reuseExistingPage = Boolean(this.#o.reuseExistingPage || session.env.QAARMY_REUSE_EXISTING_PAGE === '1');
       if (cdpEndpoint) {
-        browser = await launcher.connectOverCDP(cdpEndpoint);
-        browserContext = await browser.newContext({
-          viewport: { width: 1440, height: 900 },
-          ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
+        attachedCdp = await attachMidsceneCdpPage(launcher, cdpEndpoint, {
+          reuseExistingPage,
+          viewport: job.viewport ?? { width: 1440, height: 900 },
+          extraHTTPHeaders,
         });
+        browser = attachedCdp.browser;
+        browserContext = attachedCdp.browserContext;
+        page = attachedCdp.page;
       } else {
         browser = await launcher.launch({ headless: true });
         browserContext = await browser.newContext({
-          viewport: { width: 1440, height: 900 },
+          viewport: job.viewport ?? { width: 1440, height: 900 },
           recordVideo: { dir: videoDir, size: { width: 800, height: 450 } },
           ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
         });
+        page = await browserContext.newPage();
       }
-      const page = await browserContext.newPage();
       livePublisher = await startPageLiveFramePublisher({
         context: browserContext as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['context'],
         page: page as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['page'],
@@ -599,14 +687,22 @@ export class MidsceneDeviceEngine implements Engine {
       }
 
       // Close Playwright resources before transcoding WebM -> video.mp4 so the recording flushes completely.
+      // When attached to an existing host-owned CDP page (`reusedExisting`), disconnect transport ONLY.
       await livePublisher?.stop().catch(() => {});
       livePublisher = undefined;
       await Promise.resolve(agent?.destroy()).catch(() => {});
       agent = undefined;
-      await browserContext.close().catch(() => {});
-      browserContext = undefined;
-      await browser.close().catch(() => {});
-      browser = undefined;
+      if (attachedCdp) {
+        await attachedCdp.disconnect();
+        attachedCdp = undefined;
+        browserContext = undefined;
+        browser = undefined;
+      } else {
+        await browserContext.close().catch(() => {});
+        browserContext = undefined;
+        await browser.close().catch(() => {});
+        browser = undefined;
+      }
 
       await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
       await uploadDebuggerLogs();
@@ -644,8 +740,13 @@ export class MidsceneDeviceEngine implements Engine {
       await livePublisher?.stop().catch(() => {});
       await uploadDebuggerLogs().catch(() => {});
       await Promise.resolve(agent?.destroy()).catch(() => {});
-      await browserContext?.close().catch(() => {});
-      await browser?.close().catch(() => {});
+      if (attachedCdp) {
+        await attachedCdp.disconnect();
+        attachedCdp = undefined;
+      } else {
+        await browserContext?.close().catch(() => {});
+        await browser?.close().catch(() => {});
+      }
       await rm(attemptDir, { recursive: true, force: true }).catch(() => {});
       await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
       await this.#o.farm.sweep(job.runId).catch(() => {});
@@ -699,6 +800,504 @@ export class MidsceneDeviceEngine implements Engine {
       if (saved?.sha256 && context.attempt) {
         await context.record?.({ externalRef: { recording: { attempt: context.attempt, sha256: saved.sha256 } } });
       }
+    }
+  }
+}
+
+export interface MidsceneStepRunnerOptions {
+  readonly endpointResolver: SessionEndpointResolver;
+  readonly evidence: EvidenceStore;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly user?: MidsceneDeviceEngineOptions['user'];
+  readonly createAgent?: MidsceneDeviceEngineOptions['createAgent'];
+  readonly launcher?: Pick<typeof chromium, 'connectOverCDP'>;
+  readonly recordFallbackFrame?: (sessionId: string, pngBytes: Buffer) => void;
+  readonly now?: () => number;
+}
+
+interface ExtractedMidsceneMeta {
+  readonly reasoning?: string;
+  readonly tokens?: { readonly input: number; readonly output: number };
+}
+
+function extractMidsceneCallMeta(raw: unknown, secrets: readonly (string | undefined)[]): ExtractedMidsceneMeta {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const rawReasoning =
+    typeof obj.reasoning === 'string'
+      ? obj.reasoning
+      : typeof obj.thought === 'string'
+        ? obj.thought
+        : typeof obj.summary === 'string'
+          ? obj.summary
+          : undefined;
+  const reasoning = rawReasoning?.trim() ? scrubText(rawReasoning.trim(), secrets) : undefined;
+
+  const usage = (obj.tokens ?? obj.usage) as Record<string, unknown> | undefined;
+  let tokens: { readonly input: number; readonly output: number } | undefined;
+  if (usage && typeof usage === 'object') {
+    const input =
+      typeof usage.input === 'number'
+        ? usage.input
+        : typeof usage.prompt_tokens === 'number'
+          ? usage.prompt_tokens
+          : typeof usage.inputTokens === 'number'
+            ? usage.inputTokens
+            : undefined;
+    const output =
+      typeof usage.output === 'number'
+        ? usage.output
+        : typeof usage.completion_tokens === 'number'
+          ? usage.completion_tokens
+          : typeof usage.outputTokens === 'number'
+            ? usage.outputTokens
+            : undefined;
+    if (
+      typeof input === 'number' &&
+      Number.isFinite(input) &&
+      input >= 0 &&
+      typeof output === 'number' &&
+      Number.isFinite(output) &&
+      output >= 0
+    ) {
+      tokens = { input: Math.round(input), output: Math.round(output) };
+    }
+  }
+  return {
+    ...(reasoning ? { reasoning } : {}),
+    ...(tokens ? { tokens } : {}),
+  };
+}
+
+function classifyMidsceneFailureCode(step: TestStep, reason: string): StepAttemptFailureCode {
+  if (step.type === 'assert') return 'ASSERTION_FAILED';
+  if (/timeout|timed out|exceeded.*timeout/i.test(reason)) return 'STEP_TIMEOUT';
+  if (/budget|replan|max.*cycle|max.*step|limit/i.test(reason)) return 'STEP_BUDGET_EXHAUSTED';
+  if (/policy|denied|origin|forbidden/i.test(reason)) return 'POLICY_DENIED';
+  return 'NOT_ACTIONABLE';
+}
+
+function buildMidsceneSubstepPayload(
+  summary: string,
+  facts: StepSubstepFacts,
+  extra: Readonly<Record<string, unknown>> = {},
+): Record<string, unknown> {
+  return {
+    summary,
+    source: facts.source,
+    ...(facts.tag ? { tag: facts.tag } : {}),
+    ...(facts.code ? { code: facts.code } : {}),
+    ...(facts.tookMs !== undefined ? { took_ms: facts.tookMs } : {}),
+    ...(facts.tokens ? { tokens: facts.tokens } : {}),
+    ...(facts.liveActivity ? { live_activity: facts.liveActivity } : {}),
+    ...(facts.reasoning ? { reasoning: facts.reasoning } : {}),
+    ...(facts.decision ? { decision: facts.decision } : {}),
+    ...extra,
+  };
+}
+
+/**
+ * Per-step Midscene vision runner (`StepRunnerPort`) that attaches over CDP to an existing live
+ * `SessionHandle` page (`browser.contexts()[0]`, active non-closed page), executes exactly one step
+ * without closing the page/context on exit, and streams `run-event.v2` `step.state` + `SubstepFacts`.
+ */
+export class MidsceneStepRunner implements StepRunnerPort {
+  readonly runner = 'midscene' as const;
+  readonly #o: MidsceneStepRunnerOptions;
+  readonly #now: () => number;
+
+  constructor(options: MidsceneStepRunnerOptions) {
+    this.#o = options;
+    this.#now = options.now ?? (() => Date.now());
+  }
+
+  async runStep(input: StepAttemptInput, context: StepRunnerContext = {}): Promise<StepAttemptSummary> {
+    const { session, job, step, stepId, stepOrdinal, attempt } = input;
+    const stepType = stepTypeOfPlan(step);
+    const title = step.title?.trim() || `Step ${stepOrdinal}`;
+    const startedEpochMs = this.#now();
+    const replayStartOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, startedEpochMs);
+    const stepSnapshot = {
+      step: {
+        position: stepOrdinal,
+        title,
+        type: stepType,
+        enabled: !step.disabled,
+      },
+      runner: 'midscene',
+      ...(input.escalationReason ? { escalation_reason: input.escalationReason } : {}),
+    };
+
+    const emit = async (event: Omit<StepRunEventV2, 'schemaVersion' | 'runId' | 'attempt'>) => {
+      await context.onEvent?.({
+        schemaVersion: 'run-event.v2',
+        runId: job.runId,
+        attempt,
+        ...event,
+      });
+    };
+
+    if (step.disabled) {
+      await emit({
+        eventId: `${stepId}:a${attempt}:skipped`,
+        elapsedMs: replayStartOffsetMs,
+        replayOffsetMs: replayStartOffsetMs,
+        kind: 'step.state',
+        type: 'SKIPPED',
+        phase: 'COMPLETED',
+        outcome: 'SKIPPED',
+        correlation: { stepId, actionId: null, assertionId: null },
+        safePayload: stepSnapshot,
+      });
+      return {
+        stepId,
+        stepOrdinal,
+        attempt,
+        runner: 'midscene',
+        status: 'SKIPPED',
+        durationMs: 0,
+        modelCalls: 0,
+        replayStartOffsetMs,
+        replayEndOffsetMs: replayStartOffsetMs,
+      };
+    }
+
+    const env = this.#o.env ?? process.env;
+    const modelConfig = resolveMidsceneModelConfig(env);
+    const user = step.type === 'login' && input.userRef && this.#o.user ? await this.#o.user(input.userRef) : undefined;
+    if (step.type === 'login' && !user) {
+      throw new EngineError('TEST_USER_UNAVAILABLE', 'No Test Account credentials were provisioned for this Midscene step', {
+        stage: 'setup',
+      });
+    }
+
+    const resolved = await this.#o.endpointResolver.resolveEndpoint(session.endpointRef);
+    const secrets = [user?.password, user?.otp, user?.email, resolved.vercelBypassSecret, resolved.cdpEndpoint];
+    const launcher = this.#o.launcher ?? chromium;
+
+    let attached: AttachedMidsceneCdpPage | undefined;
+    let agent: MidsceneAgentLike | undefined;
+    let modelCalls = 0;
+    let substepSeq = 0;
+
+    const emitSubstep = async (opts: {
+      readonly id: string;
+      readonly kind: 'action' | 'assertion';
+      readonly type: string;
+      readonly phase: 'STARTED' | 'COMPLETED';
+      readonly outcome: 'PASSED' | 'FAILED' | 'BLOCKED' | 'ERROR' | 'SKIPPED' | null;
+      readonly summary: string;
+      readonly liveActivity?: StepLiveActivity;
+      readonly tookMs?: number;
+      readonly tokens?: { readonly input: number; readonly output: number };
+      readonly reasoning?: string;
+      readonly code?: string;
+      readonly extra?: Readonly<Record<string, unknown>>;
+    }) => {
+      const nowMs = this.#now();
+      const offsetMs = replayOffsetFrom(session.recordingStartEpochMs, nowMs);
+      const facts: StepSubstepFacts = {
+        source: 'midscene',
+        tag: opts.kind === 'assertion' ? 'check' : opts.liveActivity === 'observe' ? 'screen' : opts.liveActivity === 'model' ? 'model' : 'action',
+        ...(opts.code ? { code: opts.code } : {}),
+        ...(opts.tookMs !== undefined ? { tookMs: opts.tookMs } : {}),
+        ...(opts.tokens ? { tokens: opts.tokens } : {}),
+        ...(opts.liveActivity ? { liveActivity: opts.liveActivity } : {}),
+        ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
+      };
+      await emit({
+        eventId: `${stepId}:a${attempt}:sub:${++substepSeq}:${opts.phase.toLowerCase()}`,
+        elapsedMs: offsetMs,
+        replayOffsetMs: offsetMs,
+        kind: opts.kind,
+        type: opts.type,
+        phase: opts.phase,
+        outcome: opts.outcome,
+        correlation: {
+          stepId,
+          actionId: opts.kind === 'action' ? opts.id : null,
+          assertionId: opts.kind === 'assertion' ? opts.id : null,
+        },
+        safePayload: buildMidsceneSubstepPayload(opts.summary, facts, opts.extra),
+        substepFacts: facts,
+      });
+    };
+
+    try {
+      context.signal?.throwIfAborted();
+      attached = await attachMidsceneCdpPage(launcher, resolved.cdpEndpoint, {
+        reuseExistingPage: true,
+        viewport: session.viewport,
+        extraHTTPHeaders: resolved.extraHTTPHeaders,
+      });
+      const { page } = attached;
+
+      await emit({
+        eventId: `${stepId}:a${attempt}:started`,
+        elapsedMs: replayStartOffsetMs,
+        replayOffsetMs: replayStartOffsetMs,
+        kind: 'step.state',
+        type: 'STARTED',
+        phase: 'STARTED',
+        outcome: null,
+        correlation: { stepId, actionId: null, assertionId: null },
+        safePayload: stepSnapshot,
+      });
+
+      context.onProgress?.(`Midscene step ${stepOrdinal} (attempt ${attempt}): ${title.slice(0, 80)}`);
+
+      agent = this.#o.createAgent
+        ? this.#o.createAgent(page, modelConfig)
+        : (new PlaywrightAgent(page, {
+            modelConfig: modelConfig as never,
+            generateReport: false,
+            autoPrintReportMsg: false,
+            cache: false,
+            replanningCycleLimit: 12,
+          }) as unknown as MidsceneAgentLike);
+
+      let status: StepAttemptStatus = 'PASSED';
+      let failureCode: StepAttemptFailureCode | undefined;
+      let reason: string | undefined;
+      let screenshotKey: string | undefined;
+
+      const captureEvidence = async (suffix: string): Promise<string | undefined> => {
+        const rawShot = await page.screenshot({ type: 'png' }).catch(() => null);
+        if (!rawShot) return undefined;
+        const key = `step-${stepOrdinal}-a${attempt}-${suffix}.png`;
+        await this.#o.evidence.put(job.teamId, job.runId, key, rawShot, { mediaType: 'image/png' });
+        this.#o.recordFallbackFrame?.(session.sessionId, rawShot);
+        return key;
+      };
+
+      const ensureLoadedIfBlank = async () => {
+        const currentUrl = typeof page.url === 'function' ? page.url() : '';
+        if ((!currentUrl || currentUrl === 'about:blank') && job.targetUrl) {
+          await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          await waitAfterNav(page);
+        }
+      };
+
+      try {
+        if (step.type === 'login') {
+          await ensureLoadedIfBlank();
+          if (!user) throw new EngineError('TEST_USER_UNAVAILABLE', 'Missing credentials for login step', { stage: 'execute' });
+          const actId = `${stepId}:a${attempt}:login`;
+          await emitSubstep({
+            id: actId,
+            kind: 'action',
+            type: 'TYPE',
+            phase: 'STARTED',
+            outcome: null,
+            summary: 'Signing in with managed Test Account',
+            liveActivity: 'action',
+          });
+          const callStart = this.#now();
+          modelCalls += 1;
+          const callRes = await agent.aiAct(
+            `Sign in using email "${user.email}" and password "${user.password}". Click Sign in / Log in / Continue when filled.`,
+            { abortSignal: context.signal },
+          );
+          await waitAfterNav(page);
+          const meta = extractMidsceneCallMeta(callRes, secrets);
+          screenshotKey = await captureEvidence('ok');
+          await emitSubstep({
+            id: actId,
+            kind: 'action',
+            type: 'TYPE',
+            phase: 'COMPLETED',
+            outcome: 'PASSED',
+            summary: 'Signed in with managed Test Account.',
+            liveActivity: 'action',
+            tookMs: Math.max(0, this.#now() - callStart),
+            tokens: meta.tokens,
+            reasoning: meta.reasoning ?? 'Midscene completed sign-in flow on live page.',
+          });
+        } else if (step.type === 'screenshot') {
+          await ensureLoadedIfBlank();
+          const actId = `${stepId}:a${attempt}:screenshot`;
+          const callStart = this.#now();
+          screenshotKey = await captureEvidence('ok');
+          await emitSubstep({
+            id: actId,
+            kind: 'action',
+            type: 'CAPTURE_SCREENSHOT',
+            phase: 'COMPLETED',
+            outcome: 'PASSED',
+            summary: scrubText(title, secrets),
+            liveActivity: 'observe',
+            tookMs: Math.max(0, this.#now() - callStart),
+            reasoning: 'Captured live page screenshot.',
+          });
+        } else if (step.type === 'assert') {
+          await ensureLoadedIfBlank();
+          const assertId = `${stepId}:a${attempt}:assert`;
+          await emitSubstep({
+            id: assertId,
+            kind: 'assertion',
+            type: 'ASSERT',
+            phase: 'STARTED',
+            outcome: null,
+            summary: scrubText(title, secrets),
+            liveActivity: 'observe',
+            extra: { expectation: scrubText(title, secrets) },
+          });
+          screenshotKey = await captureEvidence('judged');
+          const callStart = this.#now();
+          modelCalls += 1;
+          let matched = false;
+          let judgeReason = '';
+          let meta: ExtractedMidsceneMeta = {};
+          try {
+            if (agent.aiBoolean) {
+              const boolRes = await agent.aiBoolean(title, { abortSignal: context.signal });
+              matched = Boolean(boolRes);
+              judgeReason = matched ? 'Assertion verified visually by Midscene.' : `Assertion failed visually: ${title}`;
+            } else {
+              const assertRes = await agent.aiAssert(title, undefined, { abortSignal: context.signal });
+              meta = extractMidsceneCallMeta(assertRes, secrets);
+              matched = true;
+              judgeReason = meta.reasoning ?? 'Assertion verified visually by Midscene.';
+            }
+          } catch (assertErr) {
+            if (context.signal?.aborted) throw assertErr;
+            const rawMsg = assertErr instanceof Error ? assertErr.message : String(assertErr);
+            if (isMidsceneInfraError(rawMsg)) throw assertErr;
+            matched = false;
+            judgeReason = scrubText(rawMsg, secrets);
+          }
+
+          status = matched ? 'PASSED' : 'FAILED';
+          if (!matched) {
+            failureCode = 'ASSERTION_FAILED';
+            reason = judgeReason || scrubText(title, secrets);
+          }
+          await emitSubstep({
+            id: assertId,
+            kind: 'assertion',
+            type: 'ASSERT',
+            phase: 'COMPLETED',
+            outcome: matched ? 'PASSED' : 'FAILED',
+            summary: scrubText(title, secrets),
+            liveActivity: 'model',
+            tookMs: Math.max(0, this.#now() - callStart),
+            tokens: meta.tokens,
+            reasoning: meta.reasoning ?? scrubText(judgeReason, secrets),
+            ...(failureCode ? { code: failureCode } : {}),
+            extra: {
+              expectation: scrubText(title, secrets),
+              actual_summary: scrubText(judgeReason, secrets),
+              reason: scrubText(judgeReason, secrets),
+            },
+          });
+        } else {
+          const directUrl = parseDirectOpenUrl(title, job.targetUrl);
+          const actId = `${stepId}:a${attempt}:act`;
+          await emitSubstep({
+            id: actId,
+            kind: 'action',
+            type: directUrl ? 'NAVIGATE' : 'CLICK',
+            phase: 'STARTED',
+            outcome: null,
+            summary: scrubText(title, secrets),
+            liveActivity: directUrl ? 'action' : 'model',
+          });
+          const callStart = this.#now();
+          let meta: ExtractedMidsceneMeta = {};
+          if (directUrl) {
+            await page.goto(directUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+            await waitAfterNav(page);
+            meta = { reasoning: `Navigated directly to ${directUrl}` };
+          } else {
+            await ensureLoadedIfBlank();
+            modelCalls += 1;
+            const actRes = await agent.aiAct(title, { abortSignal: context.signal });
+            await waitAfterNav(page);
+            meta = extractMidsceneCallMeta(actRes, secrets);
+          }
+          screenshotKey = await captureEvidence('ok');
+          await emitSubstep({
+            id: actId,
+            kind: 'action',
+            type: directUrl ? 'NAVIGATE' : 'CLICK',
+            phase: 'COMPLETED',
+            outcome: 'PASSED',
+            summary: scrubText(title, secrets),
+            liveActivity: 'action',
+            tookMs: Math.max(0, this.#now() - callStart),
+            tokens: meta.tokens,
+            reasoning: meta.reasoning ?? `Midscene executed "${scrubText(title, secrets)}" on live page.`,
+          });
+        }
+      } catch (stepErr) {
+        if (context.signal?.aborted) {
+          throw new EngineError('CANCELLED', 'The step was cancelled', { stage: 'execute' });
+        }
+        const scrubbedReason = scrubText(stepErr instanceof Error ? stepErr.message : String(stepErr), secrets);
+        screenshotKey ??= await captureEvidence('error');
+        if (isMidsceneInfraError(scrubbedReason)) {
+          throw new EngineError('MIDSCENE_INFRA_ERROR', `Step ${stepOrdinal} infra error: ${scrubbedReason}`, {
+            stage: 'execute',
+            retryable: true,
+          });
+        }
+        failureCode = classifyMidsceneFailureCode(step, scrubbedReason);
+        status = failureCode === 'ASSERTION_FAILED' ? 'FAILED' : 'BLOCKED';
+        reason = scrubbedReason;
+        await emitSubstep({
+          id: `${stepId}:a${attempt}:failed`,
+          kind: step.type === 'assert' ? 'assertion' : 'action',
+          type: step.type === 'assert' ? 'ASSERT' : 'CLICK',
+          phase: 'COMPLETED',
+          outcome: status,
+          summary: scrubText(title, secrets),
+          liveActivity: 'action',
+          tookMs: Math.max(0, this.#now() - startedEpochMs),
+          reasoning: scrubbedReason,
+          code: failureCode,
+          extra: { reason: scrubbedReason },
+        });
+      }
+
+      const endedEpochMs = this.#now();
+      const durationMs = Math.max(0, endedEpochMs - startedEpochMs);
+      const replayEndOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, endedEpochMs);
+      const observedUrl = typeof page.url === 'function' ? page.url() : undefined;
+
+      await emit({
+        eventId: `${stepId}:a${attempt}:completed`,
+        elapsedMs: replayEndOffsetMs,
+        replayOffsetMs: replayEndOffsetMs,
+        kind: 'step.state',
+        type: 'COMPLETED',
+        phase: 'COMPLETED',
+        outcome: status,
+        correlation: { stepId, actionId: null, assertionId: null },
+        safePayload: {
+          ...stepSnapshot,
+          ...(failureCode ? { failure_code: failureCode } : {}),
+          ...(reason ? { reason } : {}),
+        },
+      });
+
+      return {
+        stepId,
+        stepOrdinal,
+        attempt,
+        runner: 'midscene',
+        status,
+        ...(failureCode ? { failureCode } : {}),
+        ...(reason ? { reason } : {}),
+        ...(observedUrl ? { observedUrl } : {}),
+        durationMs,
+        modelCalls,
+        replayStartOffsetMs,
+        replayEndOffsetMs,
+        ...(screenshotKey ? { screenshotKey } : {}),
+      };
+    } finally {
+      await Promise.resolve(agent?.destroy()).catch(() => {});
+      await attached?.disconnect();
     }
   }
 }

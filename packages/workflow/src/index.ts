@@ -209,7 +209,12 @@ export {
   resolveOdrPoolsFromEnv,
   resolveOdrRemoteBrowserSlots,
 } from './devices/hybrid-browser/farm.ts';
-export { resolveMaxConcurrentRunActivities } from './pr-check-worker-factory.ts';
+export {
+  resolveMaxConcurrentRunActivities,
+  resolveStepLevelExecutionEnabled,
+  resolveStickyWorkerId,
+  type StepLevelExecutionConfig,
+} from './pr-check-worker-factory.ts';
 export type {
   HybridBrowserFarmOptions,
   HybridBrowserFarmStats,
@@ -230,12 +235,33 @@ export {
 } from './runs/e2e/substeps.ts';
 export {
   MidsceneDeviceEngine,
+  MidsceneStepRunner,
+  attachMidsceneCdpPage,
   resolveMidsceneModelConfig,
 } from './runs/midscene/engine.ts';
 export type {
+  AttachedMidsceneCdpPage,
   MidsceneAgentLike,
   MidsceneDeviceEngineOptions,
+  MidsceneStepRunnerOptions,
 } from './runs/midscene/engine.ts';
+export {
+  E2eStepRunner,
+  classifyE2eStepFailure,
+  liveSubstepToRunEventV2,
+} from './runs/e2e/step-runner.ts';
+export type {
+  ClassifiedE2eStepOutcome,
+  E2eStepRunnerOptions,
+} from './runs/e2e/step-runner.ts';
+export {
+  LocalChromiumSessionManager,
+} from './devices/local-chromium/session-manager.ts';
+export type {
+  FinalizeSessionOptions,
+  LocalChromiumSessionManagerOptions,
+  OpenLocalChromiumSessionInput,
+} from './devices/local-chromium/session-manager.ts';
 export {
   MacosDesktopFarm,
   type MacosDesktopFarmOptions,

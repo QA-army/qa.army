@@ -72,7 +72,7 @@ async function groupAbsent(group) {
   return found;
 }
 
-function host(root, ref) {
+function host(root, ref, launchOptions = {}) {
   const profile = join(root, "chromium-profile");
   let context, endpoint, liveId;
   async function identity(browser, id) {
@@ -108,6 +108,9 @@ function host(root, ref) {
         stage = "launch";
         context = await chromium.launchPersistentContext(profile, {
           headless: true, chromiumSandbox: process.platform !== "linux", timeout: 20000,
+          ...(launchOptions.viewport ? { viewport: launchOptions.viewport } : {}),
+          ...(launchOptions.recordVideo ? { recordVideo: launchOptions.recordVideo } : {}),
+          ...(launchOptions.extraHTTPHeaders ? { extraHTTPHeaders: launchOptions.extraHTTPHeaders } : {}),
           args: ["--enable-automation", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", ownerFlag(id)],
           handleSIGINT: false, handleSIGTERM: false,
         });
@@ -117,6 +120,7 @@ function host(root, ref) {
         stage = "endpoint";
         endpoint = await localEndpoint(profile);
         liveId = id;
+        launchOptions.onContext?.(context);
       } catch (error) {
         // OpenDeviceRouter reports only that acquisition failed; keep the redacted local cause.
         console.error(JSON.stringify({ event: "browser_start_error", runId: ref.runId, attemptId: ref.attemptId, stage, reason: failureReason(error) }));
@@ -160,8 +164,8 @@ function host(root, ref) {
   };
 }
 
-export async function acquireBrowser(root, ref) {
-  try { return await openLocalChromium(host(root, ref)); }
+export async function acquireBrowser(root, ref, launchOptions) {
+  try { return await openLocalChromium(host(root, ref, launchOptions)); }
   catch (error) { throw new Error("Local Chromium allocation could not be verified.", { cause: error }); }
 }
 
