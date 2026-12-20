@@ -12,7 +12,8 @@ import { finishRun, markRunning, recordPatch, type RunError, type RunOutcome, ru
 import { checkEvidence, writeManifest } from '../runs/manifest.ts';
 import { type PreviewOutcome, previewWords } from '../runs/recording-preview.ts';
 import { type ScreengraphOutcome, screengraphWords } from '../runs/screengraph.ts';
-import { stampRun } from '../status/run-status.ts';
+import { STEPS_FILE, type StepActivity, type StepStatus, type StepType, type StoredStep, type StoredSteps } from '../runs/steps.ts';
+import { type EvidenceFacts, stampRun } from '../status/run-status.ts';
 import type { Store } from '../store/store.ts';
 import {
   type AcquireSessionInput,
@@ -762,7 +763,113 @@ export function createActivities(deps: ActivityDeps) {
         renewUser(input.runId);
       }, heartbeatMs);
       try {
-        return await deps.stepSessions.finalize(input, { signal: rt.signal, heartbeat: rt.heartbeat });
+        const artifacts = await deps.stepSessions.finalize(input, { signal: rt.signal, heartbeat: rt.heartbeat });
+        const summaries = input.stepSummaries ?? [];
+        const latestByOrdinal = new Map<number, StepAttemptSummary>();
+        let totalModelCalls = 0;
+        for (const summary of summaries) {
+          latestByOrdinal.set(summary.stepOrdinal, summary);
+          if (typeof summary.modelCalls === 'number' && Number.isFinite(summary.modelCalls)) {
+            totalModelCalls += summary.modelCalls;
+          }
+        }
+        const mockedBackend = input.session.lane === 'mock';
+        const evidenceFacts: EvidenceFacts = {
+          mocked: { backend: mockedBackend, device: false, data: false },
+          mockedDetail: mockedBackend ? ['backend: mock'] : [],
+          retries: 0,
+          modelCalls: totalModelCalls,
+        };
+        await store.patchRun(input.teamId, input.runId, { evidenceFacts });
+
+        if (deps.evidence && ((input.plannedSteps?.length ?? 0) > 0 || summaries.length > 0)) {
+          const plannedList =
+            input.plannedSteps && input.plannedSteps.length > 0
+              ? input.plannedSteps
+              : Array.from(latestByOrdinal.values())
+                  .sort((a, b) => a.stepOrdinal - b.stepOrdinal)
+                  .map((s) => ({
+                    stepOrdinal: s.stepOrdinal,
+                    type: 'act' as const,
+                    title: `Step ${s.stepOrdinal}`,
+                  }));
+          const steps: StoredStep[] = [];
+          for (const planned of plannedList) {
+            const s = latestByOrdinal.get(planned.stepOrdinal);
+            if (!s) continue;
+            const stepType: StepType =
+              planned.type === 'assert' ? 'ASSERT' : planned.type === 'screenshot' ? 'SCREENSHOT' : 'ACT';
+            const stepStatus: StepStatus =
+              s.status === 'PASSED'
+                ? 'PASSED'
+                : s.status === 'FAILED'
+                  ? 'FAILED'
+                  : s.status === 'SKIPPED'
+                    ? 'SKIPPED'
+                    : 'ERROR';
+            const summary = s.reason ?? `${s.runner} attempt ${s.attempt}: ${s.status.toLowerCase()}`;
+            const startedAtMs =
+              artifacts.recordingStartEpochMs > 0 ? artifacts.recordingStartEpochMs + s.replayStartOffsetMs : null;
+            const durationMs = Math.max(0, Math.round(s.durationMs));
+            const isAssertionActivity = stepType === 'ASSERT' || s.status === 'FAILED';
+            const activity: StepActivity = isAssertionActivity
+              ? {
+                  kind: 'assertion',
+                  type: 'ASSERT',
+                  command: s.runner === 'midscene' ? 'midscene.assert' : 'agent.assert',
+                  summary,
+                  expectation: planned.title,
+                  ...(s.reason ? { reason: s.reason } : {}),
+                  status: stepStatus,
+                  startedAtMs,
+                  durationMs,
+                }
+              : {
+                  kind: 'action',
+                  type: stepType === 'SCREENSHOT' ? 'CAPTURE_SCREENSHOT' : 'CLICK',
+                  command: s.runner === 'midscene' ? 'midscene.act' : 'agent.act',
+                  summary,
+                  status: stepStatus,
+                  startedAtMs,
+                  durationMs,
+                };
+            const screenshot = s.screenshotKey ?? null;
+            const failureScreenshot =
+              s.status === 'FAILED' || s.status === 'BLOCKED' ? (s.screenshotKey ?? null) : null;
+            steps.push({
+              position: planned.stepOrdinal,
+              type: stepType,
+              command: planned.type,
+              title: planned.title,
+              summary,
+              status: stepStatus,
+              startedAtMs,
+              durationMs,
+              activities: [activity],
+              screenshot,
+              failureScreenshot,
+              evidence: screenshot ? [screenshot] : [],
+            });
+          }
+          const storedSteps: StoredSteps = {
+            version: 1,
+            flow: input.flowName || 'plain-language',
+            steps,
+            ...(artifacts.recordingStartEpochMs > 0
+              ? { recording: { startedAtMs: artifacts.recordingStartEpochMs, source: 'e2e-report' as const } }
+              : {}),
+            ...(input.runAttempt ? { attempt: input.runAttempt } : {}),
+            ...(input.hasVerdict ? { verdict: true as const } : {}),
+          };
+          await deps.evidence.put(
+            input.teamId,
+            input.runId,
+            STEPS_FILE,
+            new TextEncoder().encode(JSON.stringify(storedSteps)),
+            { mediaType: 'application/json' },
+          );
+        }
+        return artifacts;
       } catch (error) {
         if (rt.signal.aborted) throw rt.signal.reason;
         throw engineFailure(error);

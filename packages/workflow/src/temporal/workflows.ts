@@ -849,6 +849,14 @@ async function runWebStepsOnSession(
               runId: input.runId,
               outcome: releaseOutcome,
               stepSummaries: allAttemptSummaries,
+              plannedSteps: executableSteps.map((p) => ({
+                stepOrdinal: p.stepOrdinal,
+                type: p.step.type === 'assert' ? 'assert' : p.step.type === 'screenshot' ? 'screenshot' : 'act',
+                title: p.step.title ?? `Step ${p.stepOrdinal}`,
+              })),
+              flowName: input.job.testTitle || 'plain-language',
+              runAttempt: attemptInput.runAttempt,
+              hasVerdict: terminalVerdict !== null,
             });
           } catch (finalizeErr) {
             if (isCancellation(finalizeErr)) throw finalizeErr;
