@@ -691,10 +691,33 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       }
       await execFileAsync(
         ffmpeg,
-        ['-y', '-loglevel', 'error', '-i', webmPath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4Path],
-        { timeout: 120_000, ...(signal ? { signal } : {}) },
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-i',
+          webmPath,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '28',
+          '-threads',
+          '2',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          '-an',
+          mp4Path,
+        ],
+        { timeout: 180_000, ...(signal ? { signal } : {}) },
       ).catch(() => {});
-    } else if (entry.fallbackFrames.length > 0) {
+    }
+
+    let mp4Bytes = await readFile(mp4Path).catch(() => null);
+    if ((!mp4Bytes || mp4Bytes.byteLength === 0) && entry.fallbackFrames.length > 0) {
       const framesDir = join(entry.sessionRoot, 'frames');
       await mkdir(framesDir, { recursive: true });
       const lines: string[] = [];
@@ -723,6 +746,12 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
           screenshotReplayFilter(entry.handle.viewport),
           '-c:v',
           'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '28',
+          '-threads',
+          '2',
           '-pix_fmt',
           'yuv420p',
           '-movflags',
@@ -730,11 +759,11 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
           '-an',
           mp4Path,
         ],
-        { timeout: 120_000, ...(signal ? { signal } : {}) },
+        { timeout: 180_000, ...(signal ? { signal } : {}) },
       ).catch(() => {});
+      mp4Bytes = await readFile(mp4Path).catch(() => null);
     }
 
-    const mp4Bytes = await readFile(mp4Path).catch(() => null);
     if (mp4Bytes && mp4Bytes.byteLength > 0) {
       await this.#o.evidence.put(entry.job.teamId, entry.job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
       return { videoKey: VIDEO_FILE, ...(webmKey ? { webmKey } : {}) };

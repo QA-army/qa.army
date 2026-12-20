@@ -122,9 +122,9 @@ function stepRunnerProxy(taskQueue: string) {
 function sessionFinalizeProxy(taskQueue: string) {
   return proxyActivities<Pick<RunActivities, 'finalizeSessionActivity'>>({
     taskQueue,
-    scheduleToStartTimeout: '15 seconds',
-    startToCloseTimeout: '2 minutes',
-    heartbeatTimeout: '30 seconds',
+    scheduleToStartTimeout: '30 seconds',
+    startToCloseTimeout: '4 minutes',
+    heartbeatTimeout: '45 seconds',
     retry: { maximumAttempts: 1 },
   });
 }

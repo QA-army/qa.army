@@ -769,10 +769,33 @@ export class MidsceneDeviceEngine implements Engine {
     if (webmPath && webmSize > 0) {
       await execFileAsync(
         ffmpeg,
-        ['-y', '-loglevel', 'error', '-i', webmPath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4Path],
-        { timeout: 120_000, signal: context.signal },
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-i',
+          webmPath,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '28',
+          '-threads',
+          '2',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          '-an',
+          mp4Path,
+        ],
+        { timeout: 180_000, signal: context.signal },
       ).catch(() => {});
-    } else if (stepPngs.length > 0) {
+    }
+
+    let mp4Bytes = await readFile(mp4Path).catch(() => null);
+    if ((!mp4Bytes || mp4Bytes.byteLength === 0) && stepPngs.length > 0) {
       const framesDir = join(attemptDir, 'frames');
       await mkdir(framesDir, { recursive: true });
       const lines: string[] = [];
@@ -787,12 +810,38 @@ export class MidsceneDeviceEngine implements Engine {
       await writeFile(concat, `${lines.join('\n')}\n`, 'utf8');
       await execFileAsync(
         ffmpeg,
-        ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', concat, '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4Path],
-        { timeout: 120_000, signal: context.signal },
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-f',
+          'concat',
+          '-safe',
+          '0',
+          '-i',
+          concat,
+          '-vf',
+          'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black,fps=2,format=yuv420p',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '28',
+          '-threads',
+          '2',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          '-an',
+          mp4Path,
+        ],
+        { timeout: 180_000, signal: context.signal },
       ).catch(() => {});
+      mp4Bytes = await readFile(mp4Path).catch(() => null);
     }
 
-    const mp4Bytes = await readFile(mp4Path).catch(() => null);
     if (mp4Bytes && mp4Bytes.byteLength > 0) {
       await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
       const items = await this.#o.evidence.list(job.teamId, job.runId);
