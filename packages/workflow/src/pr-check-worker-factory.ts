@@ -17,23 +17,37 @@
 // https://docs.temporal.io/develop/typescript/core-application#workflow-bundle (prebuilt bundles for images).
 import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
 import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import type { DeviceFarm } from './devices/farm.ts';
 import { HybridBrowserFarm } from './devices/hybrid-browser/farm.ts';
 import { pgidRecordingSpawn, previewBuild, type PreviewHeaderResolver } from './devices/local-chromium/farm.ts';
+import { LocalChromiumSessionManager } from './devices/local-chromium/session-manager.ts';
+import { compileExploreTests } from './runs/e2e/compile-explore-tests.ts';
 import { createFileE2eCachePort, E2eDeviceEngine, type E2eCachePort, type TestUser } from './runs/e2e/device-engine.ts';
-import { MidsceneDeviceEngine } from './runs/midscene/engine.ts';
-import { createExploreActivities } from './runs/e2e/explore-engine.ts';
+import { createExploreActivities, resolveExploreStartUrl } from './runs/e2e/explore-engine.ts';
+import { E2eStepRunner } from './runs/e2e/step-runner.ts';
 import { spawnRunner } from './runs/e2e/suite-engine.ts';
+import { EngineError, type RunJob } from './runs/engine.ts';
 import { type EvidenceStore, LocalEvidenceStore } from './runs/evidence.ts';
+import { MidsceneDeviceEngine, MidsceneStepRunner } from './runs/midscene/engine.ts';
+import { replayOffsetFrom, type StepAttemptInput, type StepRunnerPort } from './runs/session-handle.ts';
 import { accountsFromEnv, TestUserPool } from './qa-army/users.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import type { Store } from './store/store.ts';
-import { createActivities, type UserPool } from './temporal/activities.ts';
+import { createActivities, type ActivityDeps, type UserPool } from './temporal/activities.ts';
 import type { BugHuntActivities } from './temporal/bug-hunt.ts';
-import type { DiscoveryExecutionResult, DiscoveryRunInput } from './temporal/discovery-run.ts';
+import type {
+  CompileDiscoveryArtifactsInput,
+  DecideNextExploreStepInput,
+  DiscoveryActivities,
+  DiscoveryExecutionResult,
+  DiscoveryRunInput,
+  ExecuteExploreStepInput,
+  ObserveScreenInput,
+} from './temporal/discovery-run.ts';
 import type { FirecrawlContextCrawlActivities } from './temporal/firecrawl-context-crawl.ts';
 import type { IntentSynthesisActivities } from './temporal/intent-synthesis.ts';
 import type { OnboardingProjectActivities } from './temporal/onboarding-project.ts';
@@ -45,7 +59,12 @@ import {
   MIDSCENE_QUEUE,
   RUNS_QUEUE,
   SOLDIER_QUEUE,
+  sessionStickyQueue,
+  type ExploreObservationRef,
+  type ExploreStepDecision,
+  type ExploreTurnResult,
   type RunRef,
+  type SessionHandle,
   type StepHandoffWorkflowResolution,
   type TestRunInput,
 } from './temporal/shared.ts';
@@ -60,6 +79,14 @@ export const WEB_PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../
 
 /** A Test Account pool the engine can also ask for the leased account's credentials (in-process only). */
 export type PrCheckUserPool = UserPool & { credentials(ref: string): TestUser | undefined | Promise<TestUser | undefined>; describe?(): string };
+
+/** Configuration for Wave 1–3 step-level execution & turn-level discovery wiring. */
+export interface StepLevelExecutionConfig {
+  readonly enabled: boolean;
+  readonly explorePlannerModel?: string;
+  readonly workerId?: string;
+  readonly stickyTaskQueue?: string;
+}
 
 export interface PrCheckWorkerPorts extends PrCheckPorts {
   store: Store;
@@ -87,6 +114,10 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   bugHuntActivities?: Partial<BugHuntActivities>;
   /** Optional context enricher run on CONTROL_QUEUE before DiscoveryRunWorkflow executes. */
   enrichExploreContext?: (input: DiscoveryRunInput) => Promise<DiscoveryRunInput>;
+  /** Optional Wave 3 turn-level discovery planner run on CONTROL_QUEUE (e.g. hosted Bedrock planner). */
+  decideNextExploreStep?: (input: DecideNextExploreStepInput) => Promise<ExploreStepDecision>;
+  /** Optional Wave 1–3 step-level execution & sticky-queue configuration (mirrors hosted `prcheck-ports.ts`). */
+  stepLevelExecution?: StepLevelExecutionConfig;
   /** Optional callback invoked when DiscoveryRunWorkflow finishes persisting artifacts. */
   onDiscoveryComplete?: (input: {
     exploreRunId: string;
@@ -135,12 +166,49 @@ export interface PrCheckWorkerOptions {
   /** ADR-007 2-queue split: control (Hermes), runner (workflows + Chromium/ODR), or all (OSS single-process). */
   workerRole?: PrCheckWorkerRole;
   log?: (line: string) => void;
+  /** Optional session manager override for tests/custom hosts. */
+  sessionManager?: LocalChromiumSessionManager;
+  /** Optional per-step runner overrides for tests/custom hosts. */
+  stepRunners?: { readonly e2e?: StepRunnerPort; readonly midscene?: StepRunnerPort };
+  /** Optional Temporal connection factory override for tests. */
+  connectTemporal?: (opts: { address: string; tls?: true; apiKey?: string }) => Promise<NativeConnection>;
+  /** Optional Temporal Worker.create override for tests. */
+  createWorker?: typeof Worker.create;
 }
 
 export interface PrCheckWorker {
   run(): Promise<void>;
   shutdown(): void;
   describe: string;
+}
+
+/** Resolves whether Wave 1–3 step-level execution & turn-level discovery are enabled for this worker. */
+export function resolveStepLevelExecutionEnabled(
+  env: NodeJS.ProcessEnv,
+  portConfig?: StepLevelExecutionConfig,
+): boolean {
+  if (typeof portConfig?.enabled === 'boolean') return portConfig.enabled;
+  const raw = (env.QA_ARMY_STEP_LEVEL_EXECUTION ?? 'on').trim().toLowerCase();
+  return raw !== 'off' && raw !== 'false' && raw !== '0';
+}
+
+/** Resolves a valid `[a-z0-9_-]{1,48}` worker ID for `sessionStickyQueue(workerId)`. */
+export function resolveStickyWorkerId(
+  env: NodeJS.ProcessEnv,
+  portConfig?: StepLevelExecutionConfig,
+): string {
+  const fromSticky =
+    portConfig?.stickyTaskQueue?.startsWith('qaarmy-session-')
+      ? portConfig.stickyTaskQueue.slice('qaarmy-session-'.length).trim()
+      : undefined;
+  const raw = portConfig?.workerId?.trim() || fromSticky || env.QA_ARMY_WORKER_ID?.trim() || `${hostname()}-${process.pid}`;
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'worker'
+  );
 }
 
 /** The ports a hosted worker was not given. users counts as given when it is null (explicitly no pool). */
@@ -207,6 +275,293 @@ export function buildPrCheckTemporalConnectOptions(temporal: PrCheckWorkerOption
   return apiKey.length > 0 ? { address, tls: true, apiKey } : { address, tls: true };
 }
 
+function normalizeUrlOriginAndRoute(rawUrl: string, fallbackOrigin: string): {
+  readonly observedUrl: string;
+  readonly observedOrigin: string;
+  readonly routePath: string;
+  readonly sameOrigin: boolean;
+} {
+  let normalizedFallback = fallbackOrigin.trim().toLowerCase().replace(/\/+$/, '');
+  try {
+    normalizedFallback = new URL(fallbackOrigin).origin.toLowerCase();
+  } catch {
+    // keep normalizedFallback
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { observedUrl: rawUrl, observedOrigin: '', routePath: '/', sameOrigin: false };
+    }
+    const observedOrigin = parsed.origin.toLowerCase();
+    const routePath = parsed.pathname && parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : '/';
+    return {
+      observedUrl: parsed.href,
+      observedOrigin,
+      routePath,
+      sameOrigin: Boolean(normalizedFallback) && observedOrigin === normalizedFallback,
+    };
+  } catch {
+    return { observedUrl: rawUrl, observedOrigin: '', routePath: '/', sameOrigin: false };
+  }
+}
+
+function deterministicExploreStepDecision(input: DecideNextExploreStepInput): ExploreStepDecision {
+  const maxSteps = Math.max(1, Math.floor(input.run.maxSteps || 20));
+  if (input.turnsCompleted >= maxSteps) {
+    return { action: 'stop', stopReason: 'step-limit', reason: `Reached maxSteps (${maxSteps}).` };
+  }
+  if (!input.observation.sameOrigin) {
+    const startRoute = input.run.startRoute?.startsWith('/') ? input.run.startRoute : '/';
+    return {
+      action: 'step',
+      runner: 'e2e',
+      title: `Return to ${startRoute}`,
+      instruction: `Open ${startRoute}`,
+      targetRoute: startRoute,
+      reason: 'Off-origin observation detected; returning to target origin.',
+    };
+  }
+  const visited = new Set(input.visitedRoutes.map((r) => r.trim().toLowerCase()));
+  const avoid = new Set((input.run.avoidRoutes ?? []).map((r) => r.trim().toLowerCase()));
+  const candidates = [...(input.run.focusRoutes ?? []), ...(input.run.reconSeed?.routes ?? [])];
+  for (const raw of candidates) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//')) continue;
+    const norm = trimmed.length > 1 ? trimmed.replace(/\/+$/, '').toLowerCase() : '/';
+    if (visited.has(norm) || avoid.has(norm)) continue;
+    const runner =
+      input.observation.hasCanvasOrWebGL ||
+      input.lastFailureCode === 'NOT_ACTIONABLE' ||
+      input.lastFailureCode === 'STEP_BUDGET_EXHAUSTED'
+        ? 'midscene'
+        : 'e2e';
+    return {
+      action: 'step',
+      runner,
+      title: `Explore ${trimmed}`,
+      instruction: `Open ${trimmed}`,
+      targetRoute: trimmed,
+      reason: `Visiting uncovered route ${trimmed}.`,
+    };
+  }
+  return { action: 'stop', stopReason: 'finished', reason: 'All prioritized routes covered.' };
+}
+
+function makeSyntheticExploreRunJob(run: DiscoveryRunInput, targetUrl: string, title: string, instruction: string): RunJob {
+  return {
+    runId: run.runId ?? run.exploreRunId,
+    teamId: run.workspaceId,
+    projectId: run.projectId,
+    testId: null,
+    testTitle: run.goal || title,
+    steps: [{ type: 'act', title: instruction }],
+    platform: 'web',
+    deviceModel: null,
+    executionMode: 'fast',
+    targetUrl,
+    viewport: { width: 1440, height: 900 },
+  };
+}
+
+function createTurnLoopDiscoveryActivities(deps: {
+  readonly sessionManager: LocalChromiumSessionManager;
+  readonly e2eStepRunner: StepRunnerPort;
+  readonly midsceneStepRunner: StepRunnerPort;
+  readonly evidence: EvidenceStore;
+  readonly legacyRelease: DiscoveryActivities['releaseExploreSession'];
+}): Pick<
+  DiscoveryActivities,
+  'acquireExploreSessionHandle' | 'observeScreenActivity' | 'executeExploreStepActivity' | 'releaseExploreSession'
+> {
+  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease } = deps;
+
+  return {
+    async acquireExploreSessionHandle(input: DiscoveryRunInput): Promise<SessionHandle> {
+      const startUrl = resolveExploreStartUrl(input.targetUrl, input.startRoute);
+      const job = makeSyntheticExploreRunJob(input, startUrl, 'Open start route', `Open ${startUrl}`);
+      const handle = await sessionManager.openSession({
+        job,
+        lane: 'real',
+        attemptId: `explore-${input.exploreRunId}`,
+      });
+      const livePage = sessionManager.getLivePage(handle.sessionId);
+      if (livePage && typeof livePage.goto === 'function') {
+        await livePage.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+      }
+      return handle;
+    },
+
+    async observeScreenActivity(input: ObserveScreenInput): Promise<ExploreObservationRef> {
+      const livePage = sessionManager.getLivePage(input.session.sessionId);
+      if (!livePage) {
+        throw new EngineError(
+          'SESSION_PAGE_UNAVAILABLE',
+          `Live page unavailable for discovery session "${input.session.sessionId}"`,
+          { stage: 'execute', retryable: true },
+        );
+      }
+      const rawUrl = typeof livePage.url === 'function' ? livePage.url() : input.session.targetOrigin;
+      const { observedUrl, observedOrigin, routePath, sameOrigin } = normalizeUrlOriginAndRoute(rawUrl, input.targetOrigin);
+
+      const pageMeta = await livePage
+        .evaluate(() => {
+          const doc = (globalThis as unknown as {
+            document?: {
+              title?: string;
+              querySelectorAll?: (selector: string) => Iterable<{
+                tagName?: string;
+                textContent?: string | null;
+                getAttribute?: (name: string) => string | null;
+              }>;
+            };
+          }).document;
+          const title = typeof doc?.title === 'string' ? doc.title.trim().slice(0, 160) : '';
+          let hasCanvasOrWebGL = false;
+          const interactive: string[] = [];
+          try {
+            if (doc?.querySelectorAll) {
+              for (const _canvas of doc.querySelectorAll('canvas')) {
+                hasCanvasOrWebGL = true;
+                break;
+              }
+              for (const el of doc.querySelectorAll('a[href], button, [role="button"], input, select, textarea')) {
+                if (interactive.length >= 25) break;
+                const tag = (el.tagName ?? '').toLowerCase();
+                const label = (el.getAttribute?.('aria-label') || el.textContent || el.getAttribute?.('placeholder') || el.getAttribute?.('href') || '')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .slice(0, 60);
+                if (label) interactive.push(`${tag}:${label}`);
+              }
+            }
+          } catch {
+            // Best-effort DOM summary.
+          }
+          return {
+            pageTitle: title || undefined,
+            hasCanvasOrWebGL,
+            interactiveSummary: interactive.join(' | ').slice(0, 1_500) || undefined,
+          };
+        })
+        .catch(() => ({ pageTitle: undefined, hasCanvasOrWebGL: false, interactiveSummary: undefined }));
+
+      let screenshotKey: string | undefined;
+      if (typeof livePage.screenshot === 'function') {
+        const png = await livePage.screenshot({ type: 'png' }).catch(() => null);
+        if (png && png.byteLength > 0) {
+          const key = `explore-turn-${input.turn}.png`;
+          const runId = input.runId ?? input.exploreRunId;
+          await evidence
+            .put(input.workspaceId, runId, key, png, { mediaType: 'image/png' })
+            .then(() => {
+              screenshotKey = key;
+            })
+            .catch(() => {});
+          sessionManager.recordFallbackFrame(input.session.sessionId, png);
+        }
+      }
+
+      const nowMs = Date.now();
+      return {
+        turn: input.turn,
+        observedUrl,
+        observedOrigin,
+        routePath,
+        sameOrigin,
+        ...(pageMeta.pageTitle ? { pageTitle: pageMeta.pageTitle } : {}),
+        ...(screenshotKey ? { screenshotKey } : {}),
+        ...(pageMeta.interactiveSummary ? { interactiveSummary: pageMeta.interactiveSummary } : {}),
+        hasCanvasOrWebGL: pageMeta.hasCanvasOrWebGL,
+        replayOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, nowMs),
+        capturedAt: new Date(nowMs).toISOString(),
+      };
+    },
+
+    async executeExploreStepActivity(input: ExecuteExploreStepInput): Promise<ExploreTurnResult> {
+      const startedMs = Date.now();
+      const replayStartOffsetMs = replayOffsetFrom(input.session.recordingStartEpochMs, startedMs);
+
+      if (input.policyDenied) {
+        const returnRoute = input.targetRoute?.startsWith('/') ? input.targetRoute : '/';
+        const returnUrl = `${input.session.targetOrigin}${returnRoute}`;
+        const livePage = sessionManager.getLivePage(input.session.sessionId);
+        if (livePage && typeof livePage.goto === 'function') {
+          await livePage.goto(returnUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+        }
+        const endedMs = Date.now();
+        return {
+          turn: input.turn,
+          stepId: input.stepId,
+          runner: input.runner,
+          title: input.title,
+          instruction: input.instruction,
+          status: 'BLOCKED',
+          failureCode: 'POLICY_DENIED',
+          observedUrl: returnUrl,
+          routePath: returnRoute,
+          sameOrigin: true,
+          summary: input.policyReason ?? `Returned to ${returnUrl} after policy denial.`,
+          durationMs: Math.max(0, endedMs - startedMs),
+          modelCalls: 0,
+          replayStartOffsetMs,
+          replayEndOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, endedMs),
+          policyDenied: true,
+        };
+      }
+
+      const job = makeSyntheticExploreRunJob(input.run, input.run.targetUrl, input.title, input.instruction);
+      const attemptInput: StepAttemptInput = {
+        session: input.session,
+        job,
+        stepOrdinal: input.turn,
+        stepId: input.stepId,
+        step: { type: 'act', title: input.instruction },
+        attempt: 1,
+        runner: input.runner,
+        userRef: null,
+      };
+      const runnerPort = input.runner === 'midscene' ? midsceneStepRunner : e2eStepRunner;
+      const summary = await runnerPort.runStep(attemptInput);
+
+      const livePage = sessionManager.getLivePage(input.session.sessionId);
+      const rawUrl = summary.observedUrl || (typeof livePage?.url === 'function' ? livePage.url() : input.session.targetOrigin);
+      const { observedUrl, routePath, sameOrigin } = normalizeUrlOriginAndRoute(rawUrl, input.session.targetOrigin);
+
+      return {
+        turn: input.turn,
+        stepId: input.stepId,
+        runner: input.runner,
+        title: input.title,
+        instruction: input.instruction,
+        status: summary.status,
+        ...(summary.failureCode ? { failureCode: summary.failureCode } : {}),
+        observedUrl,
+        routePath,
+        sameOrigin,
+        ...(summary.reason ? { summary: summary.reason } : {}),
+        durationMs: summary.durationMs,
+        modelCalls: summary.modelCalls,
+        replayStartOffsetMs: summary.replayStartOffsetMs,
+        replayEndOffsetMs: summary.replayEndOffsetMs,
+        ...(summary.screenshotKey ? { screenshotKey: summary.screenshotKey } : {}),
+      };
+    },
+
+    async releaseExploreSession(input): Promise<void> {
+      if (input.session) {
+        const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
+        try {
+          await sessionManager.finalizeSession(input.session, { status });
+        } catch {
+          await sessionManager.sweepSession(input.session.sessionId).catch(() => {});
+        }
+        return;
+      }
+      await legacyRelease(input);
+    },
+  };
+}
+
 export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promise<PrCheckWorker> {
   const log = options.log ?? ((line: string) => console.warn(line));
   if (options.hosted) {
@@ -221,6 +576,10 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
   const role: PrCheckWorkerRole = options.workerRole ?? 'all';
   const workDir = resolve(options.workDir);
   const deviceSlots = resolveMaxConcurrentRunActivities(options.env, options.deviceSlots);
+  const stepLevelEnabled = resolveStepLevelExecutionEnabled(options.env, ports.stepLevelExecution);
+  const workerId = resolveStickyWorkerId(options.env, ports.stepLevelExecution);
+  const stickyQueue = sessionStickyQueue(workerId);
+
   const prCheck = createPrCheckActivities({
     store,
     evidence,
@@ -242,10 +601,13 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     },
   });
 
-  const connection = await NativeConnection.connect(buildPrCheckTemporalConnectOptions(options.temporal));
+  const connectTemporal = options.connectTemporal ?? ((opts) => NativeConnection.connect(opts));
+  const createWorker = options.createWorker ?? Worker.create.bind(Worker);
+  const connection = await connectTemporal(buildPrCheckTemporalConnectOptions(options.temporal));
   const { namespace } = options.temporal;
   const workers: Worker[] = [];
   const queues: string[] = [];
+  let sessionManager: LocalChromiumSessionManager | undefined;
   let engineName = 'none (control-only)';
   let midsceneEngineName = 'none (control-only)';
   const workflows = options.workflowBundlePath
@@ -262,8 +624,52 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...(ports.onDiscoveryComplete ? { onDiscoveryComplete: ports.onDiscoveryComplete } : {}),
       ...(ports.onBugCandidates ? { onBugCandidates: ports.onBugCandidates } : {}),
     });
+
+    const controlTurnLoopActivities = stepLevelEnabled
+      ? {
+          decideNextExploreStepActivity: async (input: DecideNextExploreStepInput): Promise<ExploreStepDecision> =>
+            ports.decideNextExploreStep ? ports.decideNextExploreStep(input) : deterministicExploreStepDecision(input),
+          compileAndPersistDiscoveryArtifacts: async (
+            input: CompileDiscoveryArtifactsInput,
+          ): Promise<DiscoveryExecutionResult> => {
+            const baseResult: DiscoveryExecutionResult = {
+              ended: input.ended,
+              summary:
+                input.summary ||
+                `Turn-level discovery completed (${input.turnsCompleted} turn(s), ${input.visitedRoutes.length} route(s)).`,
+              stepsCompleted: input.turnsCompleted,
+              findings: [],
+              screensPlaced: input.visitedRoutes.length,
+              newScreens: input.visitedRoutes.length,
+              observedSteps: [...input.observedSteps],
+              visitedRoutes: [...input.visitedRoutes],
+            };
+            const compiled = compileExploreTests({
+              targetUrl: input.targetUrl,
+              ...(input.goal ? { goal: input.goal } : {}),
+              result: baseResult,
+            });
+            const finalResult: DiscoveryExecutionResult = {
+              ...baseResult,
+              compiledTests: compiled.tests,
+              appMap: compiled.appMap,
+            };
+            await controlOnlyExplore.persistDiscoveryArtifacts({
+              exploreRunId: input.exploreRunId,
+              workspaceId: input.workspaceId,
+              projectId: input.projectId,
+              ...(input.startRoute ? { startRoute: input.startRoute } : {}),
+              ...(input.goal ? { goal: input.goal } : {}),
+              ...(input.personaId ? { personaId: input.personaId } : {}),
+              result: finalResult,
+            });
+            return finalResult;
+          },
+        }
+      : {};
+
     workers.push(
-      await Worker.create({
+      await createWorker({
         connection,
         namespace,
         taskQueue: CONTROL_QUEUE,
@@ -273,6 +679,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           selectPrCheckTests: prCheck.selectPrCheckTests,
           enrichExploreContext: controlOnlyExplore.enrichExploreContext ?? (async (input: DiscoveryRunInput) => input),
           persistDiscoveryArtifacts: controlOnlyExplore.persistDiscoveryArtifacts,
+          ...controlTurnLoopActivities,
           ...createLocalStepCombinationActivities(),
           ...(ports.stepCombinationActivities ?? {}),
           syncScreengraphNodesAndEdges: async () => ({ syncedScreens: 0, syncedMoves: 0, linkedMemoryEdges: 0 }),
@@ -304,6 +711,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       log,
     });
     const e2eCache = ports.e2eCache ?? (!options.hosted ? createFileE2eCachePort(join(workDir, 'e2e-cache-bundles')) : undefined);
+    const resolveUser = users ? (ref: string) => users.credentials(ref) : undefined;
     const engine = new E2eDeviceEngine({
       e2eRoot,
       farm,
@@ -344,13 +752,90 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     });
     engineName = engine.name;
     midsceneEngineName = midsceneEngine.name;
-    const { runFlow, ...control } = createActivities({
+
+    let stepSessions: ActivityDeps['stepSessions'] | undefined;
+    let e2eStepRunner: StepRunnerPort | undefined;
+    let midsceneStepRunner: StepRunnerPort | undefined;
+
+    if (stepLevelEnabled) {
+      sessionManager =
+        options.sessionManager ??
+        new LocalChromiumSessionManager({
+          workDir,
+          evidence,
+          workerId,
+          ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
+        });
+      const activeSessionManager = sessionManager;
+      e2eStepRunner =
+        options.stepRunners?.e2e ??
+        new E2eStepRunner({
+          e2eRoot,
+          projectDir: join(e2eRoot, 'e2e', 'mobile'),
+          workDir,
+          endpointResolver: activeSessionManager,
+          getLivePage: (id) => activeSessionManager.getLivePage(id),
+          evidence,
+          env: options.env,
+          ...(resolveUser ? { user: resolveUser } : {}),
+          spawn: pgidRecordingSpawn(spawnRunner),
+          recordFallbackFrame: (id, png) => activeSessionManager.recordFallbackFrame(id, png),
+        });
+      midsceneStepRunner =
+        options.stepRunners?.midscene ??
+        new MidsceneStepRunner({
+          endpointResolver: activeSessionManager,
+          evidence,
+          env: options.env,
+          ...(resolveUser ? { user: resolveUser } : {}),
+          recordFallbackFrame: (id, png) => activeSessionManager.recordFallbackFrame(id, png),
+        });
+      const activeE2eRunner = e2eStepRunner;
+      const activeMidsceneRunner = midsceneStepRunner;
+
+      stepSessions = {
+        async acquire(input, ctx) {
+          ctx.heartbeat(`opening local Chromium session (${stickyQueue})`);
+          return activeSessionManager.openSession({
+            job: input.job,
+            lane: input.lane === 'mock' ? 'mock' : 'real',
+            attemptId: `step-session-${input.attempt}`,
+          });
+        },
+        async runStep(input, ctx) {
+          const runnerPort = input.runner === 'midscene' ? activeMidsceneRunner : activeE2eRunner;
+          return runnerPort.runStep(input, {
+            signal: ctx.signal,
+            onProgress: (line) => ctx.heartbeat(line),
+          });
+        },
+        async finalize(input, ctx) {
+          ctx.heartbeat(`finalizing local Chromium session ${input.session.sessionId}`);
+          const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
+          return activeSessionManager.finalizeSession(input.session, { status, signal: ctx.signal });
+        },
+        async sweepSession(session) {
+          await activeSessionManager.sweepSession(session.sessionId);
+          await activeSessionManager.sweepSession(session.runId);
+        },
+      };
+    }
+
+    const {
+      runFlow,
+      acquireSessionActivity,
+      runStepActivity,
+      finalizeSessionActivity,
+      sweepSessionActivity,
+      ...control
+    } = createActivities({
       store,
       engines: { real: engine },
       preflight: { real: () => engine.preflight() },
       sweepDevice: (runId) => engine.sweep(runId),
       evidence,
       ...(ports.stepHandoff ? { stepHandoff: ports.stepHandoff } : {}),
+      ...(stepSessions ? { stepSessions } : {}),
       ...(users ? { users } : {}),
       // previewRecording, screengraph and appMap stay unset: the OSS package carries only their outcome types,
       // and each is best-effort evidence beside the verdict (activities.ts answers 'off').
@@ -370,29 +855,99 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       env: options.env,
       ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
     });
+
+    const turnLoopDiscovery =
+      stepLevelEnabled && sessionManager && e2eStepRunner && midsceneStepRunner
+        ? createTurnLoopDiscoveryActivities({
+            sessionManager,
+            e2eStepRunner,
+            midsceneStepRunner,
+            evidence,
+            legacyRelease: explore.releaseExploreSession,
+          })
+        : null;
+
     workers.push(
-      await Worker.create({ connection, namespace, taskQueue: RUNS_QUEUE, ...workflows, activities: { ...control, ...prCheck } }),
-      await Worker.create({ connection, namespace, taskQueue: DEVICE_QUEUE, activities: { runFlow }, maxConcurrentActivityTaskExecutions: deviceSlots }),
-      await Worker.create({ connection, namespace, taskQueue: MIDSCENE_QUEUE, activities: { runFlow: midsceneRunFlow }, maxConcurrentActivityTaskExecutions: deviceSlots }),
-      await Worker.create({
+      await createWorker({ connection, namespace, taskQueue: RUNS_QUEUE, ...workflows, activities: { ...control, ...prCheck } }),
+      await createWorker({
+        connection,
+        namespace,
+        taskQueue: DEVICE_QUEUE,
+        activities: {
+          runFlow,
+          ...(stepLevelEnabled
+            ? {
+                acquireSessionActivity,
+                runStepActivity,
+                finalizeSessionActivity,
+                sweepSessionActivity,
+              }
+            : {}),
+        },
+        maxConcurrentActivityTaskExecutions: deviceSlots,
+      }),
+      await createWorker({
+        connection,
+        namespace,
+        taskQueue: MIDSCENE_QUEUE,
+        activities: {
+          runFlow: midsceneRunFlow,
+          ...(stepLevelEnabled && turnLoopDiscovery
+            ? {
+                runStepActivity,
+                executeExploreStepActivity: turnLoopDiscovery.executeExploreStepActivity,
+              }
+            : {}),
+        },
+        maxConcurrentActivityTaskExecutions: deviceSlots,
+      }),
+      await createWorker({
         connection,
         namespace,
         taskQueue: SOLDIER_QUEUE,
         activities: {
           acquireExploreSession: explore.acquireExploreSession,
           executeExploreOrScout: explore.executeExploreOrScout,
-          releaseExploreSession: explore.releaseExploreSession,
+          releaseExploreSession: turnLoopDiscovery ? turnLoopDiscovery.releaseExploreSession : explore.releaseExploreSession,
+          ...(turnLoopDiscovery
+            ? {
+                acquireExploreSessionHandle: turnLoopDiscovery.acquireExploreSessionHandle,
+                observeScreenActivity: turnLoopDiscovery.observeScreenActivity,
+                executeExploreStepActivity: turnLoopDiscovery.executeExploreStepActivity,
+              }
+            : {}),
         },
         maxConcurrentActivityTaskExecutions: deviceSlots,
       }),
     );
     queues.push(RUNS_QUEUE, DEVICE_QUEUE, MIDSCENE_QUEUE, SOLDIER_QUEUE);
+
+    if (stepLevelEnabled && sessionManager && turnLoopDiscovery) {
+      const activeStickyQueue = sessionManager.stickyTaskQueue;
+      workers.push(
+        await createWorker({
+          connection,
+          namespace,
+          taskQueue: activeStickyQueue,
+          activities: {
+            runStepActivity,
+            finalizeSessionActivity,
+            sweepSessionActivity,
+            observeScreenActivity: turnLoopDiscovery.observeScreenActivity,
+            executeExploreStepActivity: turnLoopDiscovery.executeExploreStepActivity,
+            releaseExploreSession: turnLoopDiscovery.releaseExploreSession,
+          },
+          maxConcurrentActivityTaskExecutions: deviceSlots,
+        }),
+      );
+      queues.push(activeStickyQueue);
+    }
   }
 
   const given = (name: keyof PrCheckPorts) => (options.ports[name] ? 'injected' : options.hosted ? 'missing' : name === 'admitPrCheckRun' ? 'local admission' : 'port stub');
   const describe = [
     `qa-army pr-check worker (${options.hosted ? 'hosted' : 'local'}, role ${role}): queues ${queues.join(', ')} on ${options.temporal.address}/${namespace}`,
-    `lane real = ${engineName}; midscene (${MIDSCENE_QUEUE}) = ${midsceneEngineName}; device slots ${deviceSlots}; e2e project ${WEB_PROJECT}; workflows ${options.workflowBundlePath ? 'prebuilt bundle' : 'bundled at start'}`,
+    `lane real = ${engineName}; midscene (${MIDSCENE_QUEUE}) = ${midsceneEngineName}; step-level = ${stepLevelEnabled ? `enabled (${sessionManager?.stickyTaskQueue ?? stickyQueue})` : 'off'}; device slots ${deviceSlots}; e2e project ${WEB_PROJECT}; workflows ${options.workflowBundlePath ? 'prebuilt bundle' : 'bundled at start'}`,
     `ports: store ${options.ports.store ? 'injected' : 'local SQLite'}, evidence ${options.ports.evidence ? 'injected' : 'local dir'}, admitPrCheckRun ${given('admitPrCheckRun')}, resolvePrTarget ${given('resolvePrTarget')}, publishPrCheck ${given('publishPrCheck')}, users ${users ? (users.describe?.() ?? 'injected') : 'none'}`,
   ].join('; ');
   return {
@@ -402,6 +957,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       try {
         await Promise.all(workers.map((w) => w.run()));
       } finally {
+        await sessionManager?.disposeAll().catch(() => {});
         await connection.close();
         await (store as { close?: () => Promise<void> | void }).close?.();
       }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -766,6 +766,10 @@ test('Real Chromium E2eStepRunner -> E2eStepRunner -> MidsceneStepRunner share c
       // `@e2e-dev/web` persistent `reconnectEndpoint` + `QAARMY_STEP_RESUME_FILE` path using root `node_modules`.
       projectDir = join(workDir, 'e2e-fallback');
       mkdirSync(join(projectDir, 'tests', 'workspace'), { recursive: true });
+      const repoNodeModules = resolve(workflowPkgRoot, '..', '..', 'node_modules');
+      if (existsSync(repoNodeModules)) {
+        symlinkSync(repoNodeModules, join(projectDir, 'node_modules'), 'dir');
+      }
       writeFileSync(
         join(projectDir, 'e2e.config.ts'),
         `import { web } from '@e2e-dev/web';

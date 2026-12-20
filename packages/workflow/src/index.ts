@@ -209,7 +209,12 @@ export {
   resolveOdrPoolsFromEnv,
   resolveOdrRemoteBrowserSlots,
 } from './devices/hybrid-browser/farm.ts';
-export { resolveMaxConcurrentRunActivities } from './pr-check-worker-factory.ts';
+export {
+  resolveMaxConcurrentRunActivities,
+  resolveStepLevelExecutionEnabled,
+  resolveStickyWorkerId,
+  type StepLevelExecutionConfig,
+} from './pr-check-worker-factory.ts';
 export type {
   HybridBrowserFarmOptions,
   HybridBrowserFarmStats,

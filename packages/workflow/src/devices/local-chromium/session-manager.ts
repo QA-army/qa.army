@@ -435,6 +435,17 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     }
   }
 
+  /**
+   * Releases and sweeps every active local Chromium session owned by this manager.
+   * Called on graceful worker shutdown so no Chromium processes or ODR reservations leak.
+   */
+  async disposeAll(): Promise<void> {
+    const active = [...this.#bySessionId.values()];
+    await Promise.all(
+      active.map((entry) => this.finalizeSession(entry.handle, { status: 'cancelled' }).catch(() => {})),
+    );
+  }
+
   #lookup(idOrRef: string): ActiveLocalSession | undefined {
     return this.#bySessionId.get(idOrRef) ?? this.#byEndpointRef.get(idOrRef);
   }
