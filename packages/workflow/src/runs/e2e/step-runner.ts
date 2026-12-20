@@ -1,0 +1,773 @@
+// SPDX-License-Identifier: MIT
+// Per-step `e2e` runner (`StepRunnerPort`) that executes a single plain-language step slice
+// against an already-open live browser session via `QAARMY_CDP_ENDPOINT` (wired in `e2e/web/e2e.config.ts`),
+// streams `@@QAARMY_SUBSTEP@@` stderr lines into `run-event.v2` under `correlation.stepId` + `attempt`,
+// and returns a compact `StepAttemptSummary` distinguishing `NOT_ACTIONABLE` / `STEP_BUDGET_EXHAUSTED`
+// from evaluated `ASSERTION_FAILED` verdicts (D16).
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
+import type { TestStep } from '@qa-army-platform/contracts';
+import type { Page } from '@qa-army/runner/midscene';
+import { WEB_TARGET } from '../../devices/local-chromium/farm.ts';
+import { EngineError } from '../engine.ts';
+import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import { PLAIN_LANGUAGE_TEST, type PlainLanguagePlan, type PlainStep, type PlainStepType } from '../plain-language.ts';
+import {
+  replayOffsetFrom,
+  type SessionEndpointResolver,
+  type StepAttemptFailureCode,
+  type StepAttemptInput,
+  type StepAttemptStatus,
+  type StepAttemptSummary,
+  type StepRunEventV2,
+  type StepRunnerContext,
+  type StepRunnerPort,
+  type StepSubstepFacts,
+  type StepSubstepSource,
+} from '../session-handle.ts';
+import { webViewportEnv } from '../web-viewport.ts';
+import type { TestUser } from './device-engine.ts';
+import { LIVE_SUBSTEP_PREFIX, parseLiveSubstepLine, type ExploreSubstepEvent } from './explore-engine.ts';
+import { classify, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
+import { scrubText, secretPatterns } from './substeps.ts';
+import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
+
+const VALID_STEP_TYPES: ReadonlySet<string> = new Set<PlainStepType>([
+  'act',
+  'assert',
+  'login',
+  'screenshot',
+  'signup',
+  'verify_otp',
+  'verify_link',
+]);
+
+const VALID_SUBSTEP_SOURCES: ReadonlySet<string> = new Set<StepSubstepSource>([
+  'midscene',
+  'model',
+  'engine',
+  'observation',
+  'poll',
+  'policy',
+  'schema',
+  'navigation',
+  'tool-proposal',
+  'other',
+  'cache',
+  'report',
+  'check',
+]);
+
+const DEFAULT_STEP_TIMEOUT_MS = 90_000;
+
+export interface E2eStepRunnerOptions {
+  /** Root directory containing `e2e/web` (or `e2e/mobile`). */
+  readonly e2eRoot: string;
+  /** Optional explicit e2e project directory (defaults to `<e2eRoot>/e2e/web`, falling back to `<e2eRoot>/e2e/mobile`). */
+  readonly projectDir?: string;
+  readonly workDir: string;
+  readonly endpointResolver: SessionEndpointResolver;
+  readonly evidence: EvidenceStore;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly user?: (ref: string) => TestUser | undefined | Promise<TestUser | undefined>;
+  readonly spawn?: SpawnRunner;
+  readonly scrubEnv?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+  readonly graceMs?: number;
+  readonly stallMs?: number;
+  readonly stepTimeoutMs?: number;
+  /** Optional host live-page accessor (e.g. `(id) => sessionManager.getLivePage(id)`) used to preserve URL/scroll/sessionStorage across per-step `e2e` slices. */
+  readonly getLivePage?: (sessionId: string) => Page | null;
+  readonly recordFallbackFrame?: (sessionId: string, pngBytes: Buffer) => void;
+  readonly now?: () => number;
+}
+
+const DEFAULT_SCRUBBED_ENV_KEYS = new Set([
+  'QA_ARMY_TEST_USERS',
+  'QAARMY_VERCEL_BYPASS_SECRET',
+  'QAARMY_CDP_ENDPOINT',
+  'QA_ARMY_ODR_BROWSER_POOLS',
+  'HYPERBROWSER_API_KEY',
+  'BROWSERBASE_API_KEY',
+  'BROWSERBASE_PROJECT_ID',
+  'STEEL_API_KEY',
+  'KERNEL_API_KEY',
+]);
+
+function defaultScrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => !DEFAULT_SCRUBBED_ENV_KEYS.has(key) && !key.startsWith('QA_ARMY_USER_')),
+  );
+}
+
+function stepTypeLabel(step: TestStep): 'ACT' | 'ASSERT' | 'SCREENSHOT' {
+  if (step.type === 'assert') return 'ASSERT';
+  if (step.type === 'screenshot') return 'SCREENSHOT';
+  return 'ACT';
+}
+
+function toPlainStep(step: TestStep, job: StepAttemptInput['job'], stepOrdinal: number): PlainStep & { selector?: string } {
+  const stepType = String(step.type).toLowerCase();
+  if (!VALID_STEP_TYPES.has(stepType)) {
+    throw new EngineError(
+      'STEP_UNSUPPORTED',
+      `Step "${step.type}" cannot run in E2eStepRunner (supported: act, assert, login, screenshot, signup, verify_otp, verify_link)`,
+      { stage: 'dispatch' },
+    );
+  }
+  const title = (step.title ?? '').trim();
+  if (!title && stepType !== 'login') {
+    throw new EngineError('STEP_UNSUPPORTED', `Step ${stepOrdinal} ("${step.type}") has no instruction`, {
+      stage: 'dispatch',
+    });
+  }
+  const verifyEntry = stepType === 'assert' ? job.verify?.find((v) => v.position === stepOrdinal) : undefined;
+  const evidence = verifyEntry
+    ? { dom: verifyEntry.dom === true, ...(verifyEntry.explore === true ? { explore: true } : {}) }
+    : undefined;
+  const rawSelector = (step as { selector?: unknown }).selector;
+  const selector = typeof rawSelector === 'string' && rawSelector.trim() ? rawSelector.trim() : undefined;
+  return {
+    type: stepType as PlainStepType,
+    title: title || 'Log in with the test user',
+    ...(evidence ? { evidence } : {}),
+    ...(selector ? { selector } : {}),
+  };
+}
+
+function normalizeSubstepSource(raw: string | undefined): StepSubstepSource {
+  return raw && VALID_SUBSTEP_SOURCES.has(raw) ? (raw as StepSubstepSource) : 'other';
+}
+
+function mapSubstepOutcome(raw: string | undefined): StepRunEventV2['outcome'] {
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower === 'passed' || lower === 'pass' || lower === 'ok') return 'PASSED';
+  if (lower === 'failed' || lower === 'fail') return 'FAILED';
+  if (lower === 'blocked') return 'BLOCKED';
+  if (lower === 'skipped' || lower === 'cancelled') return 'SKIPPED';
+  if (lower === 'error' || lower === 'timed-out') return 'ERROR';
+  return null;
+}
+
+/**
+ * Converts a parsed `@@QAARMY_SUBSTEP@@` line into a `run-event.v2` event scoped to `stepId` + `attempt`.
+ */
+export function liveSubstepToRunEventV2(
+  parsed: ExploreSubstepEvent,
+  meta: {
+    readonly runId: string;
+    readonly stepId: string;
+    readonly attempt: number;
+    readonly sequence: number;
+    readonly recordingStartEpochMs: number;
+    readonly nowEpochMs: number;
+    readonly stepType: TestStep['type'];
+    readonly secrets?: readonly (string | undefined)[];
+  },
+): StepRunEventV2 {
+  const { payload } = parsed;
+  const source = normalizeSubstepSource(payload.source);
+  const offsetMs = replayOffsetFrom(meta.recordingStartEpochMs, meta.nowEpochMs);
+  const patterns = secretPatterns(meta.secrets ?? []);
+  const clean = (value: string | undefined): string | undefined => {
+    if (!value) return undefined;
+    const redacted = redactLogLine(value);
+    return patterns.length > 0 ? scrubText(redacted, patterns) : redacted;
+  };
+
+  const summary = clean(parsed.label) ?? 'Substep';
+  const reasoning = clean(payload.reasoning);
+  const screenDiff = clean(payload.screen_diff);
+  const isAssertion = meta.stepType === 'assert' && (source === 'check' || payload.tag === 'check');
+  const kind: 'action' | 'assertion' = isAssertion ? 'assertion' : 'action';
+  const identity = `${meta.stepId}:a${meta.attempt}:e2e:${meta.sequence}`;
+  const outcome = mapSubstepOutcome(payload.status);
+  const phase: 'STARTED' | 'COMPLETED' = parsed.phase === 'activity' || !outcome ? 'STARTED' : 'COMPLETED';
+
+  const substepFacts: StepSubstepFacts = {
+    source,
+    ...(payload.tag ? { tag: payload.tag } : {}),
+    ...(payload.code ? { code: payload.code } : {}),
+    ...(payload.took_ms !== undefined ? { tookMs: payload.took_ms } : {}),
+    ...(payload.tokens ? { tokens: payload.tokens } : {}),
+    ...(payload.cache_read_tokens !== undefined ? { cacheReadTokens: payload.cache_read_tokens } : {}),
+    ...(payload.cache_write_tokens !== undefined ? { cacheWriteTokens: payload.cache_write_tokens } : {}),
+    ...(screenDiff ? { screenDiff } : {}),
+    ...(payload.live_activity ? { liveActivity: payload.live_activity } : {}),
+    ...(reasoning ? { reasoning } : {}),
+    ...(payload.decision ? { decision: payload.decision } : {}),
+  };
+
+  const safePayload: Record<string, unknown> = {
+    summary,
+    source: substepFacts.source,
+    ...(substepFacts.tag ? { tag: substepFacts.tag } : {}),
+    ...(substepFacts.code ? { code: substepFacts.code } : {}),
+    ...(substepFacts.tookMs !== undefined ? { took_ms: substepFacts.tookMs } : {}),
+    ...(substepFacts.tokens ? { tokens: substepFacts.tokens } : {}),
+    ...(substepFacts.cacheReadTokens !== undefined ? { cache_read_tokens: substepFacts.cacheReadTokens } : {}),
+    ...(substepFacts.cacheWriteTokens !== undefined ? { cache_write_tokens: substepFacts.cacheWriteTokens } : {}),
+    ...(substepFacts.screenDiff ? { screen_diff: substepFacts.screenDiff } : {}),
+    ...(substepFacts.liveActivity ? { live_activity: substepFacts.liveActivity } : {}),
+    ...(substepFacts.reasoning ? { reasoning: substepFacts.reasoning } : {}),
+    ...(substepFacts.decision ? { decision: substepFacts.decision } : {}),
+  };
+
+  const eventType =
+    kind === 'assertion'
+      ? 'ASSERT'
+      : source === 'navigation'
+        ? 'NAVIGATE'
+        : source === 'engine'
+          ? 'CLICK'
+          : 'WAIT';
+
+  return {
+    schemaVersion: 'run-event.v2',
+    eventId: `${identity}:${phase.toLowerCase()}`,
+    runId: meta.runId,
+    attempt: meta.attempt,
+    elapsedMs: offsetMs,
+    replayOffsetMs: offsetMs,
+    kind,
+    type: eventType,
+    phase,
+    outcome,
+    correlation: {
+      stepId: meta.stepId,
+      actionId: kind === 'action' ? identity : null,
+      assertionId: kind === 'assertion' ? identity : null,
+    },
+    safePayload,
+    substepFacts,
+  };
+}
+
+export interface ClassifiedE2eStepOutcome {
+  readonly status: StepAttemptStatus;
+  readonly failureCode?: StepAttemptFailureCode;
+  readonly reason?: string;
+}
+
+const BUDGET_CODE_RE = /^(?:STEP_BUDGET_EXHAUSTED|BUDGET_EXHAUSTED|MAX_TURNS_EXCEEDED|TURN_BUDGET_EXHAUSTED|ACTION_BUDGET_EXHAUSTED)$/;
+const BUDGET_MSG_RE = /\b(?:step[_ ]budget|budget[_ ]exhausted|max(?:imum)?\s+(?:turns|steps|actions)|exhausted\s+its\s+.*budget)\b/i;
+const NOT_ACTIONABLE_CODE_RE = /^(?:NOT_ACTIONABLE|LOCATOR_NOT_FOUND|ELEMENT_NOT_FOUND|TARGET_NOT_FOUND|TARGET_OBSCURED|ACTION_NOT_POSSIBLE|NO_MATCHING_ELEMENT|BLOCKED)$/;
+const NOT_ACTIONABLE_MSG_RE = /\b(?:not[_ ]actionable|could not find|unable to interact|cannot interact|canvas|webgl|not clickable|obscured|no matching element)\b/i;
+const POLICY_CODE_RE = /^(?:POLICY_DENIED|ORIGIN_POLICY_BLOCKED|NAVIGATION_DENIED)$/;
+const POLICY_MSG_RE = /\b(?:policy[_ ]denied|cross-origin|origin.*blocked)\b/i;
+const TIMEOUT_CODE_RE = /^(?:STEP_TIMEOUT|E2E_STEP_TIMEOUT|TIMEOUT)$/;
+const TIMEOUT_MSG_RE = /\b(?:exceeded its \d+\s*ms timeout|step[_ ]timeout|timed out)\b/i;
+
+/**
+ * Classifies an e2e single-step report failure into `StepAttemptSummary` status + failureCode,
+ * strictly distinguishing actionable/budget blocks (`BLOCKED`: `NOT_ACTIONABLE` / `STEP_BUDGET_EXHAUSTED`)
+ * from evaluated product assertions (`FAILED`: `ASSERTION_FAILED`, D16 never retried).
+ */
+export function classifyE2eStepFailure(input: {
+  readonly stepType: TestStep['type'];
+  readonly reportStatus?: ReportStep['status'] | 'passed' | 'failed' | 'blocked';
+  readonly verdict?: 'PASS' | 'FAILED' | 'BLOCKED';
+  readonly error?: Pick<ReportError, 'code' | 'message'> | null;
+  readonly message?: string | null;
+}): ClassifiedE2eStepOutcome {
+  const code = (input.error?.code ?? '').trim().toUpperCase();
+  const message = (input.error?.message ?? input.message ?? '').trim();
+
+  // D16: Explicit ASSERTION_FAILED code ALWAYS wins, regardless of words inside the assertion message.
+  if (code === 'ASSERTION_FAILED') {
+    return { status: 'FAILED', failureCode: 'ASSERTION_FAILED', ...(message ? { reason: message } : {}) };
+  }
+
+  // Explicit structured non-assertion error codes / report statuses take precedence next.
+  if (BUDGET_CODE_RE.test(code)) {
+    return { status: 'BLOCKED', failureCode: 'STEP_BUDGET_EXHAUSTED', ...(message ? { reason: message } : {}) };
+  }
+  if (POLICY_CODE_RE.test(code)) {
+    return { status: 'BLOCKED', failureCode: 'POLICY_DENIED', ...(message ? { reason: message } : {}) };
+  }
+  if (TIMEOUT_CODE_RE.test(code) || input.reportStatus === 'timed-out') {
+    return { status: 'BLOCKED', failureCode: 'STEP_TIMEOUT', ...(message ? { reason: message } : {}) };
+  }
+  if (NOT_ACTIONABLE_CODE_RE.test(code) || input.reportStatus === 'blocked' || input.verdict === 'BLOCKED') {
+    return { status: 'BLOCKED', failureCode: 'NOT_ACTIONABLE', ...(message ? { reason: message } : {}) };
+  }
+
+  // D16: For an assert step without an explicit non-assertion error code, NEVER let freeform
+  // message regexes (e.g. "Verify no 'Request timed out' banner appears") reclassify FAILED as BLOCKED.
+  if (input.stepType === 'assert') {
+    return { status: 'FAILED', failureCode: 'ASSERTION_FAILED', ...(message ? { reason: message } : {}) };
+  }
+
+  // Non-assert steps (e.g. act) with generic/missing error code fall back to message diagnostics.
+  if (BUDGET_MSG_RE.test(message)) {
+    return { status: 'BLOCKED', failureCode: 'STEP_BUDGET_EXHAUSTED', ...(message ? { reason: message } : {}) };
+  }
+  if (POLICY_MSG_RE.test(message)) {
+    return { status: 'BLOCKED', failureCode: 'POLICY_DENIED', ...(message ? { reason: message } : {}) };
+  }
+  if (TIMEOUT_MSG_RE.test(message)) {
+    return { status: 'BLOCKED', failureCode: 'STEP_TIMEOUT', ...(message ? { reason: message } : {}) };
+  }
+  if (NOT_ACTIONABLE_MSG_RE.test(message)) {
+    return { status: 'BLOCKED', failureCode: 'NOT_ACTIONABLE', ...(message ? { reason: message } : {}) };
+  }
+  return { status: 'FAILED', failureCode: 'ASSERTION_FAILED', ...(message ? { reason: message } : {}) };
+}
+
+function findPrimaryReportStep(report: Report): ReportStep | undefined {
+  const testResult =
+    report.run.results.find((r) => r.kind === 'test' && r.selected !== false) ??
+    report.run.results.find((r) => r.kind === 'test');
+  const attempt = testResult?.attempts.at(-1);
+  if (!attempt?.steps?.length) return undefined;
+  return (
+    attempt.steps.find((s) => s.status !== 'passed' && s.status !== 'cancelled') ??
+    attempt.steps.find((s) => s.kind === 'agent' || s.api?.startsWith('agent.') || s.api?.startsWith('expect.')) ??
+    attempt.steps.at(-1)
+  );
+}
+
+function extractObservedUrl(report: Report): string | undefined {
+  const testResult =
+    report.run.results.find((r) => r.kind === 'test' && r.selected !== false) ??
+    report.run.results.find((r) => r.kind === 'test');
+  const steps = testResult?.attempts.at(-1)?.steps ?? [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const loc = steps[i]?.screen?.location?.trim();
+    if (loc) return loc;
+  }
+  return undefined;
+}
+
+export class E2eStepRunner implements StepRunnerPort {
+  readonly runner = 'e2e' as const;
+  readonly #o: E2eStepRunnerOptions;
+  readonly #now: () => number;
+
+  constructor(options: E2eStepRunnerOptions) {
+    this.#o = options;
+    this.#now = options.now ?? (() => Date.now());
+  }
+
+  #resolveProjectDir(): string {
+    if (this.#o.projectDir) return this.#o.projectDir;
+    const webDir = join(this.#o.e2eRoot, 'e2e/web');
+    if (existsSync(webDir)) return webDir;
+    return join(this.#o.e2eRoot, 'e2e/mobile');
+  }
+
+  async runStep(input: StepAttemptInput, context: StepRunnerContext = {}): Promise<StepAttemptSummary> {
+    const { session, job, step, stepId, stepOrdinal, attempt } = input;
+    const title = step.title?.trim() || `Step ${stepOrdinal}`;
+    const stepType = stepTypeLabel(step);
+    const startedEpochMs = this.#now();
+    const replayStartOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, startedEpochMs);
+    const stepSnapshot = {
+      step: {
+        position: stepOrdinal,
+        title,
+        type: stepType,
+        enabled: !step.disabled,
+      },
+      runner: 'e2e',
+    };
+
+    const emit = async (event: Omit<StepRunEventV2, 'schemaVersion' | 'runId' | 'attempt'>) => {
+      await context.onEvent?.({
+        schemaVersion: 'run-event.v2',
+        runId: job.runId,
+        attempt,
+        ...event,
+      });
+    };
+
+    if (step.disabled) {
+      await emit({
+        eventId: `${stepId}:a${attempt}:skipped`,
+        elapsedMs: replayStartOffsetMs,
+        replayOffsetMs: replayStartOffsetMs,
+        kind: 'step.state',
+        type: 'SKIPPED',
+        phase: 'COMPLETED',
+        outcome: 'SKIPPED',
+        correlation: { stepId, actionId: null, assertionId: null },
+        safePayload: stepSnapshot,
+      });
+      return {
+        stepId,
+        stepOrdinal,
+        attempt,
+        runner: 'e2e',
+        status: 'SKIPPED',
+        durationMs: 0,
+        modelCalls: 0,
+        replayStartOffsetMs,
+        replayEndOffsetMs: replayStartOffsetMs,
+      };
+    }
+
+    const projectDir = this.#resolveProjectDir();
+    const testFile = join(projectDir, PLAIN_LANGUAGE_TEST);
+    const plainStep = toPlainStep(step, job, stepOrdinal);
+    const resolved = await this.#o.endpointResolver.resolveEndpoint(session.endpointRef);
+    const user = input.userRef && this.#o.user ? await this.#o.user(input.userRef) : undefined;
+    if (step.type === 'login' && !user) {
+      throw new EngineError('TEST_USER_UNAVAILABLE', 'No test user was leased for this e2e login step', {
+        stage: 'setup',
+        retryable: true,
+      });
+    }
+
+    const secrets = [user?.password, user?.otp, user?.email, resolved.vercelBypassSecret, resolved.cdpEndpoint];
+    const scrub = (text: string | undefined): string | undefined => {
+      if (!text) return undefined;
+      const patterns = secretPatterns(secrets);
+      const redacted = redactLogLine(text);
+      return patterns.length > 0 ? scrubText(redacted, patterns) : redacted;
+    };
+
+    const sliceId = `step-${stepOrdinal}-a${attempt}-${startedEpochMs}`;
+    const outDir = join(projectDir, '.e2e', 'qaarmy', job.runId, sliceId);
+    const logDir = join(this.#o.workDir, job.runId, sliceId);
+    await mkdir(outDir, { recursive: true });
+    await mkdir(logDir, { recursive: true });
+
+    const planFile = join(outDir, 'plan.json');
+    const planDoc: PlainLanguagePlan = {
+      key: `${job.testId ?? job.runId}__step_${stepOrdinal}`,
+      context: job.agentContext?.trim() || null,
+      steps: [plainStep],
+      ...(job.projectId ? { projectId: job.projectId } : {}),
+      ...(job.capturePolicy ? { capturePolicy: job.capturePolicy } : {}),
+    };
+    await writeFile(planFile, JSON.stringify(planDoc, null, 2), 'utf8');
+
+    // Snapshot live page URL/scroll/sessionStorage so persistent-CDP reconnection (`@e2e-dev/web`
+    // `reconnectEndpoint`, which briefly resets the first tab to `about:blank` during init)
+    // resumes the exact page state left by prior steps while keeping cookies, localStorage, and
+    // host-owned continuous recording/console/network unbroken on `contexts()[0]`.
+    let resumeFile: string | undefined;
+    const resolverWithPage = this.#o.endpointResolver as SessionEndpointResolver & {
+      getLivePage?: (id: string) => Page | null;
+    };
+    const livePage =
+      this.#o.getLivePage?.(session.sessionId) ??
+      resolverWithPage.getLivePage?.(session.sessionId) ??
+      null;
+    if (livePage && (typeof livePage.isClosed !== 'function' || !livePage.isClosed())) {
+      const currentUrl = typeof livePage.url === 'function' ? livePage.url() : '';
+      if (/^https?:\/\//i.test(currentUrl)) {
+        const snapshot = await livePage
+          .evaluate(() => {
+            const win = globalThis as unknown as {
+              scrollX?: number;
+              scrollY?: number;
+              sessionStorage?: { length: number; key(i: number): string | null; getItem(k: string): string | null };
+            };
+            const entries: Array<[string, string]> = [];
+            try {
+              const store = win.sessionStorage;
+              if (store) {
+                for (let idx = 0; idx < store.length && entries.length < 64; idx += 1) {
+                  const k = store.key(idx);
+                  if (k !== null) {
+                    const v = store.getItem(k);
+                    if (v !== null && v.length <= 4_096) entries.push([k, v]);
+                  }
+                }
+              }
+            } catch {
+              // Ignore opaque-origin storage errors.
+            }
+            return {
+              scrollX: Math.round(win.scrollX || 0),
+              scrollY: Math.round(win.scrollY || 0),
+              sessionStorage: entries,
+            };
+          })
+          .catch(() => ({ scrollX: 0, scrollY: 0, sessionStorage: [] as Array<[string, string]> }));
+        resumeFile = join(outDir, 'step-resume.json');
+        await writeFile(
+          resumeFile,
+          JSON.stringify({ url: currentUrl, ...snapshot }),
+          { mode: 0o600 },
+        );
+      }
+    }
+
+    const totalEnabledSteps = [...(job.setup ?? []), ...(job.steps ?? [])].filter((s) => !s.disabled).length;
+    const isLastStep = totalEnabledSteps > 0 && stepOrdinal >= totalEnabledSteps;
+
+    await emit({
+      eventId: `${stepId}:a${attempt}:started`,
+      elapsedMs: replayStartOffsetMs,
+      replayOffsetMs: replayStartOffsetMs,
+      kind: 'step.state',
+      type: 'STARTED',
+      phase: 'STARTED',
+      outcome: null,
+      correlation: { stepId, actionId: null, assertionId: null },
+      safePayload: stepSnapshot,
+    });
+
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (context.signal) {
+      if (context.signal.aborted) controller.abort();
+      else context.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
+    let substepSeq = 0;
+    let eventChain: Promise<void> = Promise.resolve();
+    const queueEvent = (event: StepRunEventV2) => {
+      eventChain = eventChain.then(() => Promise.resolve(context.onEvent?.(event))).catch(() => {});
+    };
+
+    const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
+    const baseEnv = scrubEnvFn({ ...process.env, ...this.#o.env });
+    const args = [
+      'e2e',
+      'run',
+      '--target',
+      WEB_TARGET,
+      '--workers',
+      '1',
+      '--retries',
+      '0',
+      '--ai-trace',
+      ...(job.strictReplay ? ['--strict-cache'] : []),
+      relative(projectDir, testFile),
+    ];
+
+    let exit = 1;
+    let lastLine = '';
+    try {
+      exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
+        cwd: projectDir,
+        env: {
+          ...baseEnv,
+          QAARMY_TARGET_URL: job.targetUrl ?? session.targetOrigin,
+          QAARMY_CDP_ENDPOINT: resolved.cdpEndpoint,
+          QAARMY_STEP_SLICE: '1',
+          QAARMY_STEP_IS_LAST: isLastStep ? '1' : '0',
+          ...(resumeFile ? { QAARMY_STEP_RESUME_FILE: resumeFile } : {}),
+          QAARMY_VIEWPORT: webViewportEnv(session.viewport),
+          ...(resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: resolved.vercelBypassSecret } : {}),
+          QAARMY_PLAN_FILE: planFile,
+          QAARMY_LIVE_SUBSTEPS: '1',
+          QAARMY_VIDEO: 'off',
+          QAARMY_LIVE_VIEW: 'off',
+          QAARMY_JOURNEY_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+          E2E_OUTPUT: outDir,
+          ...(user
+            ? {
+                QAARMY_USER_EMAIL: user.email,
+                QAARMY_USER_PASSWORD: user.password,
+                ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}),
+              }
+            : {}),
+          E2E_TELEMETRY_DISABLED: '1',
+          DO_NOT_TRACK: '1',
+        },
+        signal: controller.signal,
+        logFile: join(logDir, 'runner.log'),
+        graceMs: this.#o.graceMs ?? DEFAULT_GRACE_MS,
+        stallMs: this.#o.stallMs ?? this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+        onLine: (line) => {
+          lastLine = line;
+          if (line.startsWith(LIVE_SUBSTEP_PREFIX)) {
+            const parsed = parseLiveSubstepLine(line, { exploreRunId: job.runId, runId: job.runId });
+            if (parsed) {
+              substepSeq += 1;
+              const event = liveSubstepToRunEventV2(parsed, {
+                runId: job.runId,
+                stepId,
+                attempt,
+                sequence: substepSeq,
+                recordingStartEpochMs: session.recordingStartEpochMs,
+                nowEpochMs: this.#now(),
+                stepType: step.type,
+                secrets,
+              });
+              queueEvent(event);
+              context.onProgress?.(`e2e step ${stepOrdinal}: ${parsed.label.slice(0, 120)}`);
+              return;
+            }
+          }
+          context.onProgress?.(scrub(line) ?? line);
+        },
+      });
+      await eventChain;
+
+      if (context.signal?.aborted) {
+        throw new EngineError('CANCELLED', 'The step was cancelled', { stage: 'execute' });
+      }
+      if (exit === STALLED_EXIT) {
+        return await this.#finishBlockedTimeout(input, startedEpochMs, replayStartOffsetMs, stepSnapshot, emit, `e2e stalled on step ${stepOrdinal} (last: ${scrub(lastLine) || 'nothing'})`);
+      }
+
+      const reportRaw = await readFile(join(outDir, 'report.json'), 'utf8').catch(() => '');
+      const report = parseReport(reportRaw);
+      if (!report && exit === 2) {
+        throw new EngineError('E2E_CONFIG_INVALID', `e2e refused its configuration (exit 2)`, { stage: 'setup' });
+      }
+      if (!report) {
+        throw new EngineError('E2E_NO_REPORT', `e2e wrote no report for step ${stepOrdinal} (exit ${exit})`, {
+          stage: 'execute',
+          retryable: true,
+        });
+      }
+
+      const classified = classify(report);
+      const primaryStep = findPrimaryReportStep(report);
+      const observedUrl = extractObservedUrl(report);
+
+      // Persist the step's latest screenshot (if captured) into EvidenceStore.
+      let screenshotKey: string | undefined;
+      const candidateShot =
+        classified.kind === 'verdict'
+          ? (classified.steps.at(-1)?.screenshots.at(-1) ?? classified.attemptScreenshots.at(-1))
+          : (classified.record?.steps.at(-1)?.screenshots.at(-1) ?? classified.record?.attemptScreenshots.at(-1));
+      if (candidateShot) {
+        const shotPath = join(outDir, 'results', candidateShot);
+        const shotBytes = await readFile(shotPath).catch(() => null);
+        if (shotBytes && shotBytes.byteLength > 0) {
+          screenshotKey = `step-${stepOrdinal}-a${attempt}.png`;
+          await this.#o.evidence.put(job.teamId, job.runId, screenshotKey, shotBytes, { mediaType: 'image/png' }).catch(() => {
+            screenshotKey = undefined;
+          });
+          this.#o.recordFallbackFrame?.(session.sessionId, shotBytes);
+        }
+      }
+
+      let status: StepAttemptStatus = 'PASSED';
+      let failureCode: StepAttemptFailureCode | undefined;
+      let reason: string | undefined;
+      let modelCalls = 0;
+
+      if (classified.kind === 'verdict') {
+        modelCalls = classified.modelCalls;
+        if (classified.verdict === 'PASS') {
+          status = 'PASSED';
+        } else {
+          const outcome = classifyE2eStepFailure({
+            stepType: step.type,
+            reportStatus: primaryStep?.status,
+            verdict: classified.verdict,
+            error: primaryStep?.error ?? report.run.errors[0] ?? null,
+            message: classified.failure,
+          });
+          status = outcome.status;
+          failureCode = outcome.failureCode;
+          reason = scrub(outcome.reason ?? classified.failure ?? undefined);
+        }
+      } else {
+        modelCalls = classified.record?.modelCalls ?? 0;
+        // Convert step-level timeouts / budget / non-actionable / policy codes into typed BLOCKED summaries;
+        // rethrow genuine infrastructure failures so Temporal retries / recovers the session.
+        const upperCode = classified.code.toUpperCase();
+        if (
+          BUDGET_CODE_RE.test(upperCode) ||
+          NOT_ACTIONABLE_CODE_RE.test(upperCode) ||
+          POLICY_CODE_RE.test(upperCode) ||
+          TIMEOUT_CODE_RE.test(upperCode)
+        ) {
+          const outcome = classifyE2eStepFailure({
+            stepType: step.type,
+            reportStatus: primaryStep?.status,
+            error: { code: classified.code, message: classified.message },
+            message: classified.message,
+          });
+          status = outcome.status;
+          failureCode = outcome.failureCode;
+          reason = scrub(outcome.reason ?? classified.message);
+        } else {
+          throw new EngineError(classified.code, scrub(classified.message) ?? classified.message, {
+            stage: 'execute',
+            retryable: classified.retryable,
+          });
+        }
+      }
+
+      const endedEpochMs = this.#now();
+      const durationMs = Math.max(0, endedEpochMs - startedEpochMs);
+      const replayEndOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, endedEpochMs);
+
+      await emit({
+        eventId: `${stepId}:a${attempt}:completed`,
+        elapsedMs: replayEndOffsetMs,
+        replayOffsetMs: replayEndOffsetMs,
+        kind: 'step.state',
+        type: 'COMPLETED',
+        phase: 'COMPLETED',
+        outcome: status,
+        correlation: { stepId, actionId: null, assertionId: null },
+        safePayload: {
+          ...stepSnapshot,
+          ...(failureCode ? { failure_code: failureCode } : {}),
+          ...(reason ? { reason } : {}),
+        },
+      });
+
+      return {
+        stepId,
+        stepOrdinal,
+        attempt,
+        runner: 'e2e',
+        status,
+        ...(failureCode ? { failureCode } : {}),
+        ...(reason ? { reason } : {}),
+        ...(observedUrl ? { observedUrl } : {}),
+        durationMs,
+        modelCalls,
+        replayStartOffsetMs,
+        replayEndOffsetMs,
+        ...(screenshotKey ? { screenshotKey } : {}),
+      };
+    } finally {
+      context.signal?.removeEventListener('abort', onParentAbort);
+      await rm(outDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async #finishBlockedTimeout(
+    input: StepAttemptInput,
+    startedEpochMs: number,
+    replayStartOffsetMs: number,
+    stepSnapshot: Record<string, unknown>,
+    emit: (event: Omit<StepRunEventV2, 'schemaVersion' | 'runId' | 'attempt'>) => Promise<void>,
+    reason: string,
+  ): Promise<StepAttemptSummary> {
+    const endedEpochMs = this.#now();
+    const replayEndOffsetMs = replayOffsetFrom(input.session.recordingStartEpochMs, endedEpochMs);
+    await emit({
+      eventId: `${input.stepId}:a${input.attempt}:completed`,
+      elapsedMs: replayEndOffsetMs,
+      replayOffsetMs: replayEndOffsetMs,
+      kind: 'step.state',
+      type: 'COMPLETED',
+      phase: 'COMPLETED',
+      outcome: 'BLOCKED',
+      correlation: { stepId: input.stepId, actionId: null, assertionId: null },
+      safePayload: {
+        ...stepSnapshot,
+        failure_code: 'STEP_TIMEOUT',
+        reason,
+      },
+    });
+    return {
+      stepId: input.stepId,
+      stepOrdinal: input.stepOrdinal,
+      attempt: input.attempt,
+      runner: 'e2e',
+      status: 'BLOCKED',
+      failureCode: 'STEP_TIMEOUT',
+      reason,
+      durationMs: Math.max(0, endedEpochMs - startedEpochMs),
+      modelCalls: 0,
+      replayStartOffsetMs,
+      replayEndOffsetMs,
+    };
+  }
+}

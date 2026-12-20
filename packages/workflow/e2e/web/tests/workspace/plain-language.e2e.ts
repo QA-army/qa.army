@@ -27,7 +27,7 @@
 // A setup step that fails is noted in SETUP_FAILED_FILE beside the report, as on e2e/mobile: the worker
 // then reports a setup failure, retried and Grey, never a product failure.
 import { test } from '@e2e-dev/web';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
@@ -298,7 +298,10 @@ async function executePlanSteps(
       let stepObserved = 'Completed';
       try {
         await runStep(step, { app, agent, browser }, label);
-        const last = i === steps.length - 1;
+        const last =
+          process.env.QAARMY_STEP_SLICE === '1'
+            ? process.env.QAARMY_STEP_IS_LAST === '1'
+            : i === steps.length - 1;
         if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) {
           await settledOnWeb(agent, outcome(step), true);
         }
@@ -715,7 +718,67 @@ if (plan && plan.stepHandoff) {
     const pre = await attachRunCapture(browser, plan.projectId, { sensorOnly: true });
     let handedOff = false;
     try {
-      await app.open();
+      const stepSliceMode = process.env.QAARMY_STEP_SLICE === '1';
+      let resumedUrl: string | undefined;
+      let resumeState: {
+        readonly url?: string;
+        readonly scrollX?: number;
+        readonly scrollY?: number;
+        readonly sessionStorage?: ReadonlyArray<readonly [string, string]>;
+      } | null = null;
+      if (stepSliceMode && process.env.QAARMY_STEP_RESUME_FILE) {
+        try {
+          resumeState = JSON.parse(readFileSync(process.env.QAARMY_STEP_RESUME_FILE, 'utf8')) as typeof resumeState;
+          if (typeof resumeState?.url === 'string' && /^https?:\/\//i.test(resumeState.url)) {
+            resumedUrl = resumeState.url;
+          }
+        } catch {
+          resumeState = null;
+        }
+      }
+      if (resumedUrl) {
+        await app.open(resumedUrl);
+        const livePage = getActiveWebSurface()?.page() as
+          | { evaluate?: <Arg>(fn: (arg: Arg) => void, arg: Arg) => Promise<void> }
+          | undefined;
+        if (livePage && typeof livePage.evaluate === 'function' && resumeState) {
+          await livePage
+            .evaluate(
+              (state: {
+                scrollX: number;
+                scrollY: number;
+                sessionStorage: ReadonlyArray<readonly [string, string]>;
+              }) => {
+                try {
+                  for (const [k, v] of state.sessionStorage) {
+                    window.sessionStorage.setItem(k, v);
+                  }
+                } catch {
+                  // Ignore opaque-origin storage errors.
+                }
+                if (state.scrollX > 0 || state.scrollY > 0) {
+                  window.scrollTo(state.scrollX, state.scrollY);
+                }
+              },
+              {
+                scrollX: Number.isFinite(resumeState.scrollX) ? Number(resumeState.scrollX) : 0,
+                scrollY: Number.isFinite(resumeState.scrollY) ? Number(resumeState.scrollY) : 0,
+                sessionStorage: Array.isArray(resumeState.sessionStorage) ? resumeState.sessionStorage : [],
+              },
+            )
+            .catch(() => {});
+        }
+      } else {
+        const firstStep = plan.steps[0];
+        const firstOpensDirectly =
+          stepSliceMode &&
+          plan.steps.length === 1 &&
+          firstStep?.type === 'act' &&
+          Boolean(parseRelativeNavigationStep(firstStep.title));
+        if (!firstOpensDirectly) {
+          await app.open();
+        }
+      }
       const attached = await attachRunCapture(browser, plan.projectId, { existingSensor: pre.sensor });
       handedOff = true;
       await executePlanSteps(plan.steps, { app, agent, browser }, plan, attached);
