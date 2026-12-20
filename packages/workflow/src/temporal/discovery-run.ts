@@ -2,13 +2,43 @@
 // under the strict 4-activity contract (acquireOdrSession -> executeExploreOrScout ->
 // persistDiscoveryArtifacts + keepScreengraph + placeOnAppMap -> releaseOdrSession in non-cancellable finally).
 import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
-import { CancellationScope, isCancellation, ParentClosePolicy, patched, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
+import {
+  ActivityFailure,
+  ApplicationFailure,
+  CancellationScope,
+  continueAsNew,
+  isCancellation,
+  log,
+  ParentClosePolicy,
+  patched,
+  proxyActivities,
+  startChild,
+  WorkflowIdReusePolicy,
+  workflowInfo,
+} from '@temporalio/workflow';
 import {
   INTENT_SYNTHESIS_WORKFLOW_TYPE,
   intentSynthesisWorkflowId,
   type IntentSynthesisTriggerInput,
 } from './intent-synthesis.ts';
-import { CONTROL_QUEUE, SOLDIER_QUEUE, dedicatedSoldierQueue } from './shared.ts';
+import {
+  CONTROL_QUEUE,
+  DISCOVERY_TURN_LOOP_PATCH,
+  type DiscoveryContinuationState,
+  ENGINE_FAILURE,
+  type ExploreObservationRef,
+  type ExploreStepDecision,
+  type ExploreTurnResult,
+  MIDSCENE_QUEUE,
+  type SessionHandle,
+  SOLDIER_QUEUE,
+  type StepAttemptFailureCode,
+  type StepRunnerKind,
+  dedicatedSoldierQueue,
+} from './shared.ts';
+
+/** Number of turns executed per workflow history segment before rolling over with `continueAsNew`. */
+export const DISCOVERY_CONTINUE_AS_NEW_TURNS = 25;
 
 export type ExploreSafetyMode = 'read-only' | 'guarded';
 
@@ -121,6 +151,8 @@ export interface DiscoveryRunInput {
   readonly explorationRound?: number;
   readonly contextEnriched?: boolean;
   readonly prContext?: ExplorePrContext;
+  /** Compact session & progress state carried across `continueAsNew` boundaries every 25 turns. */
+  readonly continuation?: DiscoveryContinuationState;
 }
 
 export interface DiscoveryLeaseHandle {
@@ -154,6 +186,61 @@ export interface DiscoveryExecutionResult {
   readonly appMap?: CompiledExploreAppMap;
 }
 
+export interface ObserveScreenInput {
+  readonly exploreRunId: string;
+  readonly runId?: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly session: SessionHandle;
+  readonly turn: number;
+  readonly targetOrigin: string;
+}
+
+export interface DecideNextExploreStepInput {
+  readonly run: DiscoveryRunInput;
+  readonly session: SessionHandle;
+  readonly observation: ExploreObservationRef;
+  readonly visitedRoutes: readonly string[];
+  readonly turnsCompleted: number;
+  readonly blockedOriginCount: number;
+  readonly lastFailureCode?: StepAttemptFailureCode;
+  readonly findingsArtifactKey?: string;
+}
+
+export interface ExecuteExploreStepInput {
+  readonly run: DiscoveryRunInput;
+  readonly session: SessionHandle;
+  readonly turn: number;
+  readonly stepId: string;
+  readonly runner: StepRunnerKind;
+  readonly title: string;
+  readonly instruction: string;
+  readonly targetRoute?: string;
+  readonly policyDenied?: boolean;
+  readonly policyCode?: 'CROSS_ORIGIN_DRIFT';
+  readonly policyReason?: string;
+  readonly findingsArtifactKey?: string;
+}
+
+export interface CompileDiscoveryArtifactsInput {
+  readonly exploreRunId: string;
+  readonly runId?: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly targetUrl: string;
+  readonly startRoute?: string;
+  readonly goal?: string;
+  readonly personaId?: string;
+  readonly session: SessionHandle;
+  readonly ended: DiscoveryExecutionResult['ended'];
+  readonly turnsCompleted: number;
+  readonly visitedRoutes: readonly string[];
+  readonly blockedOriginCount: number;
+  readonly findingsArtifactKey?: string;
+  readonly observedSteps: readonly ObservedExploreStep[];
+  readonly summary?: string;
+}
+
 export interface DiscoveryActivities {
   enrichExploreContext?(input: DiscoveryRunInput): Promise<DiscoveryRunInput>;
   acquireExploreSession(input: DiscoveryRunInput): Promise<DiscoveryLeaseHandle>;
@@ -171,8 +258,436 @@ export interface DiscoveryActivities {
     exploreRunId: string;
     workspaceId: string;
     lease: DiscoveryLeaseHandle;
+    session?: SessionHandle;
     outcome: 'ok' | 'failed' | 'cancelled';
   }): Promise<void>;
+  /** Wave 3 turn-level discovery activities (web surface behind `DISCOVERY_TURN_LOOP_PATCH`). */
+  acquireExploreSessionHandle?(input: DiscoveryRunInput): Promise<SessionHandle>;
+  observeScreenActivity?(input: ObserveScreenInput): Promise<ExploreObservationRef>;
+  decideNextExploreStepActivity?(input: DecideNextExploreStepInput): Promise<ExploreStepDecision>;
+  executeExploreStepActivity?(input: ExecuteExploreStepInput): Promise<ExploreTurnResult>;
+  compileAndPersistDiscoveryArtifacts?(input: CompileDiscoveryArtifactsInput): Promise<DiscoveryExecutionResult>;
+}
+
+/** Pure origin normalizer (`scheme://host[:port]`, lowercase) safe inside the Temporal workflow sandbox. */
+export function normalizeOrigin(urlOrOrigin: string | null | undefined): string {
+  if (!urlOrOrigin) return '';
+  const match = /^(https?:\/\/[^/?#]+)/i.exec(urlOrOrigin.trim());
+  if (!match) return '';
+  return match[1]!.toLowerCase().replace(/:80$/, '').replace(/:443$/, '');
+}
+
+/** Pure relative route path normalizer (only accepts same-origin relative paths starting with `/`). */
+export function normalizeSafeRelativeRoute(routePath: string | null | undefined): string | null {
+  if (!routePath) return null;
+  const trimmed = routePath.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? '/';
+  return pathOnly.length > 1 ? pathOnly.replace(/\/+$/, '') : '/';
+}
+
+/**
+ * Deterministic same-origin guardrail (Wave 3): returns true ONLY when the observation reports
+ * `sameOrigin === true` AND its `observedOrigin` (and `observedUrl`, if present) match `targetOrigin`
+ * exactly. Prevents cross-subdomain drift (e.g. `https://example.com` -> `https://app.example.com/confirm`)
+ * from ever polluting `visitedRoutes` or `compiledTests`.
+ */
+export function isSameOriginObservation(
+  observation: Pick<ExploreObservationRef, 'sameOrigin' | 'observedOrigin' | 'observedUrl'>,
+  targetOrigin: string,
+): boolean {
+  const normalizedTarget = normalizeOrigin(targetOrigin);
+  if (!normalizedTarget) return false;
+  if (!observation.sameOrigin) return false;
+  const obsOrigin = normalizeOrigin(observation.observedOrigin);
+  if (!obsOrigin || obsOrigin !== normalizedTarget) return false;
+  if (observation.observedUrl) {
+    const urlOrigin = normalizeOrigin(observation.observedUrl);
+    if (urlOrigin && urlOrigin !== normalizedTarget) return false;
+  }
+  return true;
+}
+
+function isTurnLoopUnavailableError(error: unknown): boolean {
+  const cause = error instanceof ActivityFailure ? error.cause : error;
+  if (cause instanceof ApplicationFailure) {
+    const attached = cause.type === ENGINE_FAILURE ? (cause.details?.[0] as { code?: string } | undefined) : undefined;
+    if (attached?.code === 'DISCOVERY_TURN_LOOP_UNAVAILABLE' || attached?.code === 'STEP_SESSION_UNAVAILABLE') {
+      return true;
+    }
+    if (/Activity function\s+acquireExploreSessionHandle\s+is not registered/i.test(cause.message)) return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /Activity function\s+acquireExploreSessionHandle\s+is not registered/i.test(message);
+}
+
+function mapStopReasonToEnded(
+  stopReason: ExploreStepDecision['stopReason'],
+): DiscoveryExecutionResult['ended'] {
+  switch (stopReason) {
+    case 'step-limit':
+      return 'step-limit';
+    case 'time':
+      return 'time';
+    case 'stuck':
+      return 'stuck';
+    case 'policy':
+      return 'aborted';
+    default:
+      return 'finished';
+  }
+}
+
+async function maybeTriggerIntentSynthesis(
+  input: DiscoveryRunInput,
+  result: DiscoveryExecutionResult,
+): Promise<void> {
+  if (!patched('intent-synthesis-trigger-v1')) return;
+  const synthInput: IntentSynthesisTriggerInput = {
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    trigger: 'DISCOVERY_COMPLETED',
+    sourceRef: {
+      exploreRunId: input.exploreRunId,
+      screensPlaced: result.screensPlaced,
+      newScreens: result.newScreens,
+    },
+  };
+  try {
+    await startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
+      workflowId: intentSynthesisWorkflowId(input.projectId),
+      taskQueue: CONTROL_QUEUE,
+      args: [synthInput],
+      parentClosePolicy: ParentClosePolicy.ABANDON,
+      workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+    });
+  } catch (err) {
+    if (isCancellation(err)) throw err;
+    // Fail open: synthesis is debounced/deduplicated per project and must never break discovery.
+  }
+}
+
+async function runWebDiscoveryTurnLoop(
+  effectiveInput: DiscoveryRunInput,
+  runnerQueue: string,
+): Promise<{ readonly kind: 'fallback-monolithic' } | { readonly kind: 'completed'; readonly result: DiscoveryExecutionResult }> {
+  const acquireActs = proxyActivities<{
+    acquireExploreSessionHandle(input: DiscoveryRunInput): Promise<SessionHandle>;
+  }>({
+    taskQueue: runnerQueue,
+    startToCloseTimeout: '2 minutes',
+    heartbeatTimeout: '30 seconds',
+    retry: { maximumAttempts: 1 },
+  });
+
+  const decideActs = proxyActivities<{
+    decideNextExploreStepActivity(input: DecideNextExploreStepInput): Promise<ExploreStepDecision>;
+  }>({
+    taskQueue: CONTROL_QUEUE,
+    startToCloseTimeout: '45 seconds',
+    retry: { maximumAttempts: 3 },
+  });
+
+  const compileActs = proxyActivities<{
+    compileAndPersistDiscoveryArtifacts(input: CompileDiscoveryArtifactsInput): Promise<DiscoveryExecutionResult>;
+  }>({
+    taskQueue: CONTROL_QUEUE,
+    startToCloseTimeout: '2 minutes',
+    retry: { maximumAttempts: 3 },
+  });
+
+  const observeProxyFor = (taskQueue: string) =>
+    proxyActivities<{
+      observeScreenActivity(input: ObserveScreenInput): Promise<ExploreObservationRef>;
+    }>({
+      taskQueue,
+      startToCloseTimeout: '30 seconds',
+      heartbeatTimeout: '15 seconds',
+      retry: { maximumAttempts: 1 },
+    });
+
+  const executeProxyFor = (taskQueue: string) =>
+    proxyActivities<{
+      executeExploreStepActivity(input: ExecuteExploreStepInput): Promise<ExploreTurnResult>;
+    }>({
+      taskQueue,
+      startToCloseTimeout: '90 seconds',
+      heartbeatTimeout: '20 seconds',
+      retry: { maximumAttempts: 1 },
+    });
+
+  const releaseProxyFor = (taskQueue: string) =>
+    proxyActivities<Pick<DiscoveryActivities, 'releaseExploreSession'>>({
+      taskQueue,
+      ...(taskQueue !== runnerQueue ? { scheduleToStartTimeout: '15 seconds' } : {}),
+      startToCloseTimeout: '2 minutes',
+      heartbeatTimeout: '30 seconds',
+      retry: { maximumAttempts: 1 },
+    });
+
+  let session: SessionHandle | undefined = effectiveInput.continuation?.session;
+  if (!session) {
+    try {
+      session = await acquireActs.acquireExploreSessionHandle(effectiveInput);
+    } catch (err) {
+      if (isCancellation(err)) throw err;
+      if (isTurnLoopUnavailableError(err)) {
+        return { kind: 'fallback-monolithic' };
+      }
+      throw err;
+    }
+  }
+
+  const targetOrigin = normalizeOrigin(session.targetOrigin || effectiveInput.targetUrl);
+  const startRoute = normalizeSafeRelativeRoute(effectiveInput.startRoute) ?? '/';
+  const maxSteps = Math.max(1, Math.floor(effectiveInput.maxSteps || 1));
+  const timeoutMs = Math.max(1_000, Math.floor(effectiveInput.timeoutMs || 15 * 60_000));
+  const startedAtEpochMs = effectiveInput.continuation?.startedAtEpochMs ?? Date.now();
+  const visitedRoutes = new Set<string>(
+    (effectiveInput.continuation?.visitedRoutes ?? [])
+      .map((route) => normalizeSafeRelativeRoute(route))
+      .filter((route): route is string => route !== null),
+  );
+
+  let turnsCompleted = effectiveInput.continuation?.turnsCompleted ?? 0;
+  let blockedOriginCount = effectiveInput.continuation?.blockedOriginCount ?? 0;
+  const findingsArtifactKey =
+    effectiveInput.continuation?.findingsArtifactKey ?? `explore/${effectiveInput.exploreRunId}/findings.json`;
+  let lastFailureCode: StepAttemptFailureCode | undefined;
+  let turnsInThisExecution = 0;
+  let ended: DiscoveryExecutionResult['ended'] = 'finished';
+  let stopSummary = '';
+  let releaseOutcome: 'ok' | 'failed' | 'cancelled' = 'ok';
+  let continuingAsNew = false;
+  const observedSteps: ObservedExploreStep[] = [];
+
+  const sessionQueue = session.stickyTaskQueue ?? runnerQueue;
+
+  try {
+    while (turnsCompleted < maxSteps) {
+      if (Date.now() - startedAtEpochMs >= timeoutMs) {
+        ended = 'time';
+        stopSummary = `Discovery reached timeout budget (${timeoutMs} ms).`;
+        break;
+      }
+
+      const turn = turnsCompleted + 1;
+      const stepId = `explore-turn-${turn}`;
+
+      // 1. Observe current live screen (compact <16 KB ExploreObservationRef).
+      const obs = await observeProxyFor(sessionQueue).observeScreenActivity({
+        exploreRunId: effectiveInput.exploreRunId,
+        ...(effectiveInput.runId ? { runId: effectiveInput.runId } : {}),
+        workspaceId: effectiveInput.workspaceId,
+        projectId: effectiveInput.projectId,
+        session,
+        turn,
+        targetOrigin,
+      });
+
+      // 2. Deterministic same-origin guardrail: reject cross-origin drift (e.g. example.com -> app.example.com/confirm).
+      if (!isSameOriginObservation(obs, targetOrigin)) {
+        blockedOriginCount += 1;
+        const policyReason = `Blocked cross-origin drift to ${obs.observedUrl || obs.observedOrigin} (allowed origin: ${targetOrigin})`;
+        log.warn('discovery cross-origin drift blocked', {
+          turn,
+          observedOrigin: obs.observedOrigin,
+          targetOrigin,
+          blockedOriginCount,
+        });
+        await executeProxyFor(sessionQueue).executeExploreStepActivity({
+          run: effectiveInput,
+          session,
+          turn,
+          stepId,
+          runner: 'e2e',
+          title: 'Return to target origin (cross-origin drift blocked)',
+          instruction: `Navigate back to ${targetOrigin}${startRoute}`,
+          targetRoute: startRoute,
+          policyDenied: true,
+          policyCode: 'CROSS_ORIGIN_DRIFT',
+          policyReason,
+          ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+        });
+        lastFailureCode = 'POLICY_DENIED';
+        turnsCompleted += 1;
+        turnsInThisExecution += 1;
+
+        if (
+          turnsCompleted < maxSteps &&
+          (turnsInThisExecution >= DISCOVERY_CONTINUE_AS_NEW_TURNS || workflowInfo().continueAsNewSuggested)
+        ) {
+          continuingAsNew = true;
+          const continuation: DiscoveryContinuationState = {
+            session,
+            visitedRoutes: [...visitedRoutes],
+            turnsCompleted,
+            ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+            blockedOriginCount,
+            startedAtEpochMs,
+          };
+          return {
+            kind: 'completed',
+            result: await continueAsNew<typeof DiscoveryRunWorkflow>({
+              ...effectiveInput,
+              contextEnriched: true,
+              continuation,
+            }),
+          };
+        }
+        continue;
+      }
+
+      // Only same-origin relative routes may enter visitedRoutes.
+      const safeObsRoute = normalizeSafeRelativeRoute(obs.routePath);
+      if (safeObsRoute) visitedRoutes.add(safeObsRoute);
+
+      // 3. Decide next exploration step on CONTROL_QUEUE (fast/cost-disciplined planner).
+      const decision = await decideActs.decideNextExploreStepActivity({
+        run: effectiveInput,
+        session,
+        observation: obs,
+        visitedRoutes: [...visitedRoutes],
+        turnsCompleted,
+        blockedOriginCount,
+        ...(lastFailureCode ? { lastFailureCode } : {}),
+        ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+      });
+
+      if (decision.action === 'stop') {
+        ended = mapStopReasonToEnded(decision.stopReason);
+        stopSummary = decision.reason ?? 'Exploration planner completed.';
+        break;
+      }
+
+      // 4. Execute single exploration step on live SessionHandle (e2e or Midscene specialist).
+      const chosenRunner: StepRunnerKind =
+        decision.runner ?? (obs.hasCanvasOrWebGL || lastFailureCode === 'NOT_ACTIONABLE' ? 'midscene' : 'e2e');
+      const stepQueue = session.stickyTaskQueue ?? (chosenRunner === 'midscene' ? MIDSCENE_QUEUE : runnerQueue);
+      const stepTitle = decision.title?.trim() || `Explore turn ${turn}`;
+      const stepInstruction = decision.instruction?.trim() || stepTitle;
+
+      const turnResult = await executeProxyFor(stepQueue).executeExploreStepActivity({
+        run: effectiveInput,
+        session,
+        turn,
+        stepId,
+        runner: chosenRunner,
+        title: stepTitle,
+        instruction: stepInstruction,
+        ...(decision.targetRoute ? { targetRoute: decision.targetRoute } : {}),
+        ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+      });
+
+      const stepStayedSameOrigin =
+        turnResult.sameOrigin === true &&
+        (!turnResult.observedUrl || normalizeOrigin(turnResult.observedUrl) === targetOrigin);
+
+      if (stepStayedSameOrigin && !turnResult.policyDenied) {
+        const safeStepRoute = normalizeSafeRelativeRoute(turnResult.routePath);
+        if (safeStepRoute) visitedRoutes.add(safeStepRoute);
+        observedSteps.push({
+          title: turnResult.title,
+          instruction: turnResult.instruction,
+          status: turnResult.status,
+          ...(turnResult.summary ? { summary: turnResult.summary } : {}),
+          ...(turnResult.observedUrl ? { observedUrl: turnResult.observedUrl } : {}),
+        });
+      } else if (!stepStayedSameOrigin) {
+        blockedOriginCount += 1;
+      }
+
+      lastFailureCode = turnResult.status === 'BLOCKED' ? turnResult.failureCode : undefined;
+      turnsCompleted += 1;
+      turnsInThisExecution += 1;
+
+      // 5. Roll over workflow history every 25 turns WITHOUT tearing down the live browser session.
+      if (
+        turnsCompleted < maxSteps &&
+        (turnsInThisExecution >= DISCOVERY_CONTINUE_AS_NEW_TURNS || workflowInfo().continueAsNewSuggested)
+      ) {
+        continuingAsNew = true;
+        const continuation: DiscoveryContinuationState = {
+          session,
+          visitedRoutes: [...visitedRoutes],
+          turnsCompleted,
+          ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+          blockedOriginCount,
+          startedAtEpochMs,
+        };
+        return {
+          kind: 'completed',
+          result: await continueAsNew<typeof DiscoveryRunWorkflow>({
+            ...effectiveInput,
+            contextEnriched: true,
+            continuation,
+          }),
+        };
+      }
+    }
+
+    if (turnsCompleted >= maxSteps && ended === 'finished' && !stopSummary) {
+      ended = 'step-limit';
+    }
+
+    const result = await compileActs.compileAndPersistDiscoveryArtifacts({
+      exploreRunId: effectiveInput.exploreRunId,
+      ...(effectiveInput.runId ? { runId: effectiveInput.runId } : {}),
+      workspaceId: effectiveInput.workspaceId,
+      projectId: effectiveInput.projectId,
+      targetUrl: effectiveInput.targetUrl,
+      ...(effectiveInput.startRoute ? { startRoute: effectiveInput.startRoute } : {}),
+      ...(effectiveInput.goal ? { goal: effectiveInput.goal } : {}),
+      ...(effectiveInput.personaId ? { personaId: effectiveInput.personaId } : {}),
+      session,
+      ended,
+      turnsCompleted,
+      visitedRoutes: [...visitedRoutes],
+      blockedOriginCount,
+      ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+      observedSteps,
+      ...(stopSummary ? { summary: stopSummary } : {}),
+    });
+
+    await maybeTriggerIntentSynthesis(effectiveInput, result);
+    return { kind: 'completed', result };
+  } catch (err) {
+    releaseOutcome = isCancellation(err) ? 'cancelled' : 'failed';
+    throw err;
+  } finally {
+    if (session && !continuingAsNew) {
+      const heldSession = session;
+      const lease: DiscoveryLeaseHandle = {
+        leaseId: heldSession.leaseId,
+        provider: heldSession.provider,
+        poolId: heldSession.stickyTaskQueue ?? runnerQueue,
+      };
+      await CancellationScope.nonCancellable(async () => {
+        try {
+          await releaseProxyFor(sessionQueue).releaseExploreSession({
+            exploreRunId: effectiveInput.exploreRunId,
+            workspaceId: effectiveInput.workspaceId,
+            lease,
+            session: heldSession,
+            outcome: releaseOutcome,
+          });
+        } catch (releaseErr) {
+          if (isCancellation(releaseErr)) throw releaseErr;
+          if (sessionQueue !== runnerQueue) {
+            await releaseProxyFor(runnerQueue).releaseExploreSession({
+              exploreRunId: effectiveInput.exploreRunId,
+              workspaceId: effectiveInput.workspaceId,
+              lease,
+              session: heldSession,
+              outcome: releaseOutcome,
+            });
+          } else {
+            throw releaseErr;
+          }
+        }
+      });
+    }
+  }
 }
 
 export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<DiscoveryExecutionResult> {
@@ -207,6 +722,13 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
     }
   }
 
+  if (effectiveInput.surface === 'web' && patched(DISCOVERY_TURN_LOOP_PATCH)) {
+    const turnLoop = await runWebDiscoveryTurnLoop(effectiveInput, runnerQueue);
+    if (turnLoop.kind === 'completed') {
+      return turnLoop.result;
+    }
+  }
+
   let lease: DiscoveryLeaseHandle | undefined;
   let releaseOutcome: 'ok' | 'failed' | 'cancelled' = 'ok';
 
@@ -222,30 +744,7 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
       ...(effectiveInput.personaId ? { personaId: effectiveInput.personaId } : {}),
       result,
     });
-    if (patched('intent-synthesis-trigger-v1')) {
-      const synthInput: IntentSynthesisTriggerInput = {
-        workspaceId: input.workspaceId,
-        projectId: input.projectId,
-        trigger: 'DISCOVERY_COMPLETED',
-        sourceRef: {
-          exploreRunId: input.exploreRunId,
-          screensPlaced: result.screensPlaced,
-          newScreens: result.newScreens,
-        },
-      };
-      try {
-        await startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
-          workflowId: intentSynthesisWorkflowId(input.projectId),
-          taskQueue: CONTROL_QUEUE,
-          args: [synthInput],
-          parentClosePolicy: ParentClosePolicy.ABANDON,
-          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
-        });
-      } catch (err) {
-        if (isCancellation(err)) throw err;
-        // Fail open: synthesis is debounced/deduplicated per project and must never break discovery.
-      }
-    }
+    await maybeTriggerIntentSynthesis(input, result);
     return result;
   } catch (err) {
     releaseOutcome = isCancellation(err) ? 'cancelled' : 'failed';
