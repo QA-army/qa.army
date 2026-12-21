@@ -264,3 +264,146 @@ test('finalizeSessionActivity records failureScreenshot and assertion activity o
   });
   assert.equal(getRun().statusStamp?.status, 'FAILED');
 });
+
+test('finalizeSessionActivity preserves Attempt 1 -> Attempt 2 escalation, rich substep telemetry, and retries count', async () => {
+  const { activities, getRun, files, session } = makeHarness();
+
+  await activities.finalizeSessionActivity({
+    session,
+    teamId: 'team-1',
+    runId: 'run-1',
+    outcome: 'ok',
+    hasVerdict: true,
+    plannedSteps: [
+      { stepOrdinal: 1, type: 'act', title: 'Open carousel item' },
+      { stepOrdinal: 2, type: 'assert', title: 'Verify detail heading is visible' },
+    ],
+    stepSummaries: [
+      {
+        stepId: 'stp_01',
+        stepOrdinal: 1,
+        attempt: 1,
+        runner: 'e2e',
+        status: 'BLOCKED',
+        failureCode: 'NOT_ACTIONABLE',
+        reason: 'Canvas carousel item could not be clicked by locator',
+        durationMs: 2400,
+        modelCalls: 1,
+        replayStartOffsetMs: 500,
+        replayEndOffsetMs: 2900,
+        screenshotKey: 'step-1-a1.png',
+        activities: [
+          {
+            kind: 'action',
+            type: 'CLICK',
+            command: 'agent.act',
+            summary: 'Locate canvas carousel item',
+            status: 'ERROR',
+            source: 'engine',
+            tag: 'action',
+            code: 'NOT_ACTIONABLE',
+            tookMs: 2400,
+            tokens: { input: 900, output: 120 },
+            cacheReadTokens: 400,
+            cacheWriteTokens: 150,
+            screenDiff: 'no visible change',
+            liveActivity: 'action',
+            reasoning: 'Element inside WebGL canvas had no DOM hit target.',
+            replayOffsetMs: 600,
+          },
+        ],
+      },
+      {
+        stepId: 'stp_01',
+        stepOrdinal: 1,
+        attempt: 2,
+        runner: 'midscene',
+        status: 'PASSED',
+        durationMs: 3100,
+        modelCalls: 1,
+        replayStartOffsetMs: 3200,
+        replayEndOffsetMs: 6300,
+        screenshotKey: 'step-1-a2-ok.png',
+        activities: [
+          {
+            kind: 'action',
+            type: 'CLICK',
+            command: 'midscene.act',
+            summary: 'Open carousel item',
+            status: 'PASSED',
+            source: 'engine',
+            tag: 'action',
+            tookMs: 2900,
+            tokens: { input: 1420, output: 118 },
+            liveActivity: 'action',
+            reasoning: 'Clicked carousel tile visually via Midscene.',
+            replayOffsetMs: 3500,
+          },
+        ],
+      },
+      {
+        stepId: 'stp_02',
+        stepOrdinal: 2,
+        attempt: 1,
+        runner: 'midscene',
+        status: 'PASSED',
+        durationMs: 1200,
+        modelCalls: 1,
+        replayStartOffsetMs: 6500,
+        replayEndOffsetMs: 7700,
+        screenshotKey: 'step-2-a1-judged.png',
+        activities: [
+          {
+            kind: 'assertion',
+            type: 'ASSERT',
+            command: 'midscene.assert',
+            summary: 'Verify detail heading is visible',
+            status: 'PASSED',
+            source: 'check',
+            tag: 'check',
+            tookMs: 1100,
+            tokens: { input: 800, output: 45 },
+            expectation: 'Verify detail heading is visible',
+            actualSummary: 'Detail heading is clearly rendered.',
+            judgedFrom: { screenshot: true, dom: false, degraded: null, logs: null },
+            replayOffsetMs: 6700,
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.deepEqual(getRun().evidenceFacts, {
+    mocked: { backend: false, device: false, data: false },
+    mockedDetail: [],
+    retries: 1,
+    modelCalls: 3,
+  });
+
+  const parsed = JSON.parse(new TextDecoder().decode(files.get(STEPS_FILE)!.bytes)) as StoredSteps;
+  assert.equal(parsed.steps.length, 2);
+
+  const step1 = parsed.steps[0]!;
+  assert.equal(step1.status, 'PASSED');
+  assert.equal(step1.startedAtMs, session.recordingStartEpochMs + 500);
+  assert.equal(step1.durationMs, 5800);
+  assert.equal(step1.screenshot, 'step-1-a2-ok.png');
+  assert.equal(step1.activities.length, 3);
+  assert.equal(step1.activities[0]?.source, 'engine');
+  assert.equal(step1.activities[0]?.cacheReadTokens, 400);
+  assert.equal(step1.activities[0]?.cacheWriteTokens, 150);
+  assert.equal(step1.activities[0]?.screenDiff, 'no visible change');
+  assert.equal(step1.activities[1]?.source, 'attempt');
+  assert.equal(step1.activities[1]?.tag, 'attempt');
+  assert.equal(step1.activities[1]?.command, 'midscene.escalate');
+  assert.match(step1.activities[1]?.summary ?? '', /Attempt 2 \(midscene\)/);
+  assert.equal(step1.activities[2]?.command, 'midscene.act');
+  assert.deepEqual(step1.activities[2]?.tokens, { input: 1420, output: 118 });
+  assert.equal(step1.activities[2]?.startedAtMs, session.recordingStartEpochMs + 3500);
+
+  const step2 = parsed.steps[1]!;
+  assert.equal(step2.activities[0]?.kind, 'assertion');
+  assert.equal(step2.activities[0]?.source, 'check');
+  assert.deepEqual(step2.activities[0]?.judgedFrom, { screenshot: true, dom: false, degraded: null, logs: null });
+  assert.equal(step2.activities[0]?.actualSummary, 'Detail heading is clearly rendered.');
+});

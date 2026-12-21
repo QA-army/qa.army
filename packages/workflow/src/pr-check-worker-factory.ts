@@ -38,7 +38,13 @@ import { spawnRunner } from './runs/e2e/suite-engine.ts';
 import { EngineError, type RunJob } from './runs/engine.ts';
 import { type EvidenceStore, LocalEvidenceStore } from './runs/evidence.ts';
 import { MidsceneDeviceEngine, MidsceneStepRunner } from './runs/midscene/engine.ts';
-import { replayOffsetFrom, type StepAttemptInput, type StepRunnerPort } from './runs/session-handle.ts';
+import {
+  replayOffsetFrom,
+  type StepAttemptInput,
+  type StepRunEventV2,
+  type StepRunnerKind,
+  type StepRunnerPort,
+} from './runs/session-handle.ts';
 import { accountsFromEnv, TestUserPool } from './qa-army/users.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import type { Store } from './store/store.ts';
@@ -144,6 +150,19 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   }) => Promise<void>;
   /** Optional `.e2e/cache/` bundle store (S3-backed in Cloud, local file store in OSS). */
   e2eCache?: E2eCachePort;
+  /** Optional best-effort callback receiving live `run-event.v2` events from step-level runners. */
+  onStepEvent?: (
+    event: StepRunEventV2,
+    meta: {
+      readonly teamId: string;
+      readonly runId: string;
+      readonly stepOrdinal: number;
+      readonly stepId: string;
+      readonly attempt: number;
+      readonly runner: StepRunnerKind;
+      readonly recordingStartEpochMs: number;
+    },
+  ) => Promise<void> | void;
 }
 
 export const PR_CHECK_WORKER_PORTS: readonly (keyof PrCheckWorkerPorts)[] = ['store', 'evidence', 'admitPrCheckRun', 'resolvePrTarget', 'publishPrCheck', 'users'];
@@ -408,11 +427,12 @@ function createTurnLoopDiscoveryActivities(deps: {
   readonly evidence: EvidenceStore;
   readonly legacyRelease: DiscoveryActivities['releaseExploreSession'];
   readonly tryReserveLocalSlot: () => (() => void) | null;
+  readonly onStepEvent?: PrCheckWorkerPorts['onStepEvent'];
 }): Pick<
   DiscoveryActivities,
   'acquireExploreSessionHandle' | 'observeScreenActivity' | 'executeExploreStepActivity' | 'releaseExploreSession'
 > {
-  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease, tryReserveLocalSlot } = deps;
+  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease, tryReserveLocalSlot, onStepEvent } = deps;
 
   return {
     async acquireExploreSessionHandle(input: DiscoveryRunInput): Promise<SessionHandle> {
@@ -591,6 +611,25 @@ function createTurnLoopDiscoveryActivities(deps: {
         const summary = await runnerPort.runStep(attemptInput, {
           signal: rt.signal,
           onProgress: (line) => rt.heartbeat({ stage: 'execute-explore-step', turn: input.turn, progress: line }),
+          ...(onStepEvent
+            ? {
+                onEvent: async (event: StepRunEventV2) => {
+                  try {
+                    await onStepEvent(event, {
+                      teamId: input.session.teamId,
+                      runId: input.run.runId ?? input.session.runId,
+                      stepOrdinal: input.turn,
+                      stepId: input.stepId,
+                      attempt: 1,
+                      runner: input.runner,
+                      recordingStartEpochMs: input.session.recordingStartEpochMs,
+                    });
+                  } catch {
+                    // Best-effort live streaming must never fail exploration execution.
+                  }
+                },
+              }
+            : {}),
         });
 
         const livePage = sessionManager.getLivePage(input.session.sessionId);
@@ -911,9 +950,29 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         },
         async runStep(input, ctx) {
           const runnerPort = input.runner === 'midscene' ? activeMidsceneRunner : activeE2eRunner;
+          const onStepEvent = ports.onStepEvent;
           return runnerPort.runStep(input, {
             signal: ctx.signal,
             onProgress: (line) => ctx.heartbeat(line),
+            ...(onStepEvent
+              ? {
+                  onEvent: async (event: StepRunEventV2) => {
+                    try {
+                      await onStepEvent(event, {
+                        teamId: input.session.teamId,
+                        runId: input.session.runId,
+                        stepOrdinal: input.stepOrdinal,
+                        stepId: input.stepId,
+                        attempt: input.attempt,
+                        runner: input.runner,
+                        recordingStartEpochMs: input.session.recordingStartEpochMs,
+                      });
+                    } catch {
+                      // Best-effort live streaming must never fail step execution.
+                    }
+                  },
+                }
+              : {}),
           });
         },
         async finalize(input, ctx) {
@@ -974,6 +1033,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
             evidence,
             legacyRelease: explore.releaseExploreSession,
             tryReserveLocalSlot,
+            ...(ports.onStepEvent ? { onStepEvent: ports.onStepEvent } : {}),
           })
         : null;
 

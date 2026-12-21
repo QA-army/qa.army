@@ -282,6 +282,62 @@ export interface StepAttemptInput {
   readonly escalationReason?: string;
 }
 
+export interface StepJudgedFrom {
+  readonly screenshot: boolean;
+  readonly dom: boolean;
+  readonly degraded: 'PIXEL_TAINTED' | 'MASKING_UNPROVEN' | 'UNSUPPORTED_CAPABILITY' | null;
+  readonly logs: null;
+}
+
+export type StepActivityType =
+  | 'CLICK'
+  | 'TYPE'
+  | 'WAIT'
+  | 'SCROLL'
+  | 'NAVIGATE'
+  | 'CAPTURE_SCREENSHOT'
+  | 'ASSERT';
+
+export type StepSubstepSource =
+  | 'midscene'
+  | 'model'
+  | 'engine'
+  | 'observation'
+  | 'poll'
+  | 'policy'
+  | 'schema'
+  | 'navigation'
+  | 'tool-proposal'
+  | 'other'
+  | 'cache'
+  | 'report'
+  | 'check'
+  | 'attempt';
+
+export interface StepAttemptActivity {
+  readonly kind: 'action' | 'assertion';
+  readonly type: StepActivityType;
+  readonly command: string;
+  readonly summary: string;
+  readonly status: 'PASSED' | 'FAILED' | 'SKIPPED' | 'ERROR';
+  readonly source?: StepSubstepSource;
+  readonly tag?: string;
+  readonly code?: string;
+  readonly tookMs?: number;
+  readonly tokens?: { readonly input: number; readonly output: number };
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly screenDiff?: string;
+  readonly liveActivity?: StepLiveActivity;
+  readonly reasoning?: string;
+  readonly reason?: string;
+  readonly decision?: 'allowed' | 'denied';
+  readonly expectation?: string;
+  readonly actualSummary?: string;
+  readonly judgedFrom?: StepJudgedFrom;
+  readonly replayOffsetMs?: number;
+}
+
 export interface StepAttemptSummary {
   readonly stepId: string;
   readonly stepOrdinal: number;
@@ -296,6 +352,7 @@ export interface StepAttemptSummary {
   readonly replayStartOffsetMs: number;
   readonly replayEndOffsetMs: number;
   readonly screenshotKey?: string;
+  readonly activities?: readonly StepAttemptActivity[];
 }
 
 export interface FinalizedSessionArtifacts {

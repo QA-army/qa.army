@@ -17,17 +17,23 @@ import { publishSessionLiveCapability, startPageLiveFramePublisher } from '../li
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../e2e/evidence.ts';
 import { scrubSecrets } from '../e2e/substeps.ts';
 import {
+  recordBoundedStepActivity,
   replayOffsetFrom,
+  truncateActivityText,
   type SessionEndpointResolver,
+  type StepActivityType,
+  type StepAttemptActivity,
   type StepAttemptFailureCode,
   type StepAttemptInput,
   type StepAttemptStatus,
   type StepAttemptSummary,
+  type StepJudgedFrom,
   type StepLiveActivity,
   type StepRunEventV2,
   type StepRunnerContext,
   type StepRunnerPort,
   type StepSubstepFacts,
+  type StepSubstepSource,
 } from '../session-handle.ts';
 import {
   STEPS_FILE,
@@ -1028,6 +1034,8 @@ export class MidsceneStepRunner implements StepRunnerPort {
     let agent: MidsceneAgentLike | undefined;
     let modelCalls = 0;
     let substepSeq = 0;
+    const activityCollector = new Map<string, StepAttemptActivity>();
+    const midsceneJudgedFrom: StepJudgedFrom = { screenshot: true, dom: false, degraded: null, logs: null };
 
     const emitSubstep = async (opts: {
       readonly id: string;
@@ -1045,15 +1053,73 @@ export class MidsceneStepRunner implements StepRunnerPort {
     }) => {
       const nowMs = this.#now();
       const offsetMs = replayOffsetFrom(session.recordingStartEpochMs, nowMs);
+      const canonicalSource: StepSubstepSource =
+        opts.kind === 'assertion'
+          ? 'check'
+          : opts.liveActivity === 'observe'
+            ? 'observation'
+            : opts.liveActivity === 'model'
+              ? 'model'
+              : 'engine';
+      const canonicalTag =
+        opts.kind === 'assertion'
+          ? 'check'
+          : opts.liveActivity === 'observe'
+            ? 'screen'
+            : opts.liveActivity === 'model'
+              ? 'model'
+              : 'action';
       const facts: StepSubstepFacts = {
-        source: 'midscene',
-        tag: opts.kind === 'assertion' ? 'check' : opts.liveActivity === 'observe' ? 'screen' : opts.liveActivity === 'model' ? 'model' : 'action',
+        source: canonicalSource,
+        tag: canonicalTag,
         ...(opts.code ? { code: opts.code } : {}),
         ...(opts.tookMs !== undefined ? { tookMs: opts.tookMs } : {}),
         ...(opts.tokens ? { tokens: opts.tokens } : {}),
         ...(opts.liveActivity ? { liveActivity: opts.liveActivity } : {}),
         ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
       };
+      const judgedFrom = opts.kind === 'assertion' ? midsceneJudgedFrom : undefined;
+      const command =
+        opts.kind === 'assertion'
+          ? 'midscene.assert'
+          : opts.type === 'NAVIGATE'
+            ? 'midscene.goto'
+            : opts.type === 'CAPTURE_SCREENSHOT'
+              ? 'midscene.screenshot'
+              : 'midscene.act';
+      const activityStatus: StepAttemptActivity['status'] =
+        opts.outcome === 'FAILED'
+          ? 'FAILED'
+          : opts.outcome === 'SKIPPED'
+            ? 'SKIPPED'
+            : opts.outcome === 'ERROR' || opts.outcome === 'BLOCKED'
+              ? 'ERROR'
+              : 'PASSED';
+      const expectation =
+        typeof opts.extra?.expectation === 'string' ? truncateActivityText(opts.extra.expectation, 200) : undefined;
+      const actualSummary =
+        typeof opts.extra?.actual_summary === 'string' ? truncateActivityText(opts.extra.actual_summary, 200) : undefined;
+      const extraReason =
+        typeof opts.extra?.reason === 'string' ? truncateActivityText(opts.extra.reason, 200) : undefined;
+      recordBoundedStepActivity(activityCollector, opts.id, {
+        kind: opts.kind,
+        type: opts.type as StepActivityType,
+        command,
+        summary: opts.summary,
+        status: activityStatus,
+        source: canonicalSource,
+        tag: canonicalTag,
+        ...(opts.code ? { code: opts.code } : {}),
+        ...(opts.tookMs !== undefined ? { tookMs: opts.tookMs } : {}),
+        ...(opts.tokens ? { tokens: opts.tokens } : {}),
+        ...(opts.liveActivity ? { liveActivity: opts.liveActivity } : {}),
+        ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
+        ...(extraReason ? { reason: extraReason } : {}),
+        ...(expectation ? { expectation } : {}),
+        ...(actualSummary ? { actualSummary } : {}),
+        ...(judgedFrom ? { judgedFrom } : {}),
+        replayOffsetMs: offsetMs,
+      });
       await emit({
         eventId: `${stepId}:a${attempt}:sub:${++substepSeq}:${opts.phase.toLowerCase()}`,
         elapsedMs: offsetMs,
@@ -1067,7 +1133,10 @@ export class MidsceneStepRunner implements StepRunnerPort {
           actionId: opts.kind === 'action' ? opts.id : null,
           assertionId: opts.kind === 'assertion' ? opts.id : null,
         },
-        safePayload: buildMidsceneSubstepPayload(opts.summary, facts, opts.extra),
+        safePayload: buildMidsceneSubstepPayload(opts.summary, facts, {
+          ...opts.extra,
+          ...(judgedFrom ? { judged_from: judgedFrom } : {}),
+        }),
         substepFacts: facts,
       });
     };
@@ -1336,6 +1405,7 @@ export class MidsceneStepRunner implements StepRunnerPort {
         },
       });
 
+      const activities = [...activityCollector.values()];
       return {
         stepId,
         stepOrdinal,
@@ -1350,6 +1420,7 @@ export class MidsceneStepRunner implements StepRunnerPort {
         replayStartOffsetMs,
         replayEndOffsetMs,
         ...(screenshotKey ? { screenshotKey } : {}),
+        ...(activities.length > 0 ? { activities } : {}),
       };
     } finally {
       await Promise.resolve(agent?.destroy()).catch(() => {});

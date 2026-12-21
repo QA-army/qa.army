@@ -81,6 +81,49 @@ export interface StepAttemptInput {
   readonly escalationReason?: string;
 }
 
+export interface StepJudgedFrom {
+  readonly screenshot: boolean;
+  readonly dom: boolean;
+  readonly degraded: 'PIXEL_TAINTED' | 'MASKING_UNPROVEN' | 'UNSUPPORTED_CAPABILITY' | null;
+  readonly logs: null;
+}
+
+export type StepActivityType =
+  | 'CLICK'
+  | 'TYPE'
+  | 'WAIT'
+  | 'SCROLL'
+  | 'NAVIGATE'
+  | 'CAPTURE_SCREENSHOT'
+  | 'ASSERT';
+
+/** Maximum number of compact substep activities retained per `StepAttemptSummary` for Temporal history safety. */
+export const MAX_STEP_ATTEMPT_ACTIVITIES = 20;
+
+export interface StepAttemptActivity {
+  readonly kind: 'action' | 'assertion';
+  readonly type: StepActivityType;
+  readonly command: string;
+  readonly summary: string;
+  readonly status: 'PASSED' | 'FAILED' | 'SKIPPED' | 'ERROR';
+  readonly source?: StepSubstepSource;
+  readonly tag?: string;
+  readonly code?: string;
+  readonly tookMs?: number;
+  readonly tokens?: { readonly input: number; readonly output: number };
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly screenDiff?: string;
+  readonly liveActivity?: StepLiveActivity;
+  readonly reasoning?: string;
+  readonly reason?: string;
+  readonly decision?: 'allowed' | 'denied';
+  readonly expectation?: string;
+  readonly actualSummary?: string;
+  readonly judgedFrom?: StepJudgedFrom;
+  readonly replayOffsetMs?: number;
+}
+
 export interface StepAttemptSummary {
   readonly stepId: string;
   readonly stepOrdinal: number;
@@ -95,6 +138,7 @@ export interface StepAttemptSummary {
   readonly replayStartOffsetMs: number;
   readonly replayEndOffsetMs: number;
   readonly screenshotKey?: string;
+  readonly activities?: readonly StepAttemptActivity[];
 }
 
 export type StepSubstepSource =
@@ -110,7 +154,8 @@ export type StepSubstepSource =
   | 'other'
   | 'cache'
   | 'report'
-  | 'check';
+  | 'check'
+  | 'attempt';
 
 export interface StepSubstepFacts {
   readonly source: StepSubstepSource;
@@ -249,6 +294,74 @@ export interface DiscoveryContinuationState {
 
 const ENDPOINT_REF_PATTERN = /^[a-z0-9][a-z0-9._-]{1,32}:[A-Za-z0-9._-]{1,128}$/;
 const FORBIDDEN_ENDPOINT_SECRET_RE = /(?:wss?:\/\/|https?:\/\/|[?&](?:token|api[_-]?key|auth|secret|key)=|authorization|bearer\s+)/i;
+
+/** Maximum serialized byte budget for a `SessionHandle` stored in Temporal workflow history. */
+export const MAX_ACTIVITY_SUMMARY_CHARS = 200;
+export const MAX_ACTIVITY_REASONING_CHARS = 240;
+export const MAX_ACTIVITY_SCREEN_DIFF_CHARS = 160;
+
+export function truncateActivityText(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars - 1)}…` : trimmed;
+}
+
+/**
+ * Merges a `StepAttemptActivity` update into a bounded per-attempt map (max `MAX_STEP_ATTEMPT_ACTIVITIES`
+ * entries). Never drops an assertion activity when the cap is reached.
+ */
+export function recordBoundedStepActivity(
+  map: Map<string, StepAttemptActivity>,
+  key: string,
+  next: StepAttemptActivity,
+  maxEntries: number = MAX_STEP_ATTEMPT_ACTIVITIES,
+): void {
+  const normalized: StepAttemptActivity = {
+    ...next,
+    summary: truncateActivityText(next.summary, MAX_ACTIVITY_SUMMARY_CHARS) ?? next.command,
+    ...(next.reasoning !== undefined ? { reasoning: truncateActivityText(next.reasoning, MAX_ACTIVITY_REASONING_CHARS) } : {}),
+    ...(next.reason !== undefined ? { reason: truncateActivityText(next.reason, MAX_ACTIVITY_SUMMARY_CHARS) } : {}),
+    ...(next.screenDiff !== undefined ? { screenDiff: truncateActivityText(next.screenDiff, MAX_ACTIVITY_SCREEN_DIFF_CHARS) } : {}),
+    ...(next.expectation !== undefined ? { expectation: truncateActivityText(next.expectation, MAX_ACTIVITY_SUMMARY_CHARS) } : {}),
+    ...(next.actualSummary !== undefined ? { actualSummary: truncateActivityText(next.actualSummary, MAX_ACTIVITY_SUMMARY_CHARS) } : {}),
+  };
+  const existing = map.get(key);
+  if (existing) {
+    map.set(key, {
+      ...existing,
+      ...normalized,
+      summary: normalized.summary || existing.summary,
+      tokens: normalized.tokens ?? existing.tokens,
+      cacheReadTokens: normalized.cacheReadTokens ?? existing.cacheReadTokens,
+      cacheWriteTokens: normalized.cacheWriteTokens ?? existing.cacheWriteTokens,
+      tookMs: normalized.tookMs ?? existing.tookMs,
+      screenDiff: normalized.screenDiff ?? existing.screenDiff,
+      reasoning: normalized.reasoning ?? existing.reasoning,
+      reason: normalized.reason ?? existing.reason,
+      code: normalized.code ?? existing.code,
+      decision: normalized.decision ?? existing.decision,
+      liveActivity: normalized.liveActivity ?? existing.liveActivity,
+      expectation: normalized.expectation ?? existing.expectation,
+      actualSummary: normalized.actualSummary ?? existing.actualSummary,
+      judgedFrom: normalized.judgedFrom ?? existing.judgedFrom,
+      replayOffsetMs: existing.replayOffsetMs ?? normalized.replayOffsetMs,
+    });
+    return;
+  }
+  if (map.size >= maxEntries) {
+    if (normalized.kind === 'assertion') {
+      for (const [candidateKey, candidate] of map) {
+        if (candidate.kind !== 'assertion') {
+          map.delete(candidateKey);
+          break;
+        }
+      }
+    }
+    if (map.size >= maxEntries) return;
+  }
+  map.set(key, normalized);
+}
 
 /** Computes a non-negative replay offset in ms anchored to the session's recording start epoch. */
 export function replayOffsetFrom(recordingStartEpochMs: number, nowEpochMs: number = Date.now()): number {
