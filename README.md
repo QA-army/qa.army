@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Workspace_Packages-MIT-111111.svg" alt="Workspace Packages: MIT">
 </a>
 <!-- E2E_BENCH_BADGE:START -->
-<a href="#-benchmarks"><img src="https://img.shields.io/badge/e2e_bench-75.0%25_(dashboard)-ca8a04.svg" alt="e2e bench: 75.0% (dashboard track)"></a>
+<a href="#-benchmarks" title="Self-run dashboard track, not official leaderboard"><img src="https://img.shields.io/badge/e2e_bench-75.0%25_(self--run_dashboard)-ca8a04.svg" alt="e2e bench: 75.0% (self-run dashboard track, not official leaderboard)"></a><br><sub>e2e-bench: self-run dashboard track, not official leaderboard</sub>
 <!-- E2E_BENCH_BADGE:END -->
 </p>
 
