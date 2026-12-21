@@ -213,6 +213,7 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
       hasSignal: boolean;
       hasOnProgress: boolean;
     }> = [];
+    const receivedStepEvents: Array<{ runner: string; stepId: string; attempt: number; eventType: string }> = [];
     const makeStubRunner = (kind: 'e2e' | 'midscene'): StepRunnerPort => ({
       runner: kind,
       async runStep(input: StepAttemptInput, ctx): Promise<StepAttemptSummary> {
@@ -224,6 +225,20 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
           hasOnProgress: typeof ctx?.onProgress === 'function',
         });
         ctx?.onProgress?.(`stub ${kind} progress`);
+        await ctx?.onEvent?.({
+          schemaVersion: 'run-event.v2',
+          eventId: `${input.stepId}:a${input.attempt}:started`,
+          runId: input.session.runId,
+          attempt: input.attempt,
+          elapsedMs: 10,
+          replayOffsetMs: 10,
+          kind: 'step.state',
+          type: 'STARTED',
+          phase: 'STARTED',
+          outcome: null,
+          correlation: { stepId: input.stepId, actionId: null, assertionId: null },
+          safePayload: { summary: `stub ${kind} started` },
+        });
         return {
           stepId: input.stepId,
           stepOrdinal: input.stepOrdinal,
@@ -265,6 +280,17 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
         },
         onDiscoveryComplete: async (input) => {
           discoveryCompletions.push(input);
+        },
+        onStepEvent: async (event, meta) => {
+          receivedStepEvents.push({
+            runner: meta.runner,
+            stepId: meta.stepId,
+            attempt: meta.attempt,
+            eventType: event.type,
+          });
+          if (meta.runner === 'midscene') {
+            throw new Error('simulated live event store blip');
+          }
         },
       },
       temporal: { address: '127.0.0.1:7233', namespace: 'default' },
@@ -371,6 +397,10 @@ test('createPrCheckWorker wires stepSessions, sibling sticky worker, turn-level 
     assert.deepEqual(runnerCalls, [
       { runner: 'e2e', stepId: 'stp_01', attempt: 1, hasSignal: true, hasOnProgress: true },
       { runner: 'midscene', stepId: 'stp_01', attempt: 2, hasSignal: true, hasOnProgress: true },
+    ]);
+    assert.deepEqual(receivedStepEvents, [
+      { runner: 'e2e', stepId: 'stp_01', attempt: 1, eventType: 'STARTED' },
+      { runner: 'midscene', stepId: 'stp_01', attempt: 2, eventType: 'STARTED' },
     ]);
 
     // 4. Exercise Wave 3 Discovery turn loop activities: acquire -> observe -> decide -> execute -> compile.

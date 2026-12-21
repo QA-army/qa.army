@@ -302,13 +302,17 @@ test('MidsceneStepRunner attaches to existing CDP BrowserContext/Page, preserves
   assert.ok(completedSubstep, 'must emit completed substep action');
   assert.equal(completedSubstep.attempt, 2);
   assert.equal(completedSubstep.correlation.stepId, 'stp_08');
-  assert.equal(completedSubstep.substepFacts?.source, 'midscene');
+  assert.equal(completedSubstep.substepFacts?.source, 'engine');
   assert.equal(completedSubstep.substepFacts?.liveActivity, 'action');
   assert.ok((completedSubstep.substepFacts?.tookMs ?? -1) >= 0);
   assert.deepEqual(completedSubstep.substepFacts?.tokens, { input: 1420, output: 118 });
   assert.match(completedSubstep.substepFacts?.reasoning ?? '', /WebGL carousel/);
-  assert.equal(completedSubstep.safePayload.source, 'midscene');
+  assert.equal(completedSubstep.safePayload.source, 'engine');
   assert.equal(completedSubstep.safePayload.live_activity, 'action');
+  assert.ok(summary.activities && summary.activities.length === 1, 'summary must retain bounded activities');
+  assert.equal(summary.activities[0]?.source, 'engine');
+  assert.deepEqual(summary.activities[0]?.tokens, { input: 1420, output: 118 });
+  assert.match(summary.activities[0]?.reasoning ?? '', /WebGL carousel/);
 });
 
 test('MidsceneStepRunner returns FAILED ASSERTION_FAILED on visual assert mismatch and throws EngineError on infra errors', async () => {
@@ -352,6 +356,13 @@ test('MidsceneStepRunner returns FAILED ASSERTION_FAILED on visual assert mismat
   });
   assert.equal(assertSummary.status, 'FAILED');
   assert.equal(assertSummary.failureCode, 'ASSERTION_FAILED');
+  assert.equal(assertSummary.activities?.[0]?.source, 'check');
+  assert.deepEqual(assertSummary.activities?.[0]?.judgedFrom, {
+    screenshot: true,
+    dom: false,
+    degraded: null,
+    logs: null,
+  });
 
   const infraRunner = new MidsceneStepRunner({
     endpointResolver,
@@ -1034,7 +1045,8 @@ test('LocalChromiumSessionManager + MidsceneStepRunner preserve real Chromium co
     assert.equal(summary.status, 'PASSED');
     assert.equal(summary.attempt, 2);
     assert.ok(events.some((e) => e.kind === 'step.state' && e.type === 'COMPLETED' && e.attempt === 2));
-    assert.ok(events.some((e) => e.substepFacts?.source === 'midscene' && e.substepFacts.tokens?.input === 610));
+    assert.ok(events.some((e) => e.substepFacts?.source === 'engine' && e.substepFacts.tokens?.input === 610));
+    assert.ok(summary.activities?.some((a) => a.source === 'engine' && a.tokens?.input === 610));
 
     // After MidsceneStepRunner disconnects CDP, the host live page MUST still be open with all state preserved!
     const pageAfter = manager.getLivePage(handle.sessionId);

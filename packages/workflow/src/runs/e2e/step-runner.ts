@@ -19,12 +19,17 @@ import { EngineError } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
 import { PLAIN_LANGUAGE_TEST, type PlainLanguagePlan, type PlainStep, type PlainStepType } from '../plain-language.ts';
 import {
+  recordBoundedStepActivity,
   replayOffsetFrom,
+  truncateActivityText,
   type SessionEndpointResolver,
+  type StepActivityType,
+  type StepAttemptActivity,
   type StepAttemptFailureCode,
   type StepAttemptInput,
   type StepAttemptStatus,
   type StepAttemptSummary,
+  type StepJudgedFrom,
   type StepRunEventV2,
   type StepRunnerContext,
   type StepRunnerPort,
@@ -62,7 +67,102 @@ const VALID_SUBSTEP_SOURCES: ReadonlySet<string> = new Set<StepSubstepSource>([
   'cache',
   'report',
   'check',
+  'attempt',
 ]);
+
+const VALID_ACTIVITY_TYPES: ReadonlySet<string> = new Set<StepActivityType>([
+  'CLICK',
+  'TYPE',
+  'WAIT',
+  'SCROLL',
+  'NAVIGATE',
+  'CAPTURE_SCREENSHOT',
+  'ASSERT',
+]);
+
+function eventToActivityStatus(outcome: StepRunEventV2['outcome']): StepAttemptActivity['status'] {
+  if (outcome === 'FAILED') return 'FAILED';
+  if (outcome === 'SKIPPED') return 'SKIPPED';
+  if (outcome === 'ERROR' || outcome === 'BLOCKED') return 'ERROR';
+  return 'PASSED';
+}
+
+function recordEventActivity(
+  collector: Map<string, StepAttemptActivity>,
+  event: StepRunEventV2,
+  assertJudgedFrom?: StepJudgedFrom,
+): void {
+  if (event.kind !== 'action' && event.kind !== 'assertion') return;
+  const key = event.correlation.actionId ?? event.correlation.assertionId ?? event.eventId;
+  const facts = event.substepFacts;
+  const rawSummary = typeof event.safePayload.summary === 'string' ? event.safePayload.summary : 'Substep';
+  const type: StepActivityType = VALID_ACTIVITY_TYPES.has(event.type)
+    ? (event.type as StepActivityType)
+    : event.kind === 'assertion'
+      ? 'ASSERT'
+      : 'WAIT';
+  recordBoundedStepActivity(collector, key, {
+    kind: event.kind,
+    type,
+    command: event.kind === 'assertion' ? 'agent.assert' : type === 'NAVIGATE' ? 'app.open' : 'agent.act',
+    summary: rawSummary,
+    status: eventToActivityStatus(event.outcome),
+    ...(facts?.source ? { source: facts.source } : {}),
+    ...(facts?.tag ? { tag: facts.tag } : {}),
+    ...(facts?.code ? { code: facts.code } : {}),
+    ...(facts?.tookMs !== undefined ? { tookMs: facts.tookMs } : {}),
+    ...(facts?.tokens ? { tokens: facts.tokens } : {}),
+    ...(facts?.cacheReadTokens !== undefined ? { cacheReadTokens: facts.cacheReadTokens } : {}),
+    ...(facts?.cacheWriteTokens !== undefined ? { cacheWriteTokens: facts.cacheWriteTokens } : {}),
+    ...(facts?.screenDiff ? { screenDiff: facts.screenDiff } : {}),
+    ...(facts?.liveActivity ? { liveActivity: facts.liveActivity } : {}),
+    ...(facts?.reasoning ? { reasoning: facts.reasoning } : {}),
+    ...(facts?.decision ? { decision: facts.decision } : {}),
+    ...(event.kind === 'assertion' && assertJudgedFrom ? { judgedFrom: assertJudgedFrom } : {}),
+    ...(event.replayOffsetMs !== null ? { replayOffsetMs: event.replayOffsetMs } : {}),
+  });
+}
+
+function finalizeE2eActivities(
+  collector: Map<string, StepAttemptActivity>,
+  opts: {
+    readonly stepType: TestStep['type'];
+    readonly title: string;
+    readonly status: StepAttemptStatus;
+    readonly failureCode?: StepAttemptFailureCode;
+    readonly reason?: string;
+    readonly durationMs: number;
+    readonly replayEndOffsetMs: number;
+    readonly judgedFrom?: StepJudgedFrom;
+  },
+): { readonly activities: StepAttemptActivity[]; readonly modelCallCount: number } {
+  const needsAssertion = opts.stepType === 'assert' || opts.status === 'FAILED';
+  const hasAssertion = [...collector.values()].some((a) => a.kind === 'assertion');
+  if (needsAssertion && !hasAssertion) {
+    const assertStatus: StepAttemptActivity['status'] =
+      opts.status === 'PASSED' ? 'PASSED' : opts.status === 'FAILED' ? 'FAILED' : 'ERROR';
+    const actualSummary = truncateActivityText(opts.reason, 200);
+    recordBoundedStepActivity(collector, 'final-assertion', {
+      kind: 'assertion',
+      type: 'ASSERT',
+      command: 'agent.assert',
+      summary: actualSummary ?? opts.title,
+      status: assertStatus,
+      source: 'check',
+      tag: 'check',
+      ...(opts.failureCode ? { code: opts.failureCode } : {}),
+      tookMs: opts.durationMs,
+      expectation: opts.title,
+      ...(actualSummary ? { actualSummary } : {}),
+      ...(actualSummary ? { reason: actualSummary } : {}),
+      ...(opts.judgedFrom ? { judgedFrom: opts.judgedFrom } : {}),
+      replayOffsetMs: opts.replayEndOffsetMs,
+    });
+  }
+  const activities = [...collector.values()];
+  const modelCallCount = activities.filter((a) => a.source === 'model').length;
+  return { activities, modelCallCount };
+}
 
 const DEFAULT_STEP_TIMEOUT_MS = 90_000;
 
@@ -663,9 +763,15 @@ export class E2eStepRunner implements StepRunnerPort {
   }): Promise<StepAttemptSummary> {
     const { input, context, plainStep, livePage, startedEpochMs, replayStartOffsetMs, stepSnapshot, emit, scrub, secrets } = params;
     const { session, job, step, stepId, stepOrdinal, attempt } = input;
+    const assertJudgedFrom: StepJudgedFrom | undefined =
+      step.type === 'assert'
+        ? { screenshot: true, dom: Boolean(plainStep.evidence?.dom), degraded: null, logs: null }
+        : undefined;
+    const activityCollector = new Map<string, StepAttemptActivity>();
     let substepSeq = 0;
     let eventChain: Promise<void> = Promise.resolve();
     const queueEvent = (event: StepRunEventV2) => {
+      recordEventActivity(activityCollector, event, assertJudgedFrom);
       eventChain = eventChain.then(() => Promise.resolve(context.onEvent?.(event))).catch(() => {});
     };
     const onLine = (line: string) => {
@@ -776,6 +882,16 @@ export class E2eStepRunner implements StepRunnerPort {
     const endedEpochMs = this.#now();
     const durationMs = Math.max(0, endedEpochMs - startedEpochMs);
     const replayEndOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, endedEpochMs);
+    const { activities, modelCallCount } = finalizeE2eActivities(activityCollector, {
+      stepType: step.type,
+      title: step.title?.trim() || `Step ${stepOrdinal}`,
+      status,
+      ...(failureCode ? { failureCode } : {}),
+      ...(reason ? { reason } : {}),
+      durationMs,
+      replayEndOffsetMs,
+      ...(assertJudgedFrom ? { judgedFrom: assertJudgedFrom } : {}),
+    });
     await emit({
       eventId: `${stepId}:a${attempt}:completed`,
       elapsedMs: replayEndOffsetMs,
@@ -801,10 +917,11 @@ export class E2eStepRunner implements StepRunnerPort {
       ...(reason ? { reason } : {}),
       ...(observedUrl ? { observedUrl } : {}),
       durationMs,
-      modelCalls: substepSeq > 0 ? 1 : 0,
+      modelCalls: modelCallCount > 0 ? modelCallCount : substepSeq > 0 ? 1 : 0,
       replayStartOffsetMs,
       replayEndOffsetMs,
       ...(screenshotKey ? { screenshotKey } : {}),
+      ...(activities.length > 0 ? { activities } : {}),
     };
   }
 
@@ -1001,9 +1118,15 @@ export class E2eStepRunner implements StepRunnerPort {
       else context.signal.addEventListener('abort', onParentAbort, { once: true });
     }
 
+    const assertJudgedFrom: StepJudgedFrom | undefined =
+      step.type === 'assert'
+        ? { screenshot: true, dom: Boolean(plainStep.evidence?.dom), degraded: null, logs: null }
+        : undefined;
+    const activityCollector = new Map<string, StepAttemptActivity>();
     let substepSeq = 0;
     let eventChain: Promise<void> = Promise.resolve();
     const queueEvent = (event: StepRunEventV2) => {
+      recordEventActivity(activityCollector, event, assertJudgedFrom);
       eventChain = eventChain.then(() => Promise.resolve(context.onEvent?.(event))).catch(() => {});
     };
 
@@ -1176,6 +1299,16 @@ export class E2eStepRunner implements StepRunnerPort {
       const endedEpochMs = this.#now();
       const durationMs = Math.max(0, endedEpochMs - startedEpochMs);
       const replayEndOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, endedEpochMs);
+      const { activities, modelCallCount } = finalizeE2eActivities(activityCollector, {
+        stepType: step.type,
+        title,
+        status,
+        ...(failureCode ? { failureCode } : {}),
+        ...(reason ? { reason } : {}),
+        durationMs,
+        replayEndOffsetMs,
+        ...(assertJudgedFrom ? { judgedFrom: assertJudgedFrom } : {}),
+      });
 
       await emit({
         eventId: `${stepId}:a${attempt}:completed`,
@@ -1203,10 +1336,11 @@ export class E2eStepRunner implements StepRunnerPort {
         ...(reason ? { reason } : {}),
         ...(observedUrl ? { observedUrl } : {}),
         durationMs,
-        modelCalls,
+        modelCalls: modelCalls > 0 ? modelCalls : modelCallCount,
         replayStartOffsetMs,
         replayEndOffsetMs,
         ...(screenshotKey ? { screenshotKey } : {}),
+        ...(activities.length > 0 ? { activities } : {}),
       };
     } finally {
       context.signal?.removeEventListener('abort', onParentAbort);

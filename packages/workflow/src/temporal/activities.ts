@@ -765,19 +765,26 @@ export function createActivities(deps: ActivityDeps) {
       try {
         const artifacts = await deps.stepSessions.finalize(input, { signal: rt.signal, heartbeat: rt.heartbeat });
         const summaries = input.stepSummaries ?? [];
-        const latestByOrdinal = new Map<number, StepAttemptSummary>();
+        const attemptsByOrdinal = new Map<number, StepAttemptSummary[]>();
         let totalModelCalls = 0;
         for (const summary of summaries) {
-          latestByOrdinal.set(summary.stepOrdinal, summary);
+          const list = attemptsByOrdinal.get(summary.stepOrdinal) ?? [];
+          list.push(summary);
+          attemptsByOrdinal.set(summary.stepOrdinal, list);
           if (typeof summary.modelCalls === 'number' && Number.isFinite(summary.modelCalls)) {
             totalModelCalls += summary.modelCalls;
           }
+        }
+        let retries = 0;
+        for (const list of attemptsByOrdinal.values()) {
+          list.sort((a, b) => a.attempt - b.attempt);
+          if (list.length > 1) retries += 1;
         }
         const mockedBackend = input.session.lane === 'mock';
         const evidenceFacts: EvidenceFacts = {
           mocked: { backend: mockedBackend, device: false, data: false },
           mockedDetail: mockedBackend ? ['backend: mock'] : [],
-          retries: 0,
+          retries,
           modelCalls: totalModelCalls,
         };
         await store.patchRun(input.teamId, input.runId, { evidenceFacts });
@@ -786,66 +793,191 @@ export function createActivities(deps: ActivityDeps) {
           const plannedList =
             input.plannedSteps && input.plannedSteps.length > 0
               ? input.plannedSteps
-              : Array.from(latestByOrdinal.values())
-                  .sort((a, b) => a.stepOrdinal - b.stepOrdinal)
-                  .map((s) => ({
-                    stepOrdinal: s.stepOrdinal,
+              : Array.from(attemptsByOrdinal.keys())
+                  .sort((a, b) => a - b)
+                  .map((stepOrdinal) => ({
+                    stepOrdinal,
                     type: 'act' as const,
-                    title: `Step ${s.stepOrdinal}`,
+                    title: `Step ${stepOrdinal}`,
                   }));
           const steps: StoredStep[] = [];
+          const recStart = artifacts.recordingStartEpochMs > 0 ? artifacts.recordingStartEpochMs : 0;
+          const epochAt = (offsetMs: number | undefined, fallback: number | null): number | null => {
+            if (recStart <= 0) return null;
+            if (typeof offsetMs === 'number' && Number.isFinite(offsetMs) && offsetMs >= 0) {
+              return recStart + Math.round(offsetMs);
+            }
+            return fallback;
+          };
           for (const planned of plannedList) {
-            const s = latestByOrdinal.get(planned.stepOrdinal);
-            if (!s) continue;
+            const attempts = attemptsByOrdinal.get(planned.stepOrdinal);
+            if (!attempts || attempts.length === 0) continue;
+            const first = attempts[0]!;
+            const final = attempts.at(-1)!;
             const stepType: StepType =
               planned.type === 'assert' ? 'ASSERT' : planned.type === 'screenshot' ? 'SCREENSHOT' : 'ACT';
             const stepStatus: StepStatus =
-              s.status === 'PASSED'
+              final.status === 'PASSED'
                 ? 'PASSED'
-                : s.status === 'FAILED'
+                : final.status === 'FAILED'
                   ? 'FAILED'
-                  : s.status === 'SKIPPED'
+                  : final.status === 'SKIPPED'
                     ? 'SKIPPED'
                     : 'ERROR';
-            const summary = s.reason ?? `${s.runner} attempt ${s.attempt}: ${s.status.toLowerCase()}`;
-            const startedAtMs =
-              artifacts.recordingStartEpochMs > 0 ? artifacts.recordingStartEpochMs + s.replayStartOffsetMs : null;
-            const durationMs = Math.max(0, Math.round(s.durationMs));
-            const isAssertionActivity = stepType === 'ASSERT' || s.status === 'FAILED';
-            const activity: StepActivity = isAssertionActivity
-              ? {
-                  kind: 'assertion',
-                  type: 'ASSERT',
-                  command: s.runner === 'midscene' ? 'midscene.assert' : 'agent.assert',
-                  summary,
-                  expectation: planned.title,
-                  ...(s.reason ? { reason: s.reason } : {}),
-                  status: stepStatus,
-                  startedAtMs,
-                  durationMs,
-                }
-              : {
+            const summaryText = final.reason ?? `${final.runner} attempt ${final.attempt}: ${final.status.toLowerCase()}`;
+            const startedAtMs = recStart > 0 ? recStart + Math.round(first.replayStartOffsetMs) : null;
+            const offsetSpanMs = Math.round(final.replayEndOffsetMs - first.replayStartOffsetMs);
+            const summedDurationMs = attempts.reduce((acc, a) => acc + (Number.isFinite(a.durationMs) ? a.durationMs : 0), 0);
+            const durationMs = Math.max(0, offsetSpanMs > 0 ? offsetSpanMs : Math.round(summedDurationMs));
+
+            const activities: StepActivity[] = [];
+            for (let idx = 0; idx < attempts.length; idx += 1) {
+              const attemptSummary = attempts[idx]!;
+              const prevAttempt = idx > 0 ? attempts[idx - 1] : undefined;
+              const attemptStartAtMs = epochAt(attemptSummary.replayStartOffsetMs, startedAtMs);
+              const attemptDurationMs = Math.max(0, Math.round(attemptSummary.durationMs));
+              const attemptStatus: StepStatus =
+                attemptSummary.status === 'PASSED'
+                  ? 'PASSED'
+                  : attemptSummary.status === 'FAILED'
+                    ? 'FAILED'
+                    : attemptSummary.status === 'SKIPPED'
+                      ? 'SKIPPED'
+                      : 'ERROR';
+              if (attemptSummary.attempt > 1) {
+                const prevReason = prevAttempt?.reason ?? prevAttempt?.failureCode ?? prevAttempt?.status ?? 'BLOCKED';
+                activities.push({
                   kind: 'action',
-                  type: stepType === 'SCREENSHOT' ? 'CAPTURE_SCREENSHOT' : 'CLICK',
-                  command: s.runner === 'midscene' ? 'midscene.act' : 'agent.act',
-                  summary,
-                  status: stepStatus,
-                  startedAtMs,
-                  durationMs,
-                };
-            const screenshot = s.screenshotKey ?? null;
+                  type: 'WAIT',
+                  command: 'midscene.escalate',
+                  source: 'attempt',
+                  tag: 'attempt',
+                  summary: `Attempt ${attemptSummary.attempt} (${attemptSummary.runner}): escalated after ${prevAttempt?.runner ?? 'e2e'} ${prevReason}`.slice(0, 240),
+                  ...(prevAttempt?.reason ? { reasoning: prevAttempt.reason.slice(0, 240) } : {}),
+                  status: 'PASSED',
+                  startedAtMs: attemptStartAtMs,
+                  durationMs: 0,
+                });
+              }
+
+              if (attemptSummary.activities && attemptSummary.activities.length > 0) {
+                for (const raw of attemptSummary.activities) {
+                  const normalizedSource =
+                    raw.source === 'midscene'
+                      ? raw.kind === 'assertion'
+                        ? 'check'
+                        : raw.liveActivity === 'observe'
+                          ? 'observation'
+                          : raw.liveActivity === 'model'
+                            ? 'model'
+                            : 'engine'
+                      : raw.source;
+                  activities.push({
+                    kind: raw.kind,
+                    type: raw.type,
+                    command: raw.command,
+                    summary: raw.summary,
+                    status: raw.status,
+                    ...(normalizedSource ? { source: normalizedSource } : {}),
+                    ...(raw.tag ? { tag: raw.tag } : {}),
+                    ...(raw.code ? { code: raw.code } : {}),
+                    ...(raw.tookMs !== undefined ? { tookMs: raw.tookMs } : {}),
+                    ...(raw.tokens ? { tokens: raw.tokens } : {}),
+                    ...(raw.cacheReadTokens !== undefined ? { cacheReadTokens: raw.cacheReadTokens } : {}),
+                    ...(raw.cacheWriteTokens !== undefined ? { cacheWriteTokens: raw.cacheWriteTokens } : {}),
+                    ...(raw.screenDiff ? { screenDiff: raw.screenDiff } : {}),
+                    ...(raw.liveActivity ? { liveActivity: raw.liveActivity } : {}),
+                    ...(raw.reasoning ? { reasoning: raw.reasoning } : {}),
+                    ...(raw.reason ? { reason: raw.reason } : {}),
+                    ...(raw.decision ? { decision: raw.decision } : {}),
+                    ...(raw.expectation ? { expectation: raw.expectation } : {}),
+                    ...(raw.actualSummary ? { actualSummary: raw.actualSummary } : {}),
+                    ...(raw.judgedFrom ? { judgedFrom: raw.judgedFrom } : {}),
+                    startedAtMs: epochAt(raw.replayOffsetMs, attemptStartAtMs),
+                    durationMs: raw.tookMs !== undefined ? 0 : attemptDurationMs,
+                  });
+                }
+              } else {
+                const isAssertionActivity =
+                  stepType === 'ASSERT' || attemptSummary.status === 'FAILED';
+                const fallbackSummary =
+                  attemptSummary.reason ?? `${attemptSummary.runner} attempt ${attemptSummary.attempt}: ${attemptSummary.status.toLowerCase()}`;
+                activities.push(
+                  isAssertionActivity
+                    ? {
+                        kind: 'assertion',
+                        type: 'ASSERT',
+                        command: attemptSummary.runner === 'midscene' ? 'midscene.assert' : 'agent.assert',
+                        source: 'check',
+                        tag: 'check',
+                        summary: fallbackSummary,
+                        expectation: planned.title,
+                        ...(attemptSummary.reason ? { actualSummary: attemptSummary.reason, reason: attemptSummary.reason } : {}),
+                        judgedFrom: {
+                          screenshot: true,
+                          dom: attemptSummary.runner !== 'midscene',
+                          degraded: null,
+                          logs: null,
+                        },
+                        tookMs: attemptDurationMs,
+                        status: attemptStatus,
+                        startedAtMs: attemptStartAtMs,
+                        durationMs: attemptDurationMs,
+                      }
+                    : {
+                        kind: 'action',
+                        type: stepType === 'SCREENSHOT' ? 'CAPTURE_SCREENSHOT' : 'CLICK',
+                        command: attemptSummary.runner === 'midscene' ? 'midscene.act' : 'agent.act',
+                        source: 'engine',
+                        tag: 'action',
+                        summary: fallbackSummary,
+                        tookMs: attemptDurationMs,
+                        status: attemptStatus,
+                        startedAtMs: attemptStartAtMs,
+                        durationMs: attemptDurationMs,
+                      },
+                );
+              }
+            }
+
+            if (
+              (stepType === 'ASSERT' || final.status === 'FAILED') &&
+              !activities.some((a) => a.kind === 'assertion')
+            ) {
+              activities.push({
+                kind: 'assertion',
+                type: 'ASSERT',
+                command: final.runner === 'midscene' ? 'midscene.assert' : 'agent.assert',
+                source: 'check',
+                tag: 'check',
+                summary: summaryText,
+                expectation: planned.title,
+                ...(final.reason ? { actualSummary: final.reason, reason: final.reason } : {}),
+                judgedFrom: {
+                  screenshot: true,
+                  dom: final.runner !== 'midscene',
+                  degraded: null,
+                  logs: null,
+                },
+                status: stepStatus,
+                startedAtMs: epochAt(final.replayEndOffsetMs, startedAtMs),
+                durationMs: Math.max(0, Math.round(final.durationMs)),
+              });
+            }
+
+            const screenshot = final.screenshotKey ?? null;
             const failureScreenshot =
-              s.status === 'FAILED' || s.status === 'BLOCKED' ? (s.screenshotKey ?? null) : null;
+              final.status === 'FAILED' || final.status === 'BLOCKED' ? (final.screenshotKey ?? null) : null;
             steps.push({
               position: planned.stepOrdinal,
               type: stepType,
               command: planned.type,
               title: planned.title,
-              summary,
+              summary: summaryText,
               status: stepStatus,
               startedAtMs,
               durationMs,
-              activities: [activity],
+              activities,
               screenshot,
               failureScreenshot,
               evidence: screenshot ? [screenshot] : [],
@@ -855,9 +987,7 @@ export function createActivities(deps: ActivityDeps) {
             version: 1,
             flow: input.flowName || 'plain-language',
             steps,
-            ...(artifacts.recordingStartEpochMs > 0
-              ? { recording: { startedAtMs: artifacts.recordingStartEpochMs, source: 'e2e-report' as const } }
-              : {}),
+            ...(recStart > 0 ? { recording: { startedAtMs: recStart, source: 'e2e-report' as const } } : {}),
             ...(input.runAttempt ? { attempt: input.runAttempt } : {}),
             ...(input.hasVerdict ? { verdict: true as const } : {}),
           };

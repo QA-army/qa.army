@@ -1,7 +1,7 @@
 // What every engine's run leaves for the run page, in one shape: its steps (steps.json), and
 // its device log as run-page console records (console.json). Engines write these through the
 // EvidenceStore; the run page reads them back. Nothing here knows which engine ran.
-import type { JudgedFrom, StepResult, SubstepRecord, TestOutput } from '@qa-army-platform/contracts';
+import type { JudgedFrom, StepResult, SubstepRecord, SubstepSource, TestOutput } from '@qa-army-platform/contracts';
 import { isEvidenceName } from './evidence.ts';
 
 export type StepType = 'ACT' | 'ASSERT' | 'SCREENSHOT';
@@ -11,14 +11,18 @@ export type ActivityType = 'CLICK' | 'TYPE' | 'WAIT' | 'SCROLL' | 'NAVIGATE' | '
  * One thing a step did: an action, or an assertion, with what e2e recorded on it (contracts SubstepRecord).
  * Its durationMs stays 0 when tookMs is set, so the page shows the row at its start.
  */
-export interface StepActivity extends SubstepRecord {
+export interface StepActivity extends Omit<SubstepRecord, 'source'> {
   kind: 'action' | 'assertion';
   type: ActivityType;
   /** The engine's own name for it, e.g. tap or toBeVisible. */
   command: string;
   summary: string;
+  source?: SubstepSource;
+  tag?: string;
   /** Assertions only: what had to hold. */
   expectation?: string;
+  /** Assertions only: concise summary of what the check actually observed. */
+  actualSummary?: string;
   /** Why, in the agent's own words: what it saw and decided; a check's account of what it saw. */
   reason?: string;
   /** Assertions only: what the check judged from. Absent from a report that doesn't say. */
