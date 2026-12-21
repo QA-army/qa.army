@@ -39,6 +39,7 @@ import {
 import { webViewportEnv } from '../web-viewport.ts';
 import type { TestUser } from './device-engine.ts';
 import { LIVE_SUBSTEP_PREFIX, parseLiveSubstepLine, type ExploreSubstepEvent } from './explore-engine.ts';
+import { classifyModelInfrastructureError } from './model-errors.ts';
 import { classify, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
 import { scrubText, secretPatterns } from './substeps.ts';
 import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
@@ -869,6 +870,17 @@ export class E2eStepRunner implements StepRunnerPort {
     let failureCode: StepAttemptFailureCode | undefined;
     let reason: string | undefined;
     if (!response.ok) {
+      const modelInfra = classifyModelInfrastructureError({
+        code: response.errorCode,
+        message: response.errorMessage,
+      });
+      if (modelInfra) {
+        throw new EngineError(
+          modelInfra.code,
+          scrub(response.errorMessage) ?? response.errorMessage ?? modelInfra.code,
+          { stage: 'execute', retryable: modelInfra.retryable },
+        );
+      }
       const outcome = classifyE2eStepFailure({
         stepType: step.type,
         error: { code: response.errorCode ?? '', message: response.errorMessage ?? '' },
@@ -1257,11 +1269,23 @@ export class E2eStepRunner implements StepRunnerPort {
         if (classified.verdict === 'PASS') {
           status = 'PASSED';
         } else {
+          const stepError = primaryStep?.error ?? report.run.errors[0] ?? null;
+          const modelInfra = classifyModelInfrastructureError({
+            code: stepError?.code,
+            message: stepError?.message ?? classified.failure,
+          });
+          if (modelInfra) {
+            throw new EngineError(
+              modelInfra.code,
+              scrub(stepError?.message ?? classified.failure ?? undefined) ?? modelInfra.code,
+              { stage: 'execute', retryable: modelInfra.retryable },
+            );
+          }
           const outcome = classifyE2eStepFailure({
             stepType: step.type,
             reportStatus: primaryStep?.status,
             verdict: classified.verdict,
-            error: primaryStep?.error ?? report.run.errors[0] ?? null,
+            error: stepError,
             message: classified.failure,
           });
           status = outcome.status;

@@ -6,6 +6,7 @@
 // Only the fields used here are typed; report-1 has many more.
 import type { VisionDegradation } from '@qa-army-platform/contracts';
 import type { StepActivity } from '../steps.ts';
+import { classifyModelInfrastructureError } from './model-errors.ts';
 import { substepsOf } from './substeps.ts';
 
 export interface ReportError {
@@ -286,6 +287,14 @@ export function classify(report: Report): Classified {
   const error = attempt.error ?? failedStep?.error;
   const noSession = result.status !== 'passed' && result.status !== 'flaky' && error ? NO_SESSION.find(([re]) => re.test(error.message)) : undefined;
   if (noSession && error) return withRecord({ kind: 'error', code: noSession[1], message: error.message, retryable: true });
+  // Model throttling/provider outages are never product assertion failures, even when upstream
+  // context-overflow heuristics misclassify "Too many tokens per day" as CONTEXT_OVERFLOW (category: 'test').
+  if (result.status !== 'passed' && result.status !== 'flaky' && error) {
+    const modelInfra = classifyModelInfrastructureError(error);
+    if (modelInfra) {
+      return withRecord({ kind: 'error', code: modelInfra.code, message: error.message, retryable: modelInfra.retryable });
+    }
+  }
   // A strict run's recording no longer replays (--strict-cache): committed test data to re-record, never the
   // app's failure, whatever category the report gives it, and not retried, since every attempt replays the same one.
   if (result.status !== 'passed' && result.status !== 'flaky' && error?.code === 'REPLAY_STALE') {
