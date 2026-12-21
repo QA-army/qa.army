@@ -15,6 +15,21 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/source" "$stage/home"
 git -C "$root" archive HEAD -- package.json package-lock.json packages apps/api/package.json apps/worker/package.json apps/ui/package.json docs/quickstart | tar -x -C "$stage/source"
+# Use the candidate revision's static sample-app HTML bytes (never executed) while keeping
+# all witness scripts, dependencies, and receipt verification code strictly from trusted HEAD.
+sample_dest="$stage/source/docs/quickstart/sample-app/index.html"
+if [[ -n "${CANDIDATE_SAMPLE_HTML:-}" ]]; then
+  [[ -f "$CANDIDATE_SAMPLE_HTML" && ! -L "$CANDIDATE_SAMPLE_HTML" ]] || { echo "Invalid CANDIDATE_SAMPLE_HTML" >&2; exit 1; }
+  sample_size=$(wc -c < "$CANDIDATE_SAMPLE_HTML")
+  (( sample_size > 0 && sample_size <= 1048576 )) || { echo "CANDIDATE_SAMPLE_HTML size out of bounds" >&2; exit 1; }
+  cp -- "$CANDIDATE_SAMPLE_HTML" "$sample_dest"
+elif [[ "$HEAD_SHA" != "$(git -C "$root" rev-parse HEAD)" ]]; then
+  tree_entry=$(git -C "$root" ls-tree "$HEAD_SHA" -- docs/quickstart/sample-app/index.html 2>/dev/null || true)
+  [[ "$tree_entry" == 100644\ blob\ * ]] || { echo "Cannot resolve candidate docs/quickstart/sample-app/index.html for $HEAD_SHA" >&2; exit 1; }
+  git -C "$root" show "${HEAD_SHA}:docs/quickstart/sample-app/index.html" > "$sample_dest"
+  sample_size=$(wc -c < "$sample_dest")
+  (( sample_size > 0 && sample_size <= 1048576 )) || { echo "Candidate sample-app size out of bounds" >&2; exit 1; }
+fi
 (cd "$stage/source" && env -i HOME="$stage/home" PATH="$PATH" npm ci --ignore-scripts --omit=dev --no-audit --no-fund --workspace @qa-army/receipt) >&2
 cat > "$stage/source/qualification-fetch.mjs" <<'JS'
 const trustedOrigin = new URL(process.env.QA_ARMY_API).origin;
@@ -35,7 +50,10 @@ summary=$(docker run --rm --read-only --user 65534:65534 --cap-drop ALL --securi
   node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 \
   sh -ec '
     digest=$(sha256sum docs/quickstart/sample-app/index.html | cut -d" " -f1)
-    node --import ./qualification-fetch.mjs docs/quickstart/first-run.mjs >/tmp/driver.log 2>&1
+    if ! node --import ./qualification-fetch.mjs docs/quickstart/first-run.mjs >/tmp/driver.log 2>&1; then
+      cat /tmp/driver.log >&2
+      exit 1
+    fi
     node packages/receipt/cli.js --receipt /tmp/run/receipt.json --evidence /tmp/run/evidence --revision "$CANDIDATE_SHA" --artifact-digest "$digest" >/tmp/verified.json
     node --input-type=module -e '\''import fs from "node:fs"; import {createHash} from "node:crypto";
       const raw=fs.readFileSync("/tmp/run/receipt.json"), receipt=JSON.parse(raw);

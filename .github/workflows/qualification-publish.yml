@@ -102,6 +102,10 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > candidate.zip
           printf '%s  candidate.zip\n' "${artifact_digest#sha256:}" | sha256sum --check --status
           bundle_sha256="$(python3 .github/qualification/read-candidate.py candidate.zip "$HEAD_SHA" transport)"
+          gh api "repos/$GITHUB_REPOSITORY/contents/docs/quickstart/sample-app/index.html?ref=$HEAD_SHA" \
+            | jq -er 'select(.type == "file" and .encoding == "base64" and .size > 0 and .size <= 1048576) | .content' \
+            | base64 --decode > candidate-sample-index.html
+          test -s candidate-sample-index.html
           echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
           echo "artifact_digest=$artifact_digest" >> "$GITHUB_OUTPUT"
           echo "bundle_sha256=$bundle_sha256" >> "$GITHUB_OUTPUT"
@@ -154,6 +158,7 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PREVIEW_URL: ${{ steps.pr.outputs.preview_url }}
           BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
+          CANDIDATE_SAMPLE_HTML: ${{ github.workspace }}/candidate-sample-index.html
         run: bash .github/qualification/witness-receiver.sh
 
       - name: Publish GitHub Deployment and success status
