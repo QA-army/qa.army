@@ -38,6 +38,7 @@
     "verify:workspace-submit": "node apps/worker/verify-workspace-submission.mjs",
     "verify:test-accounts": "node apps/worker/verify-test-accounts.mjs",
     "pr:test": "node apps/cli/pr-diff.mjs",
+    "pr:select": "node apps/cli/select-regression.mjs",
     "verify:pr-diff": "node apps/cli/verify-pr-diff.mjs",
     "mcp:local": "node apps/cli/local-mcp.mjs"
   },
