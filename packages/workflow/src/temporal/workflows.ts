@@ -109,12 +109,16 @@ const sessionAcquire = proxyActivities<Pick<RunActivities, 'acquireSessionActivi
   retry: { maximumAttempts: 1 },
 });
 
+export const STEP_RUNNER_ACTIVITY_TIMEOUTS = {
+  scheduleToStartTimeout: '2 minutes',
+  startToCloseTimeout: '150 seconds',
+  heartbeatTimeout: '45 seconds',
+} as const;
+
 function stepRunnerProxy(taskQueue: string) {
   return proxyActivities<Pick<RunActivities, 'runStepActivity'>>({
     taskQueue,
-    scheduleToStartTimeout: '15 seconds',
-    startToCloseTimeout: '90 seconds',
-    heartbeatTimeout: '20 seconds',
+    ...STEP_RUNNER_ACTIVITY_TIMEOUTS,
     retry: { maximumAttempts: 1 },
   });
 }

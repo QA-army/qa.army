@@ -37,7 +37,7 @@ import {
   type StepHandoffWorkflowResolution,
   WORKFLOW_TYPE,
 } from '../src/temporal/shared.ts';
-import { canEscalateStepToMidscene, isEscalatableStepBlock } from '../src/temporal/workflows.ts';
+import { canEscalateStepToMidscene, isEscalatableStepBlock, STEP_RUNNER_ACTIVITY_TIMEOUTS } from '../src/temporal/workflows.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workflowRoot = join(here, '..');
@@ -102,6 +102,14 @@ function makeSessionHandle(overrides: Partial<SessionHandle> = {}): SessionHandl
     ...overrides,
   };
 }
+
+test('stepRunnerProxy keeps Temporal timeout headroom above the 90s E2eStepRunner deadline', () => {
+  assert.deepEqual(STEP_RUNNER_ACTIVITY_TIMEOUTS, {
+    scheduleToStartTimeout: '2 minutes',
+    startToCloseTimeout: '150 seconds',
+    heartbeatTimeout: '45 seconds',
+  });
+});
 
 test('Temporal workflow bundle compiles testRunWorkflow and DiscoveryRunWorkflow without sandbox violations', async () => {
   const bundle = await bundleWorkflowCode({ workflowsPath });

@@ -3,6 +3,7 @@
 // whose Bedrock model can't answer ends in seconds, Grey, with no phone taken); a doctor that broke, or
 // a check that isn't the model's, is logged and the run goes on to the lease, as it did before.
 import { spawn } from 'node:child_process';
+import { classifyModelInfrastructureError, isModelThrottlingMessage } from './model-errors.ts';
 import { DEFAULT_GRACE_MS, interruptGroup } from './suite-engine.ts';
 
 export type Preflight =
@@ -60,7 +61,13 @@ export function readDoctor(stdout: string, exit: number): Preflight {
   if (exit !== CHECK_FAILED) return { outcome: 'unknown', reason: `doctor exited ${exit}${exit === 130 ? ' (interrupted)' : ''}` };
   const failed = checks.filter((c) => c.status === 'fail');
   const model = failed.find((c) => c.id === 'model');
-  if (model) return { outcome: 'model-failed', code: model.code ?? 'MODEL_CHECK_FAILED', message: model.message ?? 'the model check failed' };
+  if (model) {
+    const infra = classifyModelInfrastructureError({ code: model.code, message: model.message });
+    if (infra?.code === 'MODEL_THROTTLED') {
+      return { outcome: 'model-failed', code: 'MODEL_THROTTLED', message: model.message ?? 'the model check was throttled' };
+    }
+    return { outcome: 'model-failed', code: model.code ?? 'MODEL_CHECK_FAILED', message: model.message ?? 'the model check failed' };
+  }
   const named = failed.map((c) => `${c.id}${c.code ? ` ${c.code}` : ''}${c.message ? `: ${c.message}` : ''}`).join('; ') || 'no check named';
   // The run goes on either way; the reason says whether the model itself was fine.
   if (checks.some((c) => c.id === 'model' && c.status === 'pass')) return { outcome: 'unknown', reason: `model answered; ${named}` };
@@ -140,7 +147,12 @@ function preflightCacheKey(mobileDir: string, env: NodeJS.ProcessEnv): string {
 }
 
 function isTransientModelFailure(result: Preflight): boolean {
-  return result.outcome === 'model-failed' && TRANSIENT_MODEL_FAILURE.test(`${result.code} ${result.message}`);
+  return (
+    result.outcome === 'model-failed' &&
+    (result.code === 'MODEL_THROTTLED' ||
+      isModelThrottlingMessage(result.message) ||
+      TRANSIENT_MODEL_FAILURE.test(`${result.code} ${result.message}`))
+  );
 }
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
