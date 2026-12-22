@@ -94,17 +94,22 @@ def contract():
                                       "requestBody": {"required": True, "content": {"application/json": {"schema": PROPOSAL}}}}}}}
 
 
-# A route segment that stands in for a real token or ID: a template ([token], {id}, <id>, :id) or a filler word.
-# plan-pr-check.ts holds the same rule (STAND_IN_SEGMENT); a deliberately invalid value ("/share/invalid") is allowed.
+# A route segment or query value that stands in for a real token or ID: a template ([token], {id}, <id>, :id) or a
+# filler word. plan-pr-check.ts holds the same rule; a deliberately invalid value ("/share/invalid") is allowed.
 STAND_IN_SEGMENT = re.compile(
-    r"\[.+\]|\{.+\}|\$\{.+\}|<.+>|:[a-z_]\w*|(?:.+[-_])?placeholder(?:[-_].+)?"
-    r"|(?:your|my|some|sample|example|dummy|fake|mock|test)[-_]?(?:token|id|slug|uuid|key)|x{3,}", re.I)
+    r"\[.+\]|\{.+\}|\$\{.+\}|<.+>|:[a-z_]\w*|placeholder"
+    r"|(?:your|sample|example|dummy|fake|mock|placeholder)(?:[-_][a-z0-9]+)*[-_]?(?:token|id|slug|uuid|key)(?:[-_]?\d+)?"
+    r"|test[-_]?token(?:[-_]?\d+)?|x{3,}", re.I | re.A)
+# An act Step that opens a route. Others may name one as text: "Click the row labelled /projects/:id".
+OPENS_ROUTE = re.compile(r"\s*(?:open|navigate|go|visit|load|browse)\b", re.I)
+ENCODED_BRACKETS = {"5b": "[", "5d": "]", "7b": "{", "7d": "}"}
 
 
 def stand_in_route(text):
     """The first path in the text with a stand-in segment, or None."""
-    for path in re.findall(r"(?:^|(?<=[\s'\"`(]))/[^\s'\"`)]+", text if isinstance(text, str) else ""):
-        if any(STAND_IN_SEGMENT.fullmatch(s) for s in re.split(r"[?#]", path)[0].rstrip(".,;").split("/")):
+    for path in re.findall(r"(?:^|(?<=[\s'\"`(]))/[^\s'\"`)]+", text[:2000] if isinstance(text, str) else ""):
+        plain = re.sub(r"%(5b|5d|7b|7d)", lambda m: ENCODED_BRACKETS[m.group(1).lower()], path, flags=re.I)
+        if any(STAND_IN_SEGMENT.fullmatch(part.rstrip(".,;:")) for part in re.split(r"[/?#&=]", plain)):
             return path
     return None
 
@@ -144,7 +149,7 @@ class Projection:
             opened = [(f"dynamic[{i}].explore.startRoute", (d.get("explore") or {}).get("startRoute"))] if d.get("mode") == "explore" else []
             if d.get("mode") == "author":
                 opened = [(f"dynamic[{i}].steps[{j}]", st.get("instruction")) for j, st in
-                          enumerate((d.get("test") or {}).get("steps") or []) if isinstance(st, dict) and st.get("type") == "act"]
+                          enumerate((d.get("test") or {}).get("steps") or []) if isinstance(st, dict) and st.get("type") == "act" and OPENS_ROUTE.match(str(st.get("instruction") or ""))]
             for at, text in opened:
                 path = stand_in_route(text)
                 if path:

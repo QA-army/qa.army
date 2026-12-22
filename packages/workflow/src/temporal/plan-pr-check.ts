@@ -283,19 +283,22 @@ const ABSOLUTE_URL = /\bhttps?:\/\//i;
 const CONDITIONAL = /^\s*(if|when|unless|in case)\b/i;
 const VAGUE = /^\s*(verify|check|ensure)\s+(it|that it|everything|the page)\s+(works|is fine|loads)\.?\s*$/i;
 
-/** Validates a proposal against the plan's own inputs. Returns the state and every issue found. */
 /**
- * A route segment that stands in for a real token or ID: a template ([token], {id}, <id>, :id) or a filler word.
- * hermes/plan-pr-check.py holds the same rule. A deliberately invalid value ("/share/invalid") is allowed.
+ * A route segment or query value that stands in for a real token or ID: a template ([token], {id}, <id>, :id) or a
+ * filler word. hermes/plan-pr-check.py holds the same rule. A deliberately invalid value ("/share/invalid") is allowed.
  */
-const STAND_IN_SEGMENT = /^(?:\[.+\]|\{.+\}|\$\{.+\}|<.+>|:[a-z_]\w*|(?:.+[-_])?placeholder(?:[-_].+)?|(?:your|my|some|sample|example|dummy|fake|mock|test)[-_]?(?:token|id|slug|uuid|key)|x{3,})$/i;
+const STAND_IN_SEGMENT = /^(?:\[.+\]|\{.+\}|\$\{.+\}|<.+>|:[a-z_]\w*|placeholder|(?:your|sample|example|dummy|fake|mock|placeholder)(?:[-_][a-z0-9]+)*[-_]?(?:token|id|slug|uuid|key)(?:[-_]?\d+)?|test[-_]?token(?:[-_]?\d+)?|x{3,})$/i;
+/** An act Step that opens a route. Others may name one as text: "Click the row labelled /projects/:id". */
+const OPENS_ROUTE = /^\s*(?:open|navigate|go|visit|load|browse)\b/i;
 
 /** The first path in the text with a stand-in segment. Opening it shows an error page, which is no finding about the change. */
 export function standInRoute(value: string): string | undefined {
-  return (value.match(/(?:^|(?<=[\s'"`(]))\/[^\s'"`)]+/g) ?? []).find((path) =>
-    path.split(/[?#]/)[0]!.replace(/[.,;]+$/, '').split('/').some((segment) => STAND_IN_SEGMENT.test(segment)));
+  return (value.slice(0, 2000).match(/(?:^|(?<=[\s'"`(]))\/[^\s'"`)]+/g) ?? []).find((path) =>
+    path.replace(/%5B/gi, '[').replace(/%5D/gi, ']').replace(/%7B/gi, '{').replace(/%7D/gi, '}')
+      .split(/[/?#&=]/).some((part) => STAND_IN_SEGMENT.test(part.replace(/[.,;:]+$/, ''))));
 }
 
+/** Validates a proposal against the plan's own inputs. Returns the state and every issue found. */
 export function validatePlan(input: PlanPrCheckInput, proposal: PlanProposal | null): { state: PlanState; issues: string[] } {
   const issues: string[] = [];
   const reject = (m: string) => issues.push(`REJECT: ${m}`);
@@ -358,7 +361,7 @@ export function validatePlan(input: PlanPrCheckInput, proposal: PlanProposal | n
         }
       });
       steps.forEach((s, j) => {
-        const path = s?.type === 'act' && text(s.instruction) ? standInRoute(s.instruction) : undefined;
+        const path = s?.type === 'act' && text(s.instruction) && OPENS_ROUTE.test(s.instruction) ? standInRoute(s.instruction) : undefined;
         if (path) reject(`${at}.steps[${j}] opens ${path}, which names no real record`);
       });
       if (!steps.some((s) => s?.type === 'assert')) reject(`${at} authored Test asserts nothing`);
