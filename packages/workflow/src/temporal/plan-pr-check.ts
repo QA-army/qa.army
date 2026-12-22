@@ -257,7 +257,7 @@ export const PLANNING_POLICY = [
   '- Authored Steps (mode "author") use only act, assert and screenshot, one action or assertion each, describing visible controls, never selectors. Include at least one assert Step whose expected value would differ between the base and the head, and set distinguishingStep to its index in steps: the check runs the Test on the head and the base and accepts it only when that Step passes on the head and fails on the base. A login Step cannot run on this lane: put sign-in in startingState and testData with who sets it up and how.',
   '- The distinguishing assert must hold under the lane\'s default conditions (a fresh Chromium profile with default permissions, no browser overrides). A conditional assertion ("if X, verify Y") that also passes on the base does not distinguish anything. When a changed branch cannot be reached on the lane, assert another observable effect of the same change that can, and name the unreachable branch in limitations.',
   '- When you reuse a saved Step, copy its instruction and set reusedFrom to its Test and Step IDs.',
-  '- Never invent test data (a placeholder token, ID or URL) to reach a state that needs a real record. Name the real record, the state it needs, and who creates it with which operation.',
+  '- Never invent test data (a placeholder token, ID or URL) to reach a state that needs a real record. Name the real record, the state it needs, and who creates it with which operation. When the changed page opens only from a real link you do not have, cover what is reachable without it and name the rest in limitations.',
   '- Steps are unconditional. Do not write "if X is visible, do Y"; the starting state guarantees what the Test needs, and a missing prerequisite is a setup failure, not a skipped Step.',
   '- testData: name each record or value and the state it needs; setup.owner says who creates it (the Test, a setup step, or a named operator) and setup.how says how. Never include passwords, tokens or signed URLs.',
   '- changeEvidence: name the changed file(s) and the changed lines\' effect the Dynamic item exercises.',
@@ -284,6 +284,18 @@ const CONDITIONAL = /^\s*(if|when|unless|in case)\b/i;
 const VAGUE = /^\s*(verify|check|ensure)\s+(it|that it|everything|the page)\s+(works|is fine|loads)\.?\s*$/i;
 
 /** Validates a proposal against the plan's own inputs. Returns the state and every issue found. */
+/**
+ * A route segment that stands in for a real token or ID: a template ([token], {id}, <id>, :id) or a filler word.
+ * hermes/plan-pr-check.py holds the same rule. A deliberately invalid value ("/share/invalid") is allowed.
+ */
+const STAND_IN_SEGMENT = /^(?:\[.+\]|\{.+\}|\$\{.+\}|<.+>|:[a-z_]\w*|(?:.+[-_])?placeholder(?:[-_].+)?|(?:your|my|some|sample|example|dummy|fake|mock|test)[-_]?(?:token|id|slug|uuid|key)|x{3,})$/i;
+
+/** The first path in the text with a stand-in segment. Opening it shows an error page, which is no finding about the change. */
+export function standInRoute(value: string): string | undefined {
+  return (value.match(/(?:^|(?<=[\s'"`(]))\/[^\s'"`)]+/g) ?? []).find((path) =>
+    path.split(/[?#]/)[0]!.replace(/[.,;]+$/, '').split('/').some((segment) => STAND_IN_SEGMENT.test(segment)));
+}
+
 export function validatePlan(input: PlanPrCheckInput, proposal: PlanProposal | null): { state: PlanState; issues: string[] } {
   const issues: string[] = [];
   const reject = (m: string) => issues.push(`REJECT: ${m}`);
@@ -345,6 +357,10 @@ export function validatePlan(input: PlanPrCheckInput, proposal: PlanProposal | n
           if (!src || !src.steps.some((x) => x.id === s.reusedFrom!.stepId)) reject(`${at}.steps[${j}] reuses ${s.reusedFrom.testId}/${s.reusedFrom.stepId}, which is not an authorized Step`);
         }
       });
+      steps.forEach((s, j) => {
+        const path = s?.type === 'act' && text(s.instruction) ? standInRoute(s.instruction) : undefined;
+        if (path) reject(`${at}.steps[${j}] opens ${path}, which names no real record`);
+      });
       if (!steps.some((s) => s?.type === 'assert')) reject(`${at} authored Test asserts nothing`);
       const k = d.distinguishingStep;
       if (!Number.isInteger(k) || k! < 0 || k! >= steps.length || steps[k!]?.type !== 'assert') reject(`${at} distinguishingStep must index an assert Step of the authored Test`);
@@ -357,6 +373,8 @@ export function validatePlan(input: PlanPrCheckInput, proposal: PlanProposal | n
         if (ex.startRoute !== undefined) {
           if (!text(ex.startRoute) || ABSOLUTE_URL.test(ex.startRoute) || !ex.startRoute.trim().startsWith('/')) {
             reject(`${at} explore startRoute must be a relative path starting with /`);
+          } else if (standInRoute(ex.startRoute.trim())) {
+            reject(`${at} explore startRoute ${ex.startRoute.trim()} names no real record`);
           }
         }
         if (!Array.isArray(ex.acceptanceCriteria) || ex.acceptanceCriteria.length === 0 || ex.acceptanceCriteria.some((c) => !text(c))) {

@@ -94,6 +94,21 @@ def contract():
                                       "requestBody": {"required": True, "content": {"application/json": {"schema": PROPOSAL}}}}}}}
 
 
+# A route segment that stands in for a real token or ID: a template ([token], {id}, <id>, :id) or a filler word.
+# plan-pr-check.ts holds the same rule (STAND_IN_SEGMENT); a deliberately invalid value ("/share/invalid") is allowed.
+STAND_IN_SEGMENT = re.compile(
+    r"\[.+\]|\{.+\}|\$\{.+\}|<.+>|:[a-z_]\w*|(?:.+[-_])?placeholder(?:[-_].+)?"
+    r"|(?:your|my|some|sample|example|dummy|fake|mock|test)[-_]?(?:token|id|slug|uuid|key)|x{3,}", re.I)
+
+
+def stand_in_route(text):
+    """The first path in the text with a stand-in segment, or None."""
+    for path in re.findall(r"(?:^|(?<=[\s'\"`(]))/[^\s'\"`)]+", text if isinstance(text, str) else ""):
+        if any(STAND_IN_SEGMENT.fullmatch(s) for s in re.split(r"[?#]", path)[0].rstrip(".,;").split("/")):
+            return path
+    return None
+
+
 class Projection:
     """The job-authorized API: serves only this job's records; keeps the first proposal."""
 
@@ -106,7 +121,7 @@ class Projection:
         self.refused = 0
 
     def reference_issues(self, body):
-        """Exact references only (Test IDs, revisions, Step IDs, the cap), so the Soldier can fix a copy slip
+        """Exact references only (Test IDs, revisions, Step IDs, the cap, routes that name no real page), so the Soldier can fix a copy slip
         before the proposal is kept. plan-pr-check.ts validates the whole proposal again; this decides nothing."""
         issues, tests = [], self.tests
         def ref(at, test_id, revision=None, step_id=None):
@@ -126,6 +141,16 @@ class Projection:
                 continue
             if d.get("mode") == "cite" and isinstance(d.get("cite"), dict):
                 ref(f"dynamic[{i}].cite", d["cite"].get("testId"), d["cite"].get("revision"), d["cite"].get("stepId"))
+            opened = [(f"dynamic[{i}].explore.startRoute", (d.get("explore") or {}).get("startRoute"))] if d.get("mode") == "explore" else []
+            if d.get("mode") == "author":
+                opened = [(f"dynamic[{i}].steps[{j}]", st.get("instruction")) for j, st in
+                          enumerate((d.get("test") or {}).get("steps") or []) if isinstance(st, dict) and st.get("type") == "act"]
+            for at, text in opened:
+                path = stand_in_route(text)
+                if path:
+                    issues.append(f"{at}: {path} names no real record. Start from a page that exists and reach the record "
+                                  "through the UI, or cover only the invalid-link state with a path such as /share/invalid, "
+                                  "and name the missing record in limitations")
             for j, st in enumerate(((d.get("test") or {}).get("steps") or []) if d.get("mode") == "author" else []):
                 if isinstance(st, dict) and isinstance(st.get("reusedFrom"), dict):
                     ref(f"dynamic[{i}].steps[{j}].reusedFrom", st["reusedFrom"].get("testId"), None, st["reusedFrom"].get("stepId"))
