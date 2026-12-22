@@ -40,7 +40,7 @@ import { webViewportEnv } from '../web-viewport.ts';
 import type { TestUser } from './device-engine.ts';
 import { LIVE_SUBSTEP_PREFIX, parseLiveSubstepLine, type ExploreSubstepEvent } from './explore-engine.ts';
 import { classifyModelInfrastructureError } from './model-errors.ts';
-import { classify, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
+import { classify, isRunnerTimeout, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
 import { scrubText, secretPatterns } from './substeps.ts';
 import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
 
@@ -394,7 +394,7 @@ export function classifyE2eStepFailure(input: {
   if (POLICY_CODE_RE.test(code)) {
     return { status: 'BLOCKED', failureCode: 'POLICY_DENIED', ...(message ? { reason: message } : {}) };
   }
-  if (TIMEOUT_CODE_RE.test(code) || input.reportStatus === 'timed-out') {
+  if (TIMEOUT_CODE_RE.test(code) || input.reportStatus === 'timed-out' || isRunnerTimeout({ code, message })) {
     return { status: 'BLOCKED', failureCode: 'STEP_TIMEOUT', ...(message ? { reason: message } : {}) };
   }
   if (NOT_ACTIONABLE_CODE_RE.test(code) || input.reportStatus === 'blocked' || input.verdict === 'BLOCKED') {

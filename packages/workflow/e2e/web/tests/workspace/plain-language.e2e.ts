@@ -59,13 +59,20 @@ function outcome(step: PlainStep): string {
 
 /**
  * A claim holds once the screen settles: waitFor judges again each time the screen changes, for up to
- * 45 s, and a final assert turns its timeout into the verdict (e2e/mobile's settled(), unchanged).
+ * 45 s, and a final assert turns its timeout into the verdict (e2e/mobile's settled()). On a slow page the
+ * deadline can land inside a screen read, which e2e reports as ACTION_FAILED "operation timed out" instead
+ * of STEP_TIMEOUT. That is the same ending, so it gets the same final assert.
  */
+function isWaitTimeout(err: unknown): boolean {
+  const e = err as { code?: string; message?: string };
+  return e?.code === 'STEP_TIMEOUT' || (e?.code === 'ACTION_FAILED' && /^\s*operation timed out\.?\s*$/i.test(e.message ?? ''));
+}
+
 async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode): Promise<void> {
   try {
     await agent.waitFor(condition, { timeout: Number(process.env.QAARMY_SETTLE_MS ?? 45_000), vision });
   } catch (err) {
-    if ((err as { code?: string }).code !== 'STEP_TIMEOUT') throw err;
+    if (!isWaitTimeout(err)) throw err;
     await agent.assert(condition, { vision });
   }
 }

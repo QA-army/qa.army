@@ -232,6 +232,19 @@ export function parseReport(text: string): Report | null {
 /** The run's agent ran out of time on a step: e2e words it "agent.act exceeded its 300000 ms timeout". */
 const STEP_TIMEOUT = /\bexceeded its \d+ ?ms timeout\b/i;
 /**
+ * A screen read or browser operation ran out of time inside a step. e2e reports it as ACTION_FAILED,
+ * category "test", with exactly these words. Nothing judged the app, so it is no verdict either. The match is
+ * the whole message: an assertion that quotes "Request timed out" from the app stays an assertion.
+ */
+const OPERATION_TIMEOUT = /^\s*operation timed out\.?\s*$/i;
+
+/** Whether a step error is the runner running out of time, not an evaluated assertion about the app. */
+export function isRunnerTimeout(error: { readonly code?: string | null; readonly message?: string | null } | null | undefined): boolean {
+  if (!error || (error.code ?? '').trim().toUpperCase() === 'ASSERTION_FAILED') return false;
+  const message = error.message ?? '';
+  return STEP_TIMEOUT.test(message) || OPERATION_TIMEOUT.test(message);
+}
+/**
  * No phone session opened: BrowserStack had no parallel free (the relay's 503, after it waited), or
  * its answer had no session (e2e words it "create-session response missed sessionId"). Never the
  * app's failure, whatever category the report gives it, and another attempt may get a phone.
@@ -306,7 +319,7 @@ export function classify(report: Report): Classified {
   // about the app: the agent never reached a judgement. It is no verdict (Grey), never FAILED, so a
   // timeout can't be read as a bug reproduced or a regression. The report files it as a test failure,
   // so it is caught here by its message.
-  if (result.status !== 'passed' && result.status !== 'flaky' && error && STEP_TIMEOUT.test(error.message)) {
+  if (result.status !== 'passed' && result.status !== 'flaky' && error && isRunnerTimeout(error)) {
     return withRecord({ kind: 'error', code: 'E2E_STEP_TIMEOUT', message: error.message, retryable: true });
   }
 
