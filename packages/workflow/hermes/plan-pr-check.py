@@ -94,6 +94,26 @@ def contract():
                                       "requestBody": {"required": True, "content": {"application/json": {"schema": PROPOSAL}}}}}}}
 
 
+# A route segment or query value that stands in for a real token or ID: a template ([token], {id}, <id>, :id) or a
+# filler word. plan-pr-check.ts holds the same rule; a deliberately invalid value ("/share/invalid") is allowed.
+STAND_IN_SEGMENT = re.compile(
+    r"\[.+\]|\{.+\}|\$\{.+\}|<.+>|:[a-z_]\w*|placeholder"
+    r"|(?:your|sample|example|dummy|fake|mock|placeholder)(?:[-_][a-z0-9]+)*[-_]?(?:token|id|slug|uuid|key)(?:[-_]?\d+)?"
+    r"|test[-_]?token(?:[-_]?\d+)?|x{3,}", re.I | re.A)
+# An act Step that opens a route. Others may name one as text: "Click the row labelled /projects/:id".
+OPENS_ROUTE = re.compile(r"\s*(?:open|navigate|go|visit|load|browse)\b", re.I)
+ENCODED_BRACKETS = {"5b": "[", "5d": "]", "7b": "{", "7d": "}"}
+
+
+def stand_in_route(text):
+    """The first path in the text with a stand-in segment, or None."""
+    for path in re.findall(r"(?:^|(?<=[\s'\"`(]))/[^\s'\"`)]+", text[:2000] if isinstance(text, str) else ""):
+        plain = re.sub(r"%(5b|5d|7b|7d)", lambda m: ENCODED_BRACKETS[m.group(1).lower()], path, flags=re.I)
+        if any(STAND_IN_SEGMENT.fullmatch(part.rstrip(".,;:")) for part in re.split(r"[/?#&=]", plain)):
+            return path
+    return None
+
+
 class Projection:
     """The job-authorized API: serves only this job's records; keeps the first proposal."""
 
@@ -106,7 +126,7 @@ class Projection:
         self.refused = 0
 
     def reference_issues(self, body):
-        """Exact references only (Test IDs, revisions, Step IDs, the cap), so the Soldier can fix a copy slip
+        """Exact references only (Test IDs, revisions, Step IDs, the cap, routes that name no real page), so the Soldier can fix a copy slip
         before the proposal is kept. plan-pr-check.ts validates the whole proposal again; this decides nothing."""
         issues, tests = [], self.tests
         def ref(at, test_id, revision=None, step_id=None):
@@ -126,6 +146,16 @@ class Projection:
                 continue
             if d.get("mode") == "cite" and isinstance(d.get("cite"), dict):
                 ref(f"dynamic[{i}].cite", d["cite"].get("testId"), d["cite"].get("revision"), d["cite"].get("stepId"))
+            opened = [(f"dynamic[{i}].explore.startRoute", (d.get("explore") or {}).get("startRoute"))] if d.get("mode") == "explore" else []
+            if d.get("mode") == "author":
+                opened = [(f"dynamic[{i}].steps[{j}]", st.get("instruction")) for j, st in
+                          enumerate((d.get("test") or {}).get("steps") or []) if isinstance(st, dict) and st.get("type") == "act" and OPENS_ROUTE.match(str(st.get("instruction") or ""))]
+            for at, text in opened:
+                path = stand_in_route(text)
+                if path:
+                    issues.append(f"{at}: {path} names no real record. Start from a page that exists and reach the record "
+                                  "through the UI, or cover only the invalid-link state with a path such as /share/invalid, "
+                                  "and name the missing record in limitations")
             for j, st in enumerate(((d.get("test") or {}).get("steps") or []) if d.get("mode") == "author" else []):
                 if isinstance(st, dict) and isinstance(st.get("reusedFrom"), dict):
                     ref(f"dynamic[{i}].steps[{j}].reusedFrom", st["reusedFrom"].get("testId"), None, st["reusedFrom"].get("stepId"))

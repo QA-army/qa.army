@@ -314,6 +314,7 @@ export class MidsceneDeviceEngine implements Engine {
     const stepPngBuffers: Buffer[] = [];
     const storedSteps: StoredStep[] = [];
     let haltedFailure: string | null = null;
+    let haltedVerdict: 'FAILED' | 'BLOCKED' = 'FAILED';
     const runStartMs = Date.now();
     const consoleLines: string[] = [];
     const networkLines: string[] = [];
@@ -669,9 +670,12 @@ export class MidsceneDeviceEngine implements Engine {
               retryable: true,
             });
           }
-          status = 'FAILED';
+          // The step could not be carried out: replanning budget, a timeout, nothing to act on. No assertion was
+          // evaluated, so the Run is BLOCKED, as MidsceneStepRunner reports it. Only a judged assertion is FAILED.
+          status = 'ERROR';
           stoppedExecution = true;
           haltedFailure = reason;
+          haltedVerdict = 'BLOCKED';
           summary = reason;
         }
 
@@ -728,7 +732,7 @@ export class MidsceneDeviceEngine implements Engine {
       );
 
       await context.record?.({ facts: facts(modelCalls) });
-      const verdict = haltedFailure ? 'FAILED' : 'PASS';
+      const verdict = haltedFailure ? haltedVerdict : 'PASS';
       const stepResults: StepResult[] = toStepResults(storedSteps, haltedFailure);
       for (const stepResult of stepResults) await context.onStepResult(stepResult);
 

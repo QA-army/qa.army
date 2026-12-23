@@ -182,7 +182,7 @@ const relativeTo = (zero: number | null, at: number | null) => (zero === null ||
 const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
 
 function failureText(step: StoredStep, failure: string | null): string {
-  if (step.status === 'ERROR') return 'The engine reported a status for this step that this reader does not know.';
+  if (step.status === 'ERROR') return failure || step.summary || 'The engine reported a status for this step that this reader does not know.';
   return failure || 'The engine reported this step as failed.';
 }
 

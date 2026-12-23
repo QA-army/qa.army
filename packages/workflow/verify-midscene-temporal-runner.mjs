@@ -244,8 +244,10 @@ test('MidsceneDeviceEngine fails on product failure, scrubs secrets, skips remai
       onStepResult: async () => {},
     });
 
-    assert.equal(res.output.result, 'FAILED');
+    // Nothing evaluated the app, so there is no FAILED verdict, and the step keeps its (redacted) reason.
+    assert.equal(res.output.result, 'BLOCKED');
     assert.equal(res.stepResults[0].status, 'failed');
+    assert.match(JSON.stringify(res.stepResults[0].error), /Could not find button for \[REDACTED\]/);
     assert.equal(res.stepResults[1].status, 'skipped');
     assert.ok(!JSON.stringify(res).includes('SuperSecretPassword!9'));
     assert.ok(JSON.stringify(res).includes('[REDACTED]'));
