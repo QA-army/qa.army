@@ -68,90 +68,53 @@
 
 ## Try locally (no account, no API key)
 
-### 1. Docker-free receipt verification fixture (Node.js 24.8+ & Git)
+Requires **Git**, **Node.js 24.8+**, and **Docker** (Engine 27+ or Desktop with Compose 2.24+).
 
-Verify a committed Run receipt and confirm tampering is rejected:
+### 1. Boot the stack and run your first browser test
 
 ```sh
 git clone https://github.com/QA-army/qa.army.git
 cd qa.army
 npm ci
-npm run verify:receipt
-```
-
-Measured on macOS 27.0 (`arm64`, Node `v26.8.1`, warm `~/.npm` cache): `git clone` `1.48 s`, `npm ci` `5.08 s`, `npm run verify:receipt` `1.22 s` (`7.78 s` total). This is a Docker-free fixture check, not a live browser run.
-
-Expected output:
-
-```text
-Offline receipt CLI accepted the bound candidate and rejected missing, additional, tampered, symlinked and wrong-candidate evidence.
-Installed hosted verifier authenticated the signed fixture, retained its failed verdict, and rejected invalid inputs and changed evidence.
-```
-
-Example 1-byte tamper rejection on `packages/contracts/examples/evidence/observation.txt` (`byte[0] 0x41 -> 0x40`):
-
-```text
-Hash or size mismatch for observation.txt
-```
-
-Trust boundary: `qa-army-verify-receipt` checks SHA-256 artifact integrity and candidate binding (`"producerAuthenticated": false`). It does not authenticate who ran the browser unless paired with a trusted signature or attestation.
-
-### 2. Full self-hosted stack with Docker Compose (Docker Engine 27+ / Desktop + Compose 2.24+)
-
-```sh
 docker compose up -d --build --wait
 QA_ARMY_OUT=first-run npm run quickstart
 ```
 
-Open `http://127.0.0.1:4300` (Workspace UI), `http://127.0.0.1:4400` (API OpenAPI), or `http://127.0.0.1:8233` (Temporal UI).
+Open `http://127.0.0.1:4300` (Workspace UI), `http://127.0.0.1:4400` (API / OpenAPI), or `http://127.0.0.1:8233` (Temporal UI).
 
-Verify the downloaded Run receipt and evidence offline:
+### 2. Verify the Run receipt offline
 
 ```sh
-CANDIDATE_SHA=$(git rev-parse HEAD)
-CANDIDATE_DIGEST=$(shasum -a 256 docs/quickstart/sample-app/index.html | cut -d' ' -f1)
 ./node_modules/.bin/qa-army-verify-receipt \
   --receipt first-run/receipt.json \
   --evidence first-run/evidence \
-  --revision "$CANDIDATE_SHA" \
-  --artifact-digest "$CANDIDATE_DIGEST"
+  --revision "$(git rev-parse HEAD)" \
+  --artifact-digest "$(shasum -a 256 docs/quickstart/sample-app/index.html | cut -d' ' -f1)"
 ```
 
-Flipping 1 bit in a copy of `first-run/evidence/step-1-screenshot.png` (`byte[-1] 0x82 -> 0x83`) exits `1` with:
+Changing even 1 byte in `first-run/evidence/` fails verification with exit code `1`.
 
-```text
-Hash or size mismatch for step-1-screenshot.png
-```
-
-Trigger an intentional failure (`?break=1`) and verify the failed Run receipt offline:
+To trigger an intentional failure (`?break=1`), capture the failure screenshot and WebM replay, and verify the failed receipt:
 
 ```sh
 QA_ARMY_BREAK=1 QA_ARMY_OUT=broken-run npm run quickstart
 ```
 
-You can also open `http://127.0.0.1:4301/?break=1` directly or click **Simulate failure (?break=1)** on the sample checklist page. `npm run quickstart` exits `1` with `verdict: "failed"`, captures the failure screenshot and replay, and saves a receipt that still verifies offline with `qa-army-verify-receipt`.
-
-Measured timings:
-
-- **macOS `arm64` (Docker Desktop 4.47.0, cached base images + BuildKit cache, cold npm cache):** `git clone` `1.41 s`, `npm ci` `8.34 s`, `docker compose up -d --build --wait` `21.64 s`, passing `first-run` `2.37 s` (`33.77 s` total); `?break=1` failing Run `5.25 s`; `docker compose restart` + `--wait` `7.83 s` with byte-identical receipt.
-- **Linux CI runners (GitHub Actions on commit `8d3299b`, separate from local runs):** `npm ci` + `docker compose up -d --build --wait` + `first-run` took `106 s` on `amd64` (`13 s` + `91 s` + `2.0 s`) and `81 s` on `arm64` (`7 s` + `73 s` + `1.0 s`). The full CI qualification step (tamper checks, restart, 5 down/up cycles, and parallel Runs) took `482 s` on `amd64` and `431 s` on `arm64`.
-
-### Troubleshooting & teardown
-
-- If `docker compose` fails to connect, verify Docker Desktop or Docker Engine is running (`docker info`).
-- If ports `4300`, `4301`, `4400`, or `8233` are busy, override `QA_ARMY_UI_PORT`, `QA_ARMY_SAMPLE_PORT`, `QA_ARMY_API_PORT`, and `QA_ARMY_TEMPORAL_UI_PORT` in `.env`.
-- Tear down cleanly and remove local Postgres volumes:
+### No Docker? Run the offline receipt check only
 
 ```sh
-docker compose down -v
+git clone https://github.com/QA-army/qa.army.git && cd qa.army
+npm ci
+npm run verify:receipt
 ```
 
-### Optional model keys & managed Cloud (not required for quickstart)
+### Teardown & next steps
 
-- **BYO model keys:** required only for plain-language planning or Midscene vision steps (`docs/midscene.md`).
-- **QA.army Cloud (optional):** managed hosting at [app.qa.army](https://app.qa.army) with GitHub PR gates.
+- Stop containers and remove local Postgres volumes with `docker compose down -v`.
+- If ports `4300`, `4301`, `4400`, or `8233` are busy, override `QA_ARMY_UI_PORT`, `QA_ARMY_SAMPLE_PORT`, `QA_ARMY_API_PORT`, or `QA_ARMY_TEMPORAL_UI_PORT` in `.env`.
+- Model keys are optional. Add your own LLM or vision keys only for plain-language planning or Midscene vision steps ([`docs/midscene.md`](docs/midscene.md)), or use [QA.army Cloud](https://app.qa.army) for managed runs and GitHub PR checks.
 
-For custom ports, mobile device routing, test accounts, and full Compose proof checks, see [docs.qa.army](https://docs.qa.army), [docs/configuration.md](docs/configuration.md), [docs/devices.md](docs/devices.md), [docs/midscene.md](docs/midscene.md), [docs/test-accounts.md](docs/test-accounts.md), and [docs/verification.md](docs/verification.md).
+Guides: [docs.qa.army](https://docs.qa.army) · [Configuration](docs/configuration.md) · [Devices](docs/devices.md) · [Test Accounts](docs/test-accounts.md) · [Verification](docs/verification.md)
 
 <br />
 
@@ -215,7 +178,7 @@ https://github.com/user-attachments/assets/bb749132-b69f-4361-a49c-48ae956f197c
 
 ## Quick Start
 
-See [Try locally (no account, no API key)](#try-locally-no-account-no-api-key) above for the Docker-free receipt fixture check, full Docker Compose stack setup, offline verification command, troubleshooting, and teardown.
+See [Try locally (no account, no API key)](#try-locally-no-account-no-api-key) above.
 
 <details id="test-this-diff-from-your-coding-agent">
 <summary><strong>Connect your coding agent ("test this diff" via local CLI / stdio MCP)</strong></summary>
