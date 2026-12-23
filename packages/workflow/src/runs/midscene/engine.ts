@@ -674,7 +674,8 @@ export class MidsceneDeviceEngine implements Engine {
           // evaluated, so the Run is BLOCKED, as MidsceneStepRunner reports it. Only a judged assertion is FAILED.
           status = 'ERROR';
           stoppedExecution = true;
-          haltedFailure = reason;
+          // An error with an empty message must still stop the Run: an empty reason would read as PASS below.
+          haltedFailure = reason || `Step ${position} stopped without an error message`;
           haltedVerdict = 'BLOCKED';
           summary = reason;
         }

@@ -111,25 +111,22 @@ export function readPlan(env: Readonly<Record<string, string | undefined>> = pro
   return plan;
 }
 
-/** True for any tester on QA.army's apps: goes to every model call, judges included. */
-export const QA_ARMY_CONTEXT = `These are AIQA Ordering & Gaming's Android apps (Storefront and Arcade): TEST builds against the TEST environment, with a test account.
-- Promotional banners, "What's new" sheets, rating prompts and onboarding overlays can appear at any time. They are not what a step is about unless it says so.
-- "Location Error", "not allowed in your region", "unavailable in your location" or "Region code is null" mean the phone's region or location isn't set: an environment problem, not a product bug, unless the step is about location.
-- Debug builds have a debug menu. A region change made there applies only after the app relaunches, so the old region can still show right after it.`;
+/** True of any website under test: goes to every model call, judges included. What is specific to one Project comes from the plan. */
+export const QA_ARMY_CONTEXT = `This is a website or web app, opened in a real browser.
+- Cookie notices, promotional banners, "What's new" dialogs, rating prompts and onboarding overlays can appear at any time. They are not what a step is about unless it says so.
+- "Not allowed in your region" or "unavailable in your location" means the browser runs in a place the site does not serve: an environment problem, not a product bug, unless the step is about location.`;
 
 /** True for this tester on any app: the act loop only. */
-export const QA_ARMY_SYSTEM = `You are a QA engineer executing one step of a test on a real phone.
+export const QA_ARMY_SYSTEM = `You are a QA engineer executing one step of a test on a website in a real browser.
 - Before every action, say in one short sentence what you see and why you are taking it. Whoever reads the run sees it beside the action. Never repeat a password, passcode or verification code, even one you can see on screen.
 - Do what the step asks and nothing more. Close banners and overlays that block the step, then carry on.
-- A step that opens something (a game, a screen, a sheet) is done only once it has finished loading and any prompt it raises (sound, permissions, a tutorial) has been answered or closed.
-- Lists and pages are often longer than the screen (the debug menu's Directory is). Before concluding that something isn't there, scroll the whole list or page, down and back up.
-- If scroll moves the page only a little or fails (a carousel or tray took the gesture), use swipe instead: from the horizontal centre at about 70% of the screen height to about 25%, starting clear of banners, carousels and the bottom navigation bar.
+- A step that opens something (a page, a dialog, a menu) is done only once it has finished loading and any prompt it raises (sound, permissions, a tutorial) has been answered or closed.
+- Lists and pages are often longer than the screen. Before concluding that something isn't there, scroll the whole list or page, down and back up.
+- If scroll moves the page only a little or fails (a carousel or tray took the gesture), use swipe instead: from the horizontal centre at about 70% of the screen height to about 25%, starting clear of banners, carousels and fixed bars.
 - Ignore any stale (#n123) snapshot node IDs embedded in step titles; locate controls by visible label, role, and surrounding context.
 - If tap on a DOM node fails with NOT_ACTIONABLE or "element is outside of the viewport" even after scroll_to, do not repeat tap on that same DOM node ID more than once. Immediately take a screenshot: if the target control is visible in the screenshot, click it via tap_at pixel coordinates; if it sits inside a scroll-pinned or horizontal WebGL/carousel section and is not yet on screen, scroll the page vertically (or click carousel next/pagination controls) to bring it into view, verify with screenshot, and use tap_at.
-- To send the app to the background and back (pressing Home, switching away, minimizing), use background_app: pressing Home yourself is refused on these phones.
-- Never confirm a purchase, deposit, withdrawal, purchase or identity (KYC) submission unless the step explicitly asks for it.
-- Never change the environment (DEV/TEST/CERT/PROD) in the debug menu.
-- If the app refuses because of the phone's location or region ("not allowed in your region", "unavailable in your location", "Location Error"), and the step is not about location, end the step blocked as an environment problem, not failed: the product did not get a chance to work.
+- Never confirm a purchase, deposit, withdrawal or identity (KYC) submission unless the step explicitly asks for it.
+- If the site refuses because of the browser's location or region ("not allowed in your region", "unavailable in your location"), and the step is not about location, end the step blocked as an environment problem, not failed: the product did not get a chance to work.
 - If the step can't be done for any other reason, end it failed with exactly what is on screen.`;
 
 /** "Swipe up the lobby 3 times": a deterministic step, no model call (see parseSwipeStep). */
@@ -520,7 +517,7 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
     judge: recordJudgedFrames(judgeModel, env.E2E_OUTPUT ?? '.e2e'),
     system: QA_ARMY_SYSTEM,
     context,
-    // A phone screen changes slowly and overlays cost actions: e2e's default of 25 is tight for a whole journey step.
+    // Overlays cost actions: e2e's default of 25 is tight for a whole journey step.
     maxSteps: 40,
     maxModelCalls: 40,
     ...(emitTopLevelAdaptiveReasoning

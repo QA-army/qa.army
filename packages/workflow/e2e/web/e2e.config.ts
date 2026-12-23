@@ -1,6 +1,6 @@
 // The Web lane: a saved Web Test's plain-language steps in Chromium against the run's target URL
-// (the PR preview), each step done or judged by the reference agent (lib/agent.ts, verbatim from the
-// reference e2e/mobile). The reference worker's E2eDeviceEngine runs this project exactly as it runs
+// (the PR preview), each step done or judged by the reference agent (lib/agent.ts, copied from the
+// reference e2e/mobile except for its two prompts, which describe a website). The reference worker's E2eDeviceEngine runs this project exactly as it runs
 // e2e/mobile: `npx e2e run --target <farm target> ... tests/workspace/plain-language.e2e.ts`, with the
 // plan in QAARMY_PLAN_FILE and the output in E2E_OUTPUT. The local Chromium farm
 // (src/devices/local-chromium/farm.ts) names the target and sets QAARMY_TARGET_URL.
