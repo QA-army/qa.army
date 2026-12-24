@@ -488,7 +488,7 @@ export function createPlanPrCheckActivity(deps: PlanPrCheckDeps) {
       const finishedAt = now().toISOString();
       const pinnedSha = sha256(content);
       const skill: SkillReceipt = { name: result.skill.name, revision, blob, sha256: pinnedSha, loadedSha256: result.skill.rawSha256, loader: result.skill.loader, promptSha256: result.skill.promptSha256 };
-      const p = rt.pricePerMTok ?? { input: 3, output: 15 };
+      const p = rt.pricePerMTok ?? { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
       const u = result.usage;
       const costUsd = Number(((u.input_tokens * p.input + u.output_tokens * p.output + u.cache_read_tokens * (p.cacheRead ?? p.input) + u.cache_write_tokens * (p.cacheWrite ?? p.input)) / 1e6).toFixed(4));
       const { state, issues } = validatePlan(input, result.proposal);
