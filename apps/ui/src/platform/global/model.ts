@@ -42,7 +42,7 @@ export const STATUS_LABEL: Readonly<Record<RunStatus, string>> = {
 /** In the order the summary shows them. */
 export const TONES: readonly { tone: Tone; label: string; meaning: string }[] = [
   { tone: "green", label: "Green", meaning: "Passed on a real device against the real TEST backend." },
-  { tone: "amber", label: "Amber", meaning: "Passed on weaker evidence: Kape mocks, an emulator, or a retry." },
+  { tone: "amber", label: "Amber", meaning: "Passed on weaker evidence: Kape mocks, an emulator, or only on a rerun." },
   { tone: "red", label: "Red", meaning: "Failed: the product did the wrong thing." },
   { tone: "grey", label: "Grey", meaning: "No verdict: the test could not run." },
   { tone: "progress", label: "In progress", meaning: "Queued, provisioning a device, or running." },

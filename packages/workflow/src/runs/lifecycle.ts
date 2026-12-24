@@ -3,7 +3,7 @@
 // facts a run ends with are the ones its engine recorded, wherever that happened.
 // LocalDispatcher keeps its own in-process copy of the same rules (dispatcher.ts).
 import type { StepResult, TestOutput } from '@qa-army-platform/contracts';
-import { stampRun } from '../status/run-status.ts';
+import { type Confirmation, stampRun } from '../status/run-status.ts';
 import type { PatchRunOptions, RunRecord, RunRecordPatch, Store } from '../store/store.ts';
 import { EngineError, type RunPatch } from './engine.ts';
 
@@ -12,10 +12,14 @@ export const UNLESS_CANCELLED: PatchRunOptions = { unlessStatus: ['cancelled'] }
 
 export type RunError = NonNullable<RunRecord['error']>;
 
-/** How a run ended: a verdict from its engine, or an error that left no verdict. */
-export type RunOutcome =
+/**
+ * How a run ended: a verdict from its engine, or an error that left no verdict. `confirmation` is set
+ * when the first execution FAILED, and says how its one rerun ended.
+ */
+export type RunOutcome = (
   | { kind: 'verdict'; output: TestOutput; stepResults: StepResult[] }
-  | { kind: 'error'; error: RunError };
+  | { kind: 'error'; error: RunError }
+) & { confirmation?: Confirmation };
 
 /** Moves a queued run to running. False when it's gone, already started or cancelled. */
 export async function markRunning(store: Store, teamId: string, id: string, now: Date): Promise<boolean> {
@@ -54,7 +58,7 @@ export async function finishRun(store: Store, teamId: string, id: string, outcom
     outcome.kind === 'verdict'
       ? { status: 'completed', output: outcome.output, stepResults: outcome.stepResults }
       : { status: 'failed', error: outcome.error };
-  const statusStamp = stampRun({ status: patch.status!, output: patch.output ?? null }, run.evidenceFacts ?? null);
+  const statusStamp = stampRun({ status: patch.status!, output: patch.output ?? null }, run.evidenceFacts ?? null, outcome.confirmation);
   const startedAt = run.startedAt ? Date.parse(run.startedAt) : now.getTime();
   const done = await store.patchRun(
     teamId,

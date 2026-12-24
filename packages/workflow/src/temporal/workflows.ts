@@ -3,7 +3,12 @@
 // with cleanup on every exit path. The workflow is generic: what a lane is, who the user is and
 // how a device is driven are all activities.
 // Rules it enforces (D16):
-// - A verdict ends the run. It is never retried and never rerun on another lane.
+// - A verdict ends the run, with one exception: a first FAILED is rerun once from the start, on the
+//   same lane with the same job, to tell a flaky test (it passes) from a real failure (it fails again).
+//   An evaluated FAILED step is never retried inside an execution, and never on another lane.
+// - A test that is not safe to repeat is not rerun: it stays FAILED, and the run says why.
+// - ERROR and BLOCKED are QA.army's own trouble, never a flake: they get no such rerun, and a rerun
+//   that ends in one is ERROR.
 // - Only infrastructure errors move on: another attempt in the lane, then the next lane.
 // - A run that can't run anywhere ends Grey, with the reason. Never a fake pass.
 // Workflow sandbox rules: no Node, no I/O, no clocks; activities are imported as types only.
@@ -20,6 +25,7 @@ import {
 import type { StepResult, TestOutput, TestStep } from '@qa-army-platform/contracts';
 import type { RunJob } from '../runs/engine.ts';
 import type { RunError, RunOutcome } from '../runs/lifecycle.ts';
+import type { Confirmation } from '../status/run-status.ts';
 import type { RunActivities } from './activities.ts';
 import {
   APP_MAP_PATCH,
@@ -27,6 +33,7 @@ import {
   DEVICE_LOGS_PATCH,
   DEVICE_QUEUE,
   ENGINE_FAILURE,
+  FLAKE_RERUN_PATCH,
   type FinalizedSessionArtifacts,
   INFRA_ATTEMPTS_PER_LANE,
   type Lane,
@@ -257,7 +264,7 @@ export async function testRunWorkflow(input: TestRunInput): Promise<void> {
         : input;
     const userRef = await users.provisionUser(provisionInput);
     leased = userRef !== null;
-    const outcome = await runLanes(input, plan.lanes, userRef, handoffResolution);
+    const outcome = await runConfirmed(input, plan.lanes, userRef, handoffResolution);
     // Before the manifest, so the preview is listed and checked like every other item. patched():
     // a run that began on a worker without this step replays without it.
     if (patched(RECORDING_PREVIEW_PATCH)) await previewRecording(ref);
@@ -727,7 +734,7 @@ async function runWebStepsOnSession(
           return { continued: true, winningRunner: initialRunner, finalSummary: attempt1 };
         }
 
-        // D16: an evaluated FAILED product assertion is NEVER retried and NEVER escalated.
+        // D16: an evaluated FAILED product assertion is NEVER retried and NEVER escalated on this session.
         if (attempt1.status === 'FAILED') {
           return { continued: false, winningRunner: initialRunner, finalSummary: attempt1 };
         }
@@ -893,17 +900,104 @@ async function runWebStepsOnSession(
   };
 }
 
-async function runLanes(
+/** Where a run's executions have got to: its attempts, every lane counted, and the lane now in use. */
+interface RunTrace {
+  /** The engine keeps this number with the attempt's steps. */
+  runAttempt: number;
+  lane: Lane | null;
+}
+
+/**
+ * Pure guard: why a failed test must not be run a second time, or null when it may be. A rerun only
+ * tells flaky from failed when nothing changed, so a test that changes what it tests is not repeated.
+ */
+export function rerunBlocker(job: RunJob, stepHandoff?: StepHandoffWorkflowResolution): string | null {
+  if (job.e2e) return 'a coded journey does not say whether its steps are safe to repeat';
+  if (job.disposableInbox) return 'its signup inbox belongs to one attempt';
+  if (stepHandoff?.mode === 'EXECUTED_SOURCE_PREFIX') return 'its starting state was made for one attempt';
+  for (const step of [...(job.setup ?? []), ...job.steps]) {
+    if (step.disabled) continue;
+    if (step.type === 'act' && MUTATING_ACT_VERB_RE.test(step.title)) return `the step "${step.title.slice(0, 120)}" changes data`;
+    if (step.type !== 'act' && step.type !== 'assert' && step.type !== 'screenshot' && step.type !== 'login') {
+      return `a ${step.type} step is not safe to repeat`;
+    }
+  }
+  return null;
+}
+
+/** What failed, in one line, from a FAILED verdict's own output. */
+function failureReason(output: TestOutput): string {
+  const text = output.issues?.[0]?.description || output.description || 'The test failed';
+  return text.split('\n', 1)[0]!.trim().slice(0, 300) || 'The test failed';
+}
+
+/**
+ * The run's outcome, with a first FAILED confirmed by one rerun: PASS makes the run FLAKY, FAILED
+ * keeps it FAILED, and a rerun with no verdict is QA.army's ERROR, not the product's.
+ */
+async function runConfirmed(
   input: TestRunInput,
   lanes: Lane[],
   userRef: string | null,
   stepHandoff?: StepHandoffWorkflowResolution,
 ): Promise<RunOutcome> {
   const ref = { teamId: input.teamId, runId: input.runId };
+  const trace: RunTrace = { runAttempt: 0, lane: null };
+  const first = await runLanes(input, lanes, userRef, stepHandoff, trace);
+  if (first.kind !== 'verdict' || first.output.result !== 'FAILED' || trace.lane === null) return first;
+  if (!patched(FLAKE_RERUN_PATCH)) return first;
+
+  const lane = trace.lane;
+  const reason = failureReason(first.output);
+  const confirmed = (rerun: Confirmation['rerun'], detail?: string): Confirmation => ({
+    first: 'FAILED',
+    rerun,
+    reason,
+    ...(detail ? { detail } : {}),
+  });
+  const blocker = rerunBlocker(input.job, stepHandoff);
+  if (blocker) return { ...first, confirmation: confirmed('NOT_RUN', blocker) };
+  try {
+    await control.keepFirstFailure(ref);
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    log.warn('the first failure could not be kept; not rerunning', { error: String(error).slice(0, 200) });
+    return { ...first, confirmation: confirmed('NOT_RUN', "the first failure's evidence could not be kept") };
+  }
+  await control.noteAttempt({
+    ref,
+    lane,
+    attempt: trace.runAttempt,
+    error: { code: 'TEST_FAILED', message: reason, stage: 'execute', retryable: false },
+  });
+
+  const second = await runLanes(input, [lane], userRef, stepHandoff, trace);
+  if (second.kind === 'verdict' && second.output.result === 'PASS') return { ...second, confirmation: confirmed('PASS') };
+  if (second.kind === 'verdict' && second.output.result === 'FAILED') return { ...second, confirmation: confirmed('FAILED') };
+  const detail = second.kind === 'error' ? `${second.error.code}: ${second.error.message}` : (second.output.description || 'The rerun was blocked');
+  return {
+    kind: 'error',
+    error: {
+      code: 'RERUN_UNVERIFIED',
+      message: `Failed once (${reason}), and QA.army could not finish the rerun: ${detail}`.slice(0, 900),
+      stage: 'execute',
+      retryable: true,
+    },
+    confirmation: confirmed('NO_VERDICT', detail.slice(0, 300)),
+  };
+}
+
+async function runLanes(
+  input: TestRunInput,
+  lanes: Lane[],
+  userRef: string | null,
+  stepHandoff: StepHandoffWorkflowResolution | undefined,
+  trace: RunTrace,
+): Promise<RunOutcome> {
+  const ref = { teamId: input.teamId, runId: input.runId };
   let last: RunError | null = null;
-  // The run's attempts, every lane counted: the engine keeps its number with the attempt's steps.
-  let runAttempt = 0;
   for (const lane of lanes) {
+    trace.lane = lane;
     if (
       input.job.platform === 'web' &&
       lane !== 'devicefarm' &&
@@ -911,8 +1005,8 @@ async function runLanes(
       input.job.runner !== 'hermes' &&
       patched(STEP_LEVEL_EXECUTION_PATCH)
     ) {
-      const runAttemptBefore = runAttempt;
-      const stepOutcome = await runWebStepsOnSession(input, lane, userRef, stepHandoff, () => ++runAttempt);
+      const runAttemptBefore = trace.runAttempt;
+      const stepOutcome = await runWebStepsOnSession(input, lane, userRef, stepHandoff, () => ++trace.runAttempt);
       if (stepOutcome.kind === 'outcome') {
         return stepOutcome.outcome;
       }
@@ -921,7 +1015,7 @@ async function runLanes(
         continue;
       }
       // `fallback-monolithic`: worker does not support step-level sessions yet -> restore runAttempt and fall through to `runFlow`.
-      runAttempt = runAttemptBefore;
+      trace.runAttempt = runAttemptBefore;
     }
 
     for (let attempt = 1; attempt <= INFRA_ATTEMPTS_PER_LANE; attempt++) {
@@ -929,7 +1023,7 @@ async function runLanes(
         ...input,
         lane,
         attempt,
-        runAttempt: ++runAttempt,
+        runAttempt: ++trace.runAttempt,
         userRef,
         ...(stepHandoff && stepHandoff.mode !== 'NONE' ? { stepHandoff } : {}),
       };
@@ -951,7 +1045,7 @@ async function runLanes(
             const fallbackAttemptInput = {
               ...attemptInput,
               attempt: attempt + 1,
-              runAttempt: ++runAttempt,
+              runAttempt: ++trace.runAttempt,
               job: { ...attemptInput.job, runner: 'midscene' as const },
             };
             await preflight.acquireDevice(fallbackAttemptInput);

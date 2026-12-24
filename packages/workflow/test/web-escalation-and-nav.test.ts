@@ -174,6 +174,7 @@ test('testRunWorkflow escalates BLOCKED non-mutating web runs to qaarmy-midscene
       keepScreengraph: async () => {},
       placeOnAppMap: async () => {},
       collectArtifacts: async () => {},
+      keepFirstFailure: async () => ({ kept: 0 }),
       noteAttempt: async () => {},
       markCancelled: async () => {},
       reconcileHandoffCleanup: async () => {},
@@ -231,7 +232,7 @@ test('testRunWorkflow escalates BLOCKED non-mutating web runs to qaarmy-midscene
     assert.deepEqual(calls, ['e2e', 'midscene:midscene:2']);
     assert.equal((finalOutcome as { output: { result: string } }).output.result, 'BLOCKED');
 
-    // Case 3: FAILED assertion never escalates to midscene.
+    // Case 3: FAILED assertion never escalates to midscene; its one rerun stays on the same runner.
     calls.length = 0;
     finalOutcome = null;
     midsceneShouldThrow = false;
@@ -241,7 +242,8 @@ test('testRunWorkflow escalates BLOCKED non-mutating web runs to qaarmy-midscene
       workflowId: 'wf-failed-no-escalate',
       args: [{ teamId: 'wsp_test', runId: 'run_3', job: baseWebJob() }],
     });
-    assert.deepEqual(calls, ['e2e']);
+    assert.deepEqual(calls, ['e2e', 'e2e']);
+    assert.equal((finalOutcome as { confirmation?: { rerun: string } }).confirmation?.rerun, 'FAILED');
     assert.equal((finalOutcome as { output: { result: string } }).output.result, 'FAILED');
   } finally {
     for (const w of workers) w.shutdown();

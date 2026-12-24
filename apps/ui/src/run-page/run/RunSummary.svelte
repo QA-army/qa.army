@@ -13,7 +13,7 @@
   } = $props();
   const headings: Record<Run['status'], string> = {
     READY: 'Test ready', QUEUED: 'Test queued', PROVISIONING: 'Preparing test',
-    RUNNING: 'Test in progress', PASSED: 'No issues found', FLAKY: 'Some steps passed',
+    RUNNING: 'Test in progress', PASSED: 'No issues found', FLAKY: 'Failed once, passed on rerun',
     FAILED: 'Product issue found', ERROR: 'Run needs attention', CANCELLED: 'Test cancelled',
     MOCKED: 'Mocked evidence',
   };
