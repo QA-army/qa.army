@@ -19,9 +19,39 @@ case "$action" in
     ;;
   *) exit 2 ;;
 esac
-cmd=$(aws ssm send-command --region us-west-2 --instance-ids "$INSTANCE_ID" \
-  --document-name qa-army-oss-qualification-receiver-qualification --timeout-seconds 600 \
-  --parameters "file://$params" --query 'Command.CommandId' --output text)
+# The receiver powers itself off when idle. Start it, then retry until its SSM agent accepts the command.
+started=false
+cmd=""
+error=$(mktemp)
+trap 'rm -f "$params" "$error"' EXIT
+deadline=$((SECONDS + 300))
+while (( SECONDS < deadline )); do
+  state=$(aws ec2 describe-instances --region us-west-2 --instance-ids "$INSTANCE_ID" \
+    --query 'Reservations[0].Instances[0].State.Name' --output text)
+  case "$state" in
+    running)
+      if cmd=$(aws ssm send-command --region us-west-2 --instance-ids "$INSTANCE_ID" \
+        --document-name qa-army-oss-qualification-receiver-qualification --timeout-seconds 600 \
+        --parameters "file://$params" --query 'Command.CommandId' --output text 2>"$error"); then
+        break
+      fi
+      cmd=""
+      # Only an instance that has not registered with SSM yet is worth retrying.
+      grep -q InvalidInstanceId "$error" || { cat "$error" >&2; exit 1; }
+      ;;
+    stopped)
+      if [[ "$started" == false ]]; then
+        echo "Receiver is stopped; starting it" >&2
+        aws ec2 start-instances --region us-west-2 --instance-ids "$INSTANCE_ID" >/dev/null
+        started=true
+      fi
+      ;;
+    pending|stopping) ;;
+    *) echo "Receiver is in unexpected state: $state" >&2; exit 1 ;;
+  esac
+  sleep 5
+done
+[[ -n "$cmd" ]] || { echo "Receiver did not become reachable through SSM" >&2; exit 1; }
 for _ in $(seq 1 120); do
   status=$(aws ssm get-command-invocation --region us-west-2 --command-id "$cmd" --instance-id "$INSTANCE_ID" \
     --query Status --output text 2>/dev/null || true)

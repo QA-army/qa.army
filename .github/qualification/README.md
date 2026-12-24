@@ -19,4 +19,6 @@ CI never reports the QA.army check. The genuine check comes only from the QA.arm
 2. Release independently approves the artifact and stages its six linux/arm64 images. The receiver starts the genuine OSS services with a fixed host-owned profile. The ZIP, bundle, head and installed images are bound together. Candidate scripts and Compose configuration stay outside the host control path.
 3. A trusted public quickstart and offline receipt check run on the live TLS origin. The protected publisher creates the ordinary, nonproduction GitHub Deployment carrying the artifact and Run receipt. The QA.army Project watching this repository then evaluates the candidate and reports the App check on that same SHA.
 
+The receiver powers itself off when idle. `receiver-command.sh` starts it and waits for it to accept commands before publishing or cleaning up. Starting the receiver does not approve a build: step 2 still applies to every head.
+
 A missing artifact, a mismatched SHA-256 or revision, or a missing Deployment leaves the check absent, and the pull request does not merge.
