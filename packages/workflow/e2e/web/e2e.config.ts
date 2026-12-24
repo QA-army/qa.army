@@ -75,7 +75,13 @@ export default {
       name: WEB_TARGET,
       engine: webEngine,
       // The model preflight (e2e doctor --check-model) runs before the farm sets a URL; it starts no app.
-      app: { url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9' },
+      // e2e keys its recordings by the app's identity, which defaults to the URL's origin. Every PR
+      // preview has its own origin, so without a stable identity no recording ever replays on the next
+      // commit and each Run pays for every step again. https://e2e.com/docs/caching
+      app: {
+        url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9',
+        ...(process.env.QAARMY_APP_IDENTITY ? { identity: process.env.QAARMY_APP_IDENTITY } : {}),
+      },
     },
   ],
   timeout: 300_000,
