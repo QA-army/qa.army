@@ -7,7 +7,7 @@
 // Web engine and app.url: https://e2e.com/docs/web . Agents and models: https://e2e.com/docs/agents .
 import type { E2EConfig } from 'e2e';
 import { surfaceOf, web } from '@e2e-dev/web';
-import { qaArmyAgent, qaArmyFastAgent } from './lib/agent.ts';
+import { qaArmyAgent, qaArmyArbiterAgent, qaArmyFastAgent } from './lib/agent.ts';
 import { setActiveWebSurface } from './lib/live-frame-capture.ts';
 import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 import { viewportFromJobEnv } from './lib/run-job-viewport.ts';
@@ -91,6 +91,7 @@ export default {
   agents: {
     default: qaArmyAgent(),
     fast: qaArmyFastAgent(),
+    arbiter: qaArmyArbiterAgent(),
   },
   // The leased Test Account's password (and passcode) and any origin-scoped preview bypass secret:
   // declared here so e2e redacts them from reports, traces, console, and observations.
