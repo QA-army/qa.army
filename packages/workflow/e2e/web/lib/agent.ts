@@ -530,6 +530,15 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
   };
 }
 
+/**
+ * Second opinion for a check the low-cost judge could not decide (`agents.arbiter`): the primary model judges
+ * the same screen once. A check the low-cost judge failed is never asked again.
+ */
+export function qaArmyArbiterAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
+  const primary = qaArmyAgent(env, plan);
+  return { ...primary, judge: recordJudgedFrames(primary.model, env.E2E_OUTPUT ?? '.e2e') };
+}
+
 /** Lower-cost Haiku/Flash agent entry for simple single-action steps in e2e.config.ts (`agents.fast`). */
 export function qaArmyFastAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
   const primary = resolveAgentSelection(env, plan);
