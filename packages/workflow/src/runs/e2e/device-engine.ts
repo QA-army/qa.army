@@ -771,6 +771,9 @@ export class E2eDeviceEngine implements Engine {
             QAARMY_CAPTURE_POLICY: capturePolicy,
             E2E_OUTPUT: outDir,
             ...(cacheDir ? { E2E_CACHE_DIR: cacheDir } : {}),
+            // The Project is the app under test wherever this Run finds it, so a recording made on one PR
+            // preview replays on the next. Recordings are already kept apart by Workspace, Project and Test.
+            QAARMY_APP_IDENTITY: `${job.teamId}/${job.projectId}`,
             // The package e2e launches: the build's own, so one target serves every app.
             ...(build.package ? { APP_ID: build.package } : {}),
             ...(planForAttempt ? { QAARMY_PLAN_FILE: planFile } : {}),

@@ -7,7 +7,7 @@
 // Web engine and app.url: https://e2e.com/docs/web . Agents and models: https://e2e.com/docs/agents .
 import type { E2EConfig } from 'e2e';
 import { surfaceOf, web } from '@e2e-dev/web';
-import { qaArmyAgent, qaArmyFastAgent } from './lib/agent.ts';
+import { qaArmyAgent, qaArmyArbiterAgent, qaArmyFastAgent } from './lib/agent.ts';
 import { setActiveWebSurface } from './lib/live-frame-capture.ts';
 import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 import { viewportFromJobEnv } from './lib/run-job-viewport.ts';
@@ -75,7 +75,13 @@ export default {
       name: WEB_TARGET,
       engine: webEngine,
       // The model preflight (e2e doctor --check-model) runs before the farm sets a URL; it starts no app.
-      app: { url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9' },
+      // e2e keys its recordings by the app's identity, which defaults to the URL's origin. Every PR
+      // preview has its own origin, so without a stable identity no recording ever replays on the next
+      // commit and each Run pays for every step again. https://e2e.com/docs/caching
+      app: {
+        url: process.env.QAARMY_TARGET_URL ?? 'http://127.0.0.1:9',
+        ...(process.env.QAARMY_APP_IDENTITY ? { identity: process.env.QAARMY_APP_IDENTITY } : {}),
+      },
     },
   ],
   timeout: 300_000,
@@ -85,6 +91,7 @@ export default {
   agents: {
     default: qaArmyAgent(),
     fast: qaArmyFastAgent(),
+    arbiter: qaArmyArbiterAgent(),
   },
   // The leased Test Account's password (and passcode) and any origin-scoped preview bypass secret:
   // declared here so e2e redacts them from reports, traces, console, and observations.

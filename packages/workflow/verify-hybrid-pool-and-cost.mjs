@@ -648,6 +648,7 @@ test('E2eDeviceEngine wires .e2e/cache/ for 0-LLM replay and writes updated delt
 
     // Run 1: cold cache -> populates E2E_CACHE_DIR -> saved via e2eCache.save
     let phase = 'cold';
+    const identities = [];
     const engine = new E2eDeviceEngine({
       e2eRoot,
       farm,
@@ -661,6 +662,7 @@ test('E2eDeviceEngine wires .e2e/cache/ for 0-LLM replay and writes updated delt
       spawn: async (_cmd, _args, opts) => {
         const cacheDir = opts.env.E2E_CACHE_DIR;
         assert.ok(cacheDir, 'Expected E2E_CACHE_DIR passed to e2e child');
+        identities.push([opts.env.QAARMY_TARGET_URL, opts.env.QAARMY_APP_IDENTITY]);
         const entryFile = join(cacheDir, 'step-1.json');
         if (phase === 'cold') {
           await writeFile(entryFile, JSON.stringify({ step: 1, selector: 'button.v1' }), 'utf8');
@@ -689,10 +691,13 @@ test('E2eDeviceEngine wires .e2e/cache/ for 0-LLM replay and writes updated delt
     const saved1 = await cachePort.load({ workspaceId: '11111111-1111-4111-8111-111111111111', projectId: '22222222-2222-4222-8222-222222222222', testId: '33333333-3333-4333-8333-333333333333' });
     assert.ok(saved1?.sha256);
 
-    // Run 2: warm replay -> unpacks saved bundle and finishes with 0 modelCalls
+    // Run 2: warm replay on the next commit's preview address -> unpacks saved bundle and finishes with 0 modelCalls
     phase = 'warm';
-    const r2 = await engine.execute(makeJob(), { signal: new AbortController().signal, onStepResult: async () => {} });
+    const r2 = await engine.execute(makeJob(undefined, { targetUrl: 'https://next-commit.example.com/' }), { signal: new AbortController().signal, onStepResult: async () => {} });
     assert.equal(r2.output.result, 'PASS');
+    assert.notEqual(identities[1][0], identities[0][0], 'The two Runs must use different preview addresses');
+    assert.ok(identities[0][1], 'e2e must be given an app identity');
+    assert.equal(identities[1][1], identities[0][1], 'A new preview address must keep the app identity, or no recording replays');
 
     // Run 3: self-heal -> updates delta and overwrites bundle with new digest
     phase = 'heal-fail';
@@ -719,6 +724,7 @@ test('e2e.config.ts wires connect.cdpEndpoint alongside Vercel bypass headers an
            video: cfg.video ?? null,
            agents: Object.keys(cfg.agents ?? {}),
            targetEngineName: cfg.targets[0]?.engine?.name ?? null,
+           appIdentity: cfg.targets[0]?.app?.identity ?? null,
            configuredHeaders: cfg.targets[0]?.engine?.configuredHeaders?.('https://preview.vercel.app') ?? null,
          }));`,
       ],
@@ -738,7 +744,8 @@ test('e2e.config.ts wires connect.cdpEndpoint alongside Vercel bypass headers an
     return JSON.parse(out.trim());
   };
 
-  const remote = loadCfg({ QAARMY_CDP_ENDPOINT: 'wss://hb.example/cdp/123?token=secret_cdp_tok' });
+  const remote = loadCfg({ QAARMY_CDP_ENDPOINT: 'wss://hb.example/cdp/123?token=secret_cdp_tok', QAARMY_APP_IDENTITY: 'ws/prj' });
+  assert.equal(remote.appIdentity, 'ws/prj');
   assert.equal(remote.targetEngineName, 'web');
   assert.deepEqual(remote.agents, ['default', 'fast']);
   assert.equal(remote.secrets['qaarmy-cdp-endpoint'], 'wss://hb.example/cdp/123?token=secret_cdp_tok');

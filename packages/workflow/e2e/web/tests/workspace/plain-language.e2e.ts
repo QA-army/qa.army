@@ -73,7 +73,17 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
     await agent.waitFor(condition, { timeout: Number(process.env.QAARMY_SETTLE_MS ?? 45_000), vision });
   } catch (err) {
     if (!isWaitTimeout(err)) throw err;
+    await finalAssert(agent, condition, vision);
+  }
+}
+
+/** The verdict on a settled screen. If the low-cost judge cannot decide, the primary model judges it once. */
+async function finalAssert(agent: Fixtures['agent'], condition: string, vision: VisionMode): Promise<void> {
+  try {
     await agent.assert(condition, { vision });
+  } catch (err) {
+    if ((err as { code?: string }).code !== 'ASSERTION_INCONCLUSIVE') throw err;
+    await agent.assert(condition, { vision, agent: 'arbiter' });
   }
 }
 
@@ -138,7 +148,7 @@ async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision:
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
       try {
-        await agent.assert(condition, { vision });
+        await finalAssert(agent, condition, vision);
         return;
       } catch (retryErr) {
         if (!isPixelUnavailablePolicyDenied(retryErr)) throw retryErr;
