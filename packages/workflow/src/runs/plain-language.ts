@@ -38,8 +38,30 @@ export interface PlainStep {
   /**
    * A Verify step with an entry in the test's settings.verify: whether it may read the DOM too, and whether it
    * scrolls to the claim's content before it is judged (explore). Without it the step is judged from the screenshot alone.
+   * A step about where a link goes also gets the page's links with their real addresses (links): see verifyEvidence.
    */
-  evidence?: { dom: boolean; explore?: boolean };
+  evidence?: { dom: boolean; explore?: boolean; links?: boolean };
+}
+
+/** A check about where a link goes: "the link target of …", "… is an email link (mailto)", "the button links to /pricing". */
+const LINK_TARGET_CHECK = new RegExp(
+  [
+    String.raw`\b(?:mailto|href)\b|\btel:`,
+    String.raw`\blink(?:s|['’]s)?\s+(?:target|destination|address|url)`,
+    String.raw`\b(?:target|destination|address|url)s?\s+of\b.{0,80}\b(?:link|button)`,
+    String.raw`\b(?:links?|buttons?|logo|icon)\b.{0,60}\b(?:points?|links?|leads?|goes|go)\s+to\b`,
+  ].join('|'),
+  'i',
+);
+
+/**
+ * What a Verify step is judged from. No screenshot shows a link's address, so a check about one always reads the
+ * page as well, whatever the test's settings.verify say: judged from the screenshot it could never be decided.
+ */
+export function verifyEvidence(title: string, entry: Pick<VerifyEvidence, 'dom' | 'explore'> | undefined): PlainStep['evidence'] {
+  const links = LINK_TARGET_CHECK.test(title);
+  if (!entry && !links) return undefined;
+  return { dom: links || entry?.dom === true, ...(entry?.explore === true ? { explore: true } : {}), ...(links ? { links: true } : {}) };
 }
 
 /** The generic test writes this beside its report when a setup step failed. */
@@ -85,7 +107,7 @@ function plainSteps(steps: readonly TestStep[] | undefined, verify: readonly Ver
     // A login step needs no words; every other step is its words.
     if (!title && stepType !== 'login') throw new EngineError('STEP_UNSUPPORTED', `A "${step.type}" step has no instruction`, { stage: 'dispatch' });
     const entry = stepType === 'assert' ? verify.find((v) => v.position === index + 1) : undefined;
-    const evidence = entry ? { dom: entry.dom === true, ...(entry.explore === true ? { explore: true } : {}) } : undefined;
+    const evidence = stepType === 'assert' ? verifyEvidence(title, entry) : undefined;
     out.push({ type: stepType as PlainStepType, title: title || 'Log in with the test user', ...(evidence ? { evidence } : {}) });
   }
   return out;

@@ -85,6 +85,7 @@
     "verify:pr-check-selection": "node verify-pr-check-selection.mjs",
     "verify:hybrid-pool": "node verify-hybrid-pool-and-cost.mjs",
     "verify:sim-ledger": "node --test verify-sim-ledger.mjs",
+    "verify:link-target-checks": "node verify-link-target-checks.mjs",
     "start:pr-check-worker": "node src/pr-check-worker.ts"
   },
   "dependencies": {
