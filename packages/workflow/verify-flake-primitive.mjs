@@ -4,7 +4,8 @@
 // loopback. The step driver reads the shop over HTTP instead of driving a browser, so no model is called.
 //   FLAKY  - the shop is wrong once, then right on the one rerun with nothing changed.
 //   FAILED - the shop is wrong both times, or the Test is not safe to repeat (it says so).
-//   ERROR  - QA.army's own trouble, on the first execution or on the rerun. Never FLAKY.
+//   ERROR  - QA.army's own trouble, on the first execution or on the rerun, or a check its judge could not
+//            decide. Never FLAKY, never FAILED.
 //   PASSED - a clean pass, also when QA.army's fallback runner had to finish a step.
 //
 //   TEMPORAL_ADDRESS (required), QA_ARMY_E2E_ARTIFACT_DIR (optional, for receipt.json)
@@ -16,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { Connection, WorkflowClient } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { EngineError } from "./src/runs/engine.ts";
+import { classifyE2eStepFailure } from "./src/runs/e2e/step-runner.ts";
 import { MemoryEvidenceStore } from "./src/runs/evidence.ts";
 import { checkConclusion, passesReleaseGate, statusReason } from "./src/status/run-status.ts";
 import { SqliteStore } from "./src/store/sqlite.ts";
@@ -76,6 +78,10 @@ const stepSessions = {
     }
     const shot = `step-${stepOrdinal}-a${attempt}.png`;
     await evidence.put(session.teamId, session.runId, shot, png);
+    // The judge answers "inconclusive": the error the e2e runner reports, through the worker's own classifier.
+    if (name === "undecided" || (name === "rerun-undecided" && session.sessionId.endsWith("-2"))) {
+      return { ...base, ...classifyE2eStepFailure({ stepType: "assert", error: { code: "ASSERTION_INCONCLUSIVE", message: "The link target cannot be read from the screenshot" } }), screenshotKey: shot };
+    }
     const seen = /Total (\S+)</.exec(pages.get(session.sessionId))[1];
     return seen === "$42.00"
       ? { ...base, status: "PASSED", reason: `The total is ${seen}`, screenshotKey: shot }
@@ -161,6 +167,13 @@ try {
 
   const rerunBlocked = await runTest("rerun-blocked");
   check(rerunBlocked.status === "ERROR" && rerunBlocked.error === "RERUN_UNVERIFIED", `the rerun is blocked: ERROR (got ${rerunBlocked.status})`);
+
+  const undecided = await runTest("undecided");
+  check(undecided.status === "ERROR" && undecided.confirmation === null && undecided.executions === 1, `the judge cannot decide a check: ERROR, not FAILED, and no flake rerun (got ${undecided.status}, ${undecided.executions})`);
+  check(undecided.why.includes("cannot be read from the screenshot") && undecided.prItem === "ERROR", `the Run and the PR item say why (${undecided.why})`);
+
+  const rerunUndecided = await runTest("rerun-undecided");
+  check(rerunUndecided.status === "ERROR" && rerunUndecided.error === "RERUN_UNVERIFIED", `the judge cannot decide the rerun: ERROR (got ${rerunUndecided.status})`);
 
   const noRecording = await runTest("no-recording");
   check(noRecording.status === "ERROR" && noRecording.error === "RERUN_UNVERIFIED", `the rerun passes but has no recording of its own: ERROR, not FLAKY (got ${noRecording.status})`);

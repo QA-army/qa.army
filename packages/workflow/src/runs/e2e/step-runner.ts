@@ -363,6 +363,8 @@ const BUDGET_MSG_RE = /\b(?:step[_ ]budget|budget[_ ]exhausted|max(?:imum)?\s+(?
 const NOT_ACTIONABLE_CODE_RE = /^(?:NOT_ACTIONABLE|LOCATOR_NOT_FOUND|ELEMENT_NOT_FOUND|TARGET_NOT_FOUND|TARGET_OBSCURED|ACTION_NOT_POSSIBLE|NO_MATCHING_ELEMENT|BLOCKED)$/;
 const NOT_ACTIONABLE_MSG_RE = /\b(?:not[_ ]actionable|could not find|unable to interact|cannot interact|canvas|webgl|not clickable|obscured|no matching element)\b/i;
 const POLICY_CODE_RE = /^(?:POLICY_DENIED|ORIGIN_POLICY_BLOCKED|NAVIGATION_DENIED)$/;
+/** The judge saw too little to decide. The screen never contradicted the check, so it is no verdict about the product. */
+const INCONCLUSIVE_CODE_RE = /^ASSERTION_INCONCLUSIVE$/;
 const POLICY_MSG_RE = /\b(?:policy[_ ]denied|cross-origin|origin.*blocked)\b/i;
 const TIMEOUT_CODE_RE = /^(?:STEP_TIMEOUT|E2E_STEP_TIMEOUT|TIMEOUT)$/;
 const TIMEOUT_MSG_RE = /\b(?:exceeded its \d+\s*ms timeout|step[_ ]timeout|timed out)\b/i;
@@ -385,6 +387,10 @@ export function classifyE2eStepFailure(input: {
   // D16: Explicit ASSERTION_FAILED code ALWAYS wins, regardless of words inside the assertion message.
   if (code === 'ASSERTION_FAILED') {
     return { status: 'FAILED', failureCode: 'ASSERTION_FAILED', ...(message ? { reason: message } : {}) };
+  }
+
+  if (INCONCLUSIVE_CODE_RE.test(code)) {
+    return { status: 'BLOCKED', failureCode: 'ASSERTION_INCONCLUSIVE', ...(message ? { reason: message } : {}) };
   }
 
   // Explicit structured non-assertion error codes / report statuses take precedence next.
@@ -1294,13 +1300,14 @@ export class E2eStepRunner implements StepRunnerPort {
         }
       } else {
         modelCalls = classified.record?.modelCalls ?? 0;
-        // Convert step-level timeouts / budget / non-actionable / policy codes into typed BLOCKED summaries;
+        // Convert step-level timeouts / budget / non-actionable / policy / undecided codes into typed BLOCKED summaries;
         // rethrow genuine infrastructure failures so Temporal retries / recovers the session.
         const upperCode = classified.code.toUpperCase();
         if (
           BUDGET_CODE_RE.test(upperCode) ||
           NOT_ACTIONABLE_CODE_RE.test(upperCode) ||
           POLICY_CODE_RE.test(upperCode) ||
+          INCONCLUSIVE_CODE_RE.test(upperCode) ||
           TIMEOUT_CODE_RE.test(upperCode)
         ) {
           const outcome = classifyE2eStepFailure({

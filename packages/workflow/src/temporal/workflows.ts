@@ -489,6 +489,7 @@ function mapFailureCodeToStepErrorCode(
     case 'NOT_ACTIONABLE':
       return 'AUTOMATION_CAPABILITY_UNSUPPORTED';
     case 'POLICY_DENIED':
+    case 'ASSERTION_INCONCLUSIVE':
       return 'STEP_NO_CONCLUSION';
     default:
       return undefined;
