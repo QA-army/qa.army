@@ -105,6 +105,91 @@ function ensureUpstreamCheckout(explicitDir) {
 }
 
 function buildConfigSource(provider) {
+  if (provider === "google") {
+    return `import { appendFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import type { E2EConfig } from "e2e";
+import { web } from "@e2e-dev/web";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { wrapLanguageModel } from "ai";
+
+const modelId = process.env.E2E_BENCH_MODEL;
+const appUrl = process.env.E2E_BENCH_APP_URL;
+if (!modelId || !appUrl) throw new Error("Set E2E_BENCH_MODEL and E2E_BENCH_APP_URL.");
+if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY) throw new Error("Set GOOGLE_GENERATIVE_AI_API_KEY.");
+
+const MAX_OUTPUT_TOKENS = 64_000;
+const usageLog = process.env.E2E_BENCH_USAGE_LOG;
+
+function logUsage(usage) {
+  if (!usageLog || !usage) return;
+  const input = usage.inputTokens ?? {};
+  const output = usage.outputTokens ?? {};
+  const line = {
+    input: input.total ?? 0,
+    cacheRead: input.cacheRead ?? 0,
+    cacheWrite: input.cacheWrite ?? 0,
+    output: output.total ?? 0,
+    reasoning: output.reasoning ?? 0,
+  };
+  try {
+    mkdirSync(path.dirname(usageLog), { recursive: true });
+    appendFileSync(usageLog, JSON.stringify(line) + "\\n");
+  } catch {
+    // Fallback to e2e report totals when usage log cannot be written.
+  }
+}
+
+const rawModel = createGoogleGenerativeAI({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY })(modelId);
+
+const wrappedModel = wrapLanguageModel({
+  model: rawModel,
+  middleware: {
+    specificationVersion: "v4",
+    transformParams: async ({ params }) => ({
+      ...params,
+      maxOutputTokens: Math.max(params.maxOutputTokens ?? 0, MAX_OUTPUT_TOKENS),
+    }),
+    wrapGenerate: async ({ doGenerate }) => {
+      const result = await doGenerate();
+      logUsage(result.usage);
+      return result;
+    },
+    wrapStream: async ({ doStream }) => {
+      const result = await doStream();
+      const stream = result.stream.pipeThrough(
+        new TransformStream({
+          transform(part, controller) {
+            if (part.type === "finish") logUsage(part.usage);
+            controller.enqueue(part);
+          },
+        }),
+      );
+      return { ...result, stream };
+    },
+  },
+});
+
+export default {
+  targets: [{ engine: web(), app: { url: appUrl } }],
+  tests: "tests/**/*.e2e.ts",
+  cache: "off",
+  timeout: 1_200_000,
+  actionTimeout: 90_000,
+  retries: 0,
+  workers: 1,
+  agents: {
+    default: {
+      model: wrappedModel,
+      maxSteps: 40,
+      judgmentTimeout: 600_000,
+      context: ${JSON.stringify(E2E_BENCH_CONTEXT)},
+    },
+  },
+} satisfies E2EConfig;
+`;
+  }
+
   if (provider === "openai") {
     return `import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -711,6 +796,8 @@ async function runAttemptOnSlot(slot, upstreamDir, plan, options, evaluateMod, c
       outputTokens,
       reasoningTokens,
       cachedTokens,
+      cacheReadTokens: usage ? usage.cacheRead : (metrics.cacheReadTokens ?? 0),
+      cacheWriteTokens: usage ? usage.cacheWrite : (metrics.cacheWriteTokens ?? 0),
     };
   } catch (err) {
     return {
@@ -819,9 +906,9 @@ export function buildResultsDocument({
       executionMode: "local-loopback",
     },
     model:
-      provider === "openai"
+      provider === "openai" || provider === "google"
         ? {
-            provider: "openai",
+            provider,
             id: model,
             effort,
           }
@@ -943,9 +1030,10 @@ async function main() {
     }
 
     const provider =
-      values.provider ?? (/^(?:gpt-|o[134])/i.test(values.model) ? "openai" : "amazon-bedrock");
-    if (provider !== "openai" && provider !== "amazon-bedrock") {
-      throw new Error(`Unsupported --provider: ${provider} (expected "openai" or "amazon-bedrock")`);
+      values.provider ??
+      (/^(?:gpt-|o[134])/i.test(values.model) ? "openai" : /^gemini-/i.test(values.model) ? "google" : "amazon-bedrock");
+    if (provider !== "openai" && provider !== "amazon-bedrock" && provider !== "google") {
+      throw new Error(`Unsupported --provider: ${provider} (expected "openai", "google" or "amazon-bedrock")`);
     }
     const effort =
       values.effort ??
@@ -956,9 +1044,9 @@ async function main() {
             ? "medium"
             : "default"
         : "default");
-    const canonicalModel = provider === "openai" ? values.model : canonicalModelId(values.model);
+    const canonicalModel = provider === "amazon-bedrock" ? canonicalModelId(values.model) : values.model;
     const endpoints =
-      provider === "openai"
+      provider !== "amazon-bedrock"
         ? [{ region: "api", model: values.model }]
         : parseBedrockEndpoints(values["bedrock-endpoints"], values.region, values.model);
     const existingRecords = readExistingLedger(attemptsLogPath);
