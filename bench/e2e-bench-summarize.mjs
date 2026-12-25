@@ -45,7 +45,7 @@ export function buildBadgeJson(results) {
 export function buildShieldsBadgeHtml(results) {
   const scorePct = (results.summary.score.value * 100).toFixed(1);
   const color = badgeColorForScore(results.summary.score.value);
-  return `<a href="#-benchmarks"><img src="https://img.shields.io/badge/e2e_bench-${scorePct}%25_(dashboard)-${color}.svg" alt="e2e bench: ${scorePct}% (dashboard track)"></a>`;
+  return `<a href="#-benchmarks" title="Self-run dashboard track, not official leaderboard"><img src="https://img.shields.io/badge/e2e_bench-${scorePct}%25_(self--run_dashboard)-${color}.svg" alt="e2e bench: ${scorePct}% (self-run dashboard track, not official leaderboard)"></a><br><sub>e2e-bench: self-run dashboard track, not official leaderboard</sub>`;
 }
 
 export function formatModelLabel(model) {
