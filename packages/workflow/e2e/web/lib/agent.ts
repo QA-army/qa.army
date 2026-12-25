@@ -352,6 +352,48 @@ export function bedrockPromptCachingMiddleware(): LanguageModelMiddleware {
   };
 }
 
+/**
+ * Marks Anthropic `cacheControl` breakpoints for the direct Anthropic API: the last system message (the long
+ * QA.army system prompt and project context) and the last two conversation turns, so each agent step reads the
+ * whole earlier conversation from cache instead of paying for it again. Anthropic allows four breakpoints per
+ * request; breakpoints the caller already set count toward that limit.
+ */
+export function applyAnthropicPromptCacheControl<T extends { role: string; providerOptions?: Record<string, unknown> }>(
+  prompt: readonly T[],
+): T[] {
+  const marked = (message: T) => 'cacheControl' in ((message.providerOptions?.anthropic ?? {}) as Record<string, unknown>);
+  let budget = 4 - prompt.filter(marked).length;
+  if (budget <= 0) return [...prompt];
+  const targets = new Set<number>();
+  let lastSystem = -1;
+  prompt.forEach((message, index) => { if (message.role === 'system') lastSystem = index; });
+  if (lastSystem >= 0 && !marked(prompt[lastSystem]!)) targets.add(lastSystem);
+  for (let index = prompt.length - 1, turns = 0; index >= 0 && turns < 2; index--) {
+    if (prompt[index]!.role === 'system') continue;
+    turns++;
+    if (!marked(prompt[index]!)) targets.add(index);
+  }
+  return prompt.map((message, index) => {
+    if (!targets.has(index) || budget <= 0) return message;
+    budget--;
+    const existing = (message.providerOptions?.anthropic ?? {}) as Record<string, unknown>;
+    return {
+      ...message,
+      providerOptions: { ...(message.providerOptions ?? {}), anthropic: { ...existing, cacheControl: { type: 'ephemeral' } } },
+    };
+  });
+}
+
+export function anthropicPromptCachingMiddleware(): LanguageModelMiddleware {
+  return {
+    specificationVersion: 'v3',
+    transformParams: async ({ params }) => ({
+      ...params,
+      prompt: applyAnthropicPromptCacheControl(params.prompt as unknown as { role: string; providerOptions?: Record<string, unknown> }[]) as typeof params.prompt,
+    }),
+  };
+}
+
 /** Resolves the model provider (`bedrock`, `anthropic`, `gemini`, or deterministic `rotate`) and credentials. */
 export function resolveAgentSelection(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -610,6 +652,12 @@ function buildProviderModel(
     return wrapLanguageModel({
       model: rawModel as unknown as WrappableModel,
       middleware,
+    });
+  }
+  if (selection.provider === 'anthropic' && isPromptCachingEnabled(env)) {
+    return wrapLanguageModel({
+      model: rawModel as unknown as WrappableModel,
+      middleware: [anthropicPromptCachingMiddleware()],
     });
   }
   return rawModel as unknown as WrappableModel;
