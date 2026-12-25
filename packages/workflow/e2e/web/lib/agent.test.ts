@@ -273,3 +273,13 @@ test('applyAnthropicPromptCacheControl never exceeds Anthropic\'s four breakpoin
   const full = applyAnthropicPromptCacheControl([...prompt.slice(0, 4), { role: 'user', content: 'x', providerOptions: mark }]);
   assert.equal(full.filter((m) => 'cacheControl' in ((m.providerOptions?.anthropic ?? {}) as Record<string, unknown>)).length, 4);
 });
+
+test('visionFor reads the page for a claim about a whole set, which one screenshot may not hold', () => {
+  assert.equal(visionFor({ type: 'assert', title: 'The page lists Free, Hobby, Startup, Boost and Enterprise' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'All five plans are shown' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'Every pricing plan has a Start button' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'Five plans are listed on the pricing page' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The Hobby plan shows $39/mo' }), 'only');
+  assert.equal(visionFor({ type: 'assert', title: 'Pricing heading is visible' }), 'only');
+  assert.equal(visionFor({ type: 'act', title: 'Click Free, Hobby, Startup and Boost tabs' }), 'only');
+});
