@@ -17,7 +17,7 @@ import type { Page } from '@qa-army/runner/midscene';
 import { WEB_TARGET } from '../../devices/local-chromium/farm.ts';
 import { EngineError } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
-import { PLAIN_LANGUAGE_TEST, type PlainLanguagePlan, type PlainStep, type PlainStepType } from '../plain-language.ts';
+import { PLAIN_LANGUAGE_TEST, type PlainLanguagePlan, type PlainStep, type PlainStepType, verifyEvidence } from '../plain-language.ts';
 import {
   recordBoundedStepActivity,
   replayOffsetFrom,
@@ -230,9 +230,7 @@ function toPlainStep(step: TestStep, job: StepAttemptInput['job'], stepOrdinal: 
     });
   }
   const verifyEntry = stepType === 'assert' ? job.verify?.find((v) => v.position === stepOrdinal) : undefined;
-  const evidence = verifyEntry
-    ? { dom: verifyEntry.dom === true, ...(verifyEntry.explore === true ? { explore: true } : {}) }
-    : undefined;
+  const evidence = stepType === 'assert' ? verifyEvidence(title, verifyEntry) : undefined;
   const rawSelector = (step as { selector?: unknown }).selector;
   const selector = typeof rawSelector === 'string' && rawSelector.trim() ? rawSelector.trim() : undefined;
   return {

@@ -5,6 +5,7 @@
 //   act         agent.act, as on e2e/mobile
 //   assert      judged on the screenshot alone, or with the DOM too when the step asks for it
 //               (evidence.dom, from the test's settings.verify), once the screen settles (settled() below).
+//               A check about where a link goes also gets the page's links and their addresses (evidence.links)
 //               The judge's frame is written beside the report (lib/judged.ts), so a check's picture is
 //               the frame it was judged on
 //   login       the agent too, with the leased Test Account (QAARMY_USER_*), as on e2e/mobile: the model
@@ -33,6 +34,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import {
@@ -68,22 +70,26 @@ function isWaitTimeout(err: unknown): boolean {
   return e?.code === 'STEP_TIMEOUT' || (e?.code === 'ACTION_FAILED' && /^\s*operation timed out\.?\s*$/i.test(e.message ?? ''));
 }
 
-async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode): Promise<void> {
+async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
+  const params = links ? await readLinkParams(condition) : undefined;
   try {
-    await agent.waitFor(condition, { timeout: Number(process.env.QAARMY_SETTLE_MS ?? 45_000), vision });
+    await agent.waitFor(condition, { timeout: Number(process.env.QAARMY_SETTLE_MS ?? 45_000), vision, ...(params ? { params } : {}) });
   } catch (err) {
     if (!isWaitTimeout(err)) throw err;
-    await finalAssert(agent, condition, vision);
+    await finalAssert(agent, condition, vision, links);
   }
 }
 
 /** The verdict on a settled screen. If the low-cost judge cannot decide, the primary model judges it once. */
-async function finalAssert(agent: Fixtures['agent'], condition: string, vision: VisionMode): Promise<void> {
+async function finalAssert(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
+  // Read again: the page may have changed its links since the wait began.
+  const params = links ? await readLinkParams(condition) : undefined;
+  const options = { vision, ...(params ? { params } : {}) };
   try {
-    await agent.assert(condition, { vision });
+    await agent.assert(condition, options);
   } catch (err) {
     if ((err as { code?: string }).code !== 'ASSERTION_INCONCLUSIVE') throw err;
-    await agent.assert(condition, { vision, agent: 'arbiter' });
+    await agent.assert(condition, { ...options, agent: 'arbiter' });
   }
 }
 
@@ -128,9 +134,9 @@ function isPixelUnavailablePolicyDenied(err: unknown): boolean {
   return e?.code === 'POLICY_DENIED' && /pixel evidence is unavailable/.test(e?.message ?? '');
 }
 
-async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode): Promise<void> {
+async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
   try {
-    await settled(agent, condition, vision);
+    await settled(agent, condition, vision, links);
   } catch (err) {
     if (vision !== 'only' || !isPixelUnavailablePolicyDenied(err)) throw err;
     const rawBaseDelay = Number(process.env.QAARMY_PIXEL_RETRY_DELAY_MS ?? 2_500);
@@ -148,7 +154,7 @@ async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision:
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
       try {
-        await finalAssert(agent, condition, vision);
+        await finalAssert(agent, condition, vision, links);
         return;
       } catch (retryErr) {
         if (!isPixelUnavailablePolicyDenied(retryErr)) throw retryErr;
@@ -229,7 +235,7 @@ async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 
         await expect(browser.locator(step.selector)).toBeVisible();
         return;
       }
-      await settledOnWeb(agent, step.title, visionFor(step));
+      await settledOnWeb(agent, step.title, visionFor(step), step.evidence?.links);
       return;
     case 'screenshot':
       await app.screenshot(step.title || label);

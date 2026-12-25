@@ -27,8 +27,8 @@ export interface PlainStep {
   title: string;
   /** One of the project's setup steps: its failure is the run's, not the product's. */
   setup?: boolean;
-  /** What a Verify (assert) step is judged from, when it asked for more than the screenshot (settings.verify); explore scrolls to its content first (lib/explore.ts). */
-  evidence?: { dom: boolean; explore?: boolean };
+  /** What a Verify (assert) step is judged from, when it asked for more than the screenshot (settings.verify); explore scrolls to its content first (lib/explore.ts); links adds where the page's links go (lib/link-targets.ts). */
+  evidence?: { dom: boolean; explore?: boolean; links?: boolean };
   /** Optional deterministic selector hook used by offline CI verification without external LLM calls. */
   selector?: string;
 }
