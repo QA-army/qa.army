@@ -408,6 +408,11 @@ function maxCapturePolicy(a: WebPlanCapturePolicy, b: WebPlanCapturePolicy): Web
  * Resolves the strictest video/live-view privacy policy across all segments of a RunJob
  * (preserving `ENTIRE_ATTEMPT_NO_VIDEO` and `SANITIZED_FULL_CHROME` across combined runs).
  */
+/** Whether a Run under this capture policy publishes no Live View. Only a Run with no video hides it. */
+export function liveViewHiddenFor(capturePolicy: string | undefined): boolean {
+  return capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
+}
+
 export function resolveEffectiveCapturePolicy(job: RunJob): WebPlanCapturePolicy {
   let policy: WebPlanCapturePolicy = 'STANDARD';
   for (const explicit of [
@@ -585,7 +590,9 @@ export class E2eDeviceEngine implements Engine {
       throw new EngineError('MODEL_PREFLIGHT_FAILED', `The model check before the lease failed (${preflight.code}): ${preflight.message}`, { stage: 'setup', retryable: true });
     }
     const capturePolicy = resolveEffectiveCapturePolicy(job);
-    const hideLiveView = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO' || capturePolicy === 'SANITIZED_FULL_CHROME';
+    // Live View shows what the recording keeps: only a Run with no video at all (a sign-in link step) hides it.
+    // A sign-in or sign-up step keeps its recording (passwords render masked), so it keeps Live View too.
+    const hideLiveView = liveViewHiddenFor(capturePolicy);
     const disableVideo = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const session = await farm.prepare(job, build);
     if (!hideLiveView) {
