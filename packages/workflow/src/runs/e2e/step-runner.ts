@@ -43,6 +43,7 @@ import { classifyModelInfrastructureError } from './model-errors.ts';
 import { classify, isRunnerTimeout, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
 import { scrubText, secretPatterns } from './substeps.ts';
 import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
+import { withModelTier } from './model-tier.ts';
 
 const VALID_STEP_TYPES: ReadonlySet<string> = new Set<PlainStepType>([
   'act',
@@ -596,7 +597,7 @@ export class E2eStepRunner implements StepRunnerPort {
     await writeFile(planFile, JSON.stringify(planDoc, null, 2), 'utf8');
 
     const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
-    const baseEnv = scrubEnvFn({ ...process.env, ...this.#o.env });
+    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), params.job.teamId);
     const args = [
       'e2e',
       'run',
@@ -1147,7 +1148,7 @@ export class E2eStepRunner implements StepRunnerPort {
     };
 
     const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
-    const baseEnv = scrubEnvFn({ ...process.env, ...this.#o.env });
+    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), job.teamId);
     const args = [
       'e2e',
       'run',

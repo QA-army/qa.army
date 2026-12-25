@@ -668,7 +668,7 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
   const selection = resolveAgentSelection(env, plan);
   const judgeSelection = resolveJudgeSelection(env, plan, selection);
   const chain = resolveFallbackChain(selection, env);
-  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallbacks=${chain.length ? chain.map((f) => `${f.provider}/${f.modelId}`).join(',') : 'off'} key=${plan?.key ?? 'direct'}`);
+  console.error(`qa-army e2e agent: tier=${env.QAARMY_MODEL_TIER ?? 'customer'} provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallbacks=${chain.length ? chain.map((f) => `${f.provider}/${f.modelId}`).join(',') : 'off'} key=${plan?.key ?? 'direct'}`);
   const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
   const model = buildLanguageModel(selection, env);
   const judgeModel = judgeSelection.provider === selection.provider && judgeSelection.modelId === selection.modelId
