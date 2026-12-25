@@ -41,7 +41,8 @@ export type QaArmyOptions = {
   effort?: string;
   plannerModel?: string;
   concurrency: number;
-  report: 'confirmed' | 'all';
+  report: 'confirmed' | 'not-rejected' | 'all';
+  maxUsd?: number;
   video: boolean;
   cdpEndpoint?: string;
 };
@@ -53,7 +54,8 @@ export function qaArmyOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): QaAr
     effort: env.QA_ARMY_EFFORT?.trim() || (model.startsWith('openai/') ? 'medium' : undefined),
     plannerModel: env.QA_ARMY_PLANNER_MODEL?.trim() || undefined,
     concurrency: Number(env.QA_ARMY_CONCURRENCY ?? 4),
-    report: env.QA_ARMY_REPORT === 'all' ? 'all' : 'confirmed',
+    report: env.QA_ARMY_REPORT === 'all' || env.QA_ARMY_REPORT === 'confirmed' ? env.QA_ARMY_REPORT : 'not-rejected',
+    maxUsd: env.QA_ARMY_MAX_USD ? Number(env.QA_ARMY_MAX_USD) : undefined,
     video: env.QA_ARMY_VIDEO !== '0',
     cdpEndpoint: env.QA_ARMY_CDP_ENDPOINT?.trim() || undefined,
   };
@@ -96,6 +98,7 @@ export function huntInput(context: AgentContext, options: QaArmyOptions, minutes
     context: context_,
     video: options.video,
     ...(options.cdpEndpoint ? { cdpEndpoint: options.cdpEndpoint } : {}),
+    ...(options.maxUsd ? { maxUsd: options.maxUsd } : {}),
   };
 }
 
@@ -104,6 +107,7 @@ type HuntReport = {
   status: string;
   confirmed: HuntCandidate[];
   unverified: HuntCandidate[];
+  rejected: HuntCandidate[];
   rounds: { charters: { slug: string; persona: string; startRoute: string }[] }[];
   cost: { exploreUsd: number; verifyUsd: number; plannerInputTokens: number; plannerOutputTokens: number };
   model: string;
@@ -206,7 +210,14 @@ class QaArmyAgent {
     const raw = await readFile(join(this.huntDir, 'hunt-report.json'), 'utf8').catch(() => null);
     if (raw === null) throw new Error('The QA.army hunt wrote no report, so there is nothing to grade');
     const report = JSON.parse(raw) as HuntReport;
-    const submitted = this.options.report === 'all' ? [...report.confirmed, ...report.unverified] : report.confirmed;
+    // not-rejected (the default): confirmed bugs and findings whose repro could not settle them, but never a
+    // finding whose repro passed. confirmed: only bugs a failing repro proved. all: every merged finding.
+    const submitted =
+      this.options.report === 'confirmed'
+        ? report.confirmed
+        : this.options.report === 'all'
+          ? [...report.confirmed, ...report.unverified, ...report.rejected]
+          : [...report.confirmed, ...report.unverified];
     const charters = report.rounds.flatMap((r) => r.charters);
     await writeFile(
       join(this.context.reportDirectory, 'report.json'),

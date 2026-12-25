@@ -263,6 +263,9 @@ test('the CLI reads passwords from named environment variables only', async () =
   assert.equal(options.accounts[0].role, 'Owner');
   assert.equal(options.entryPoints.length, 2);
   assert.equal(options.verify, true);
+  assert.equal(options.maxUsd, undefined);
+  const capped = await parseCli(['--input', input, '--url', 'http://x/', '--model', 'openai/m', '--minutes', '10', '--max-usd', '9.5'], { ALEX_PW: 'momentic-1' });
+  assert.equal(capped.maxUsd, 9.5);
   await assert.rejects(parseCli(['--input', input, '--url', 'http://x/', '--model', 'openai/m', '--minutes', '10'], {}), /ALEX_PW is not set/);
   await assert.rejects(parseCli(['--url', 'http://x/', '--scope', 's', '--entry', 'no-slash', '--model', 'openai/m', '--minutes', '10'], {}), /starting with \//);
   assert.deepEqual(await parseCli(['--help']), { help: true });

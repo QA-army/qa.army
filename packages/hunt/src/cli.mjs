@@ -20,6 +20,7 @@ export const USAGE = `Usage: qa-army-hunt --url <app url> --scope <area> --entry
   --context <text>       what explorers must know about this app (seed data, what not to click)
   --no-verify            skip repro tests and report every merged finding as unverified
   --no-video             record no explorer or repro videos (needs no ffmpeg)
+  --max-usd <n>          stop starting paid work once e2e's cost estimates would pass this many dollars
   --cdp-endpoint <url>   drive a browser someone else hosts (OpenDeviceRouter, a CDP container) instead of launching Chromium
   --out <dir>            where hunt-report.json goes (default: the hunt directory)
 `;
@@ -43,6 +44,7 @@ export async function parseCli(argv, env = process.env) {
       context: { type: 'string' },
       'no-verify': { type: 'boolean', default: false },
       'no-video': { type: 'boolean', default: false },
+      'max-usd': { type: 'string' },
       out: { type: 'string' },
       'cdp-endpoint': { type: 'string' },
       help: { type: 'boolean', default: false },
@@ -75,6 +77,7 @@ export async function parseCli(argv, env = process.env) {
     outDir: values.out ?? file.outDir,
     cdpEndpoint: values['cdp-endpoint'] ?? file.cdpEndpoint,
     video: values['no-video'] ? false : file.video !== false,
+    ...(values['max-usd'] !== undefined || file.maxUsd !== undefined ? { maxUsd: Number(values['max-usd'] ?? file.maxUsd) } : {}),
   };
   for (const [key, value] of Object.entries({ url: options.targetUrl, scope: options.scope, model: options.model })) {
     if (!value) throw new Error(`--${key} is required\n\n${USAGE}`);

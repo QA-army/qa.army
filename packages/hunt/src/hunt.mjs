@@ -44,7 +44,7 @@ export function roundBudget({ remainingMs, totalMs, round, concurrency, verifyRe
  *   accounts?: { name: string, username: string, password: string, role?: string }[],
  *   model: string, effort?: string, plannerModel?: string,
  *   minutes: number, concurrency?: number, maxRounds?: number, verify?: boolean, maxVerifyPerRound?: number,
- *   personas?: any[], context?: string, outDir?: string, huntId?: string, cdpEndpoint?: string, video?: boolean,
+ *   personas?: any[], context?: string, outDir?: string, huntId?: string, cdpEndpoint?: string, video?: boolean, maxUsd?: number, jobEstimateUsd?: number,
  *   signal?: AbortSignal, log?: (line: string) => void, env?: NodeJS.ProcessEnv,
  * }} options
  */
@@ -68,6 +68,11 @@ export async function runHunt(options) {
   const concurrency = Math.max(1, Math.min(8, Math.floor(options.concurrency ?? 4)));
   const verifyEnabled = options.verify !== false;
   const video = options.video !== false;
+  // A spending cap on e2e's own cost estimates. A charter's cost is known only when it ends, so no
+  // new charter or repro starts once the spend so far, plus what is running at the average so far,
+  // would pass the cap.
+  const maxUsd = options.maxUsd !== undefined && options.maxUsd !== null ? Number(options.maxUsd) : null;
+  if (maxUsd !== null && !(maxUsd > 0)) throw new Error('--max-usd must be more than 0');
   const huntId = options.huntId ?? `hunt_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   // The hunt directory sits under the e2e Web project so the generated config resolves its packages.
   const huntDir = resolve(join(root, '.e2e', 'hunts', huntId));
@@ -109,7 +114,7 @@ export async function runHunt(options) {
     rejected: [],
     unverified: [],
     candidates: [],
-    cost: { exploreUsd: 0, verifyUsd: 0, plannerInputTokens: 0, plannerOutputTokens: 0 },
+    cost: { exploreUsd: 0, verifyUsd: 0, plannerInputTokens: 0, plannerOutputTokens: 0, capUsd: maxUsd, capReached: false },
     huntDir,
   };
   let candidates = [];
@@ -133,6 +138,29 @@ export async function runHunt(options) {
 
   const signal = options.signal;
   const remaining = () => deadline - Date.now();
+  const spend = { done: 0, finished: 0, running: 0 };
+  // Before any job has finished, a job is assumed to cost what one 10-minute charter usually does.
+  const average = () => (spend.finished > 0 ? spend.done / spend.finished : options.jobEstimateUsd ?? 2);
+  /** False once starting one more paid job could pass the cap. */
+  const canSpend = () => {
+    if (maxUsd === null) return true;
+    const projected = report.cost.exploreUsd + report.cost.verifyUsd + (spend.running + 1) * average();
+    if (projected <= maxUsd) return true;
+    if (!report.cost.capReached) log(`spending cap of $${maxUsd} reached; starting no more paid work`);
+    report.cost.capReached = true;
+    return false;
+  };
+  const track = async (job) => {
+    spend.running++;
+    try {
+      const result = await job();
+      spend.done += result.costUsd ?? 0;
+      spend.finished++;
+      return result;
+    } finally {
+      spend.running--;
+    }
+  };
   // Leave time to verify a round's findings: one repro wave, plus a minute to write the report.
   const repro = Math.min(300_000, Math.max(120_000, Math.floor(totalMs / 12)));
   const verifyReserveMs = verifyEnabled ? repro + 60_000 : 60_000;
@@ -141,7 +169,7 @@ export async function runHunt(options) {
   try {
     for (let round = 1; round <= maxRounds && !signal?.aborted; round++) {
       const budget = roundBudget({ remainingMs: remaining(), totalMs, round, concurrency, verifyReserveMs });
-      if (!budget) break;
+      if (!budget || !canSpend()) break;
       const charters = await planCharters(
         {
           targetUrl: options.targetUrl,
@@ -165,8 +193,9 @@ export async function runHunt(options) {
 
       const known = new Set(candidates.map((c) => c.id));
       const results = await mapLimit(charters, concurrency, async (charter) => {
+        if (!canSpend()) return { charter, findings: [], error: null, failure: null, ended: 'skipped', durationMs: 0, costUsd: 0, skipped: true };
         const timeoutMs = Math.min(budget.charterMs, Math.max(MIN_CHARTER_MS, remaining() - verifyReserveMs));
-        const result = await runCharter({ cliPath, configPath, huntDir, charter, maxSteps: budget.maxSteps, timeoutMs, env: childEnv, signal, video });
+        const result = await track(() => runCharter({ cliPath, configPath, huntDir, charter, maxSteps: budget.maxSteps, timeoutMs, env: childEnv, signal, video }));
         report.cost.exploreUsd += result.costUsd;
         roundRecord.charters.push({
           ...charter,
@@ -183,10 +212,11 @@ export async function runHunt(options) {
       });
       // A round whose every charter aborted on an error without a finding is a setup problem (a
       // model key, a browser, the app), not an empty app. Two such rounds in a row end the hunt.
-      const brokenRound = results.length > 0 && results.every((r) => r.findings.length === 0 && Boolean(r.error || (r.failure && r.ended === 'aborted')));
+      const ran = results.filter((r) => !r.skipped);
+      const brokenRound = ran.length > 0 && ran.every((r) => r.findings.length === 0 && Boolean(r.error || (r.failure && r.ended === 'aborted')));
       brokenRounds = brokenRound ? brokenRounds + 1 : 0;
       if (brokenRounds >= 2) {
-        const reason = results.map((r) => r.error ?? r.failure).find(Boolean) ?? 'every exploration aborted at once';
+        const reason = ran.map((r) => r.error ?? r.failure).find(Boolean) ?? 'every exploration aborted at once';
         throw new Error(`Two rounds in a row failed before exploring anything: ${reason}`);
       }
 
@@ -194,8 +224,8 @@ export async function runHunt(options) {
         const fresh = candidates.filter((c) => c.status === 'candidate' && !known.has(c.id));
         const queue = fresh.slice(0, options.maxVerifyPerRound ?? 40);
         await mapLimit(queue, concurrency, async (candidate) => {
-          if (signal?.aborted || remaining() < 90_000) return;
-          const verdict = await verifyCandidate({
+          if (signal?.aborted || remaining() < 90_000 || !canSpend()) return;
+          const verdict = await track(() => verifyCandidate({
             cliPath,
             configPath,
             huntDir,
@@ -208,7 +238,7 @@ export async function runHunt(options) {
             signal,
             onUsage,
             video,
-          });
+          }));
           report.cost.verifyUsd += verdict.costUsd;
           Object.assign(candidate, {
             status: verdict.verdict,
