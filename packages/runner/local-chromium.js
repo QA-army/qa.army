@@ -108,6 +108,8 @@ function host(root, ref, launchOptions = {}) {
         stage = "launch";
         context = await chromium.launchPersistentContext(profile, {
           headless: true, chromiumSandbox: process.platform !== "linux", timeout: 20000,
+          // Headless Chromium refuses clipboard access, so a working Copy button would fail its check.
+          permissions: ["clipboard-read", "clipboard-write"],
           ...(launchOptions.viewport ? { viewport: launchOptions.viewport } : {}),
           ...(launchOptions.recordVideo ? { recordVideo: launchOptions.recordVideo } : {}),
           ...(launchOptions.extraHTTPHeaders ? { extraHTTPHeaders: launchOptions.extraHTTPHeaders } : {}),

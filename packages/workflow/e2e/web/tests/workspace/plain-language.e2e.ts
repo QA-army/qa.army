@@ -364,6 +364,8 @@ async function executePlanSteps(
   const { liveFrames, sensor, resolvePlaywrightPage } = preattached ?? await attachRunCapture(browser, planInfo.projectId);
   const continueOnAssert = planInfo.continueOnAssertionFailure === true;
   const softFailures: string[] = [];
+  // Kept only while every soft failure is a check the judge could not decide: one real failure outweighs them.
+  let undecided: unknown;
   try {
     for (const [i, step] of steps.entries()) {
       // The screenshot after the step is named after it: "3-open-pricing".
@@ -409,6 +411,8 @@ async function executePlanSteps(
           isLlmOrchestrated,
         });
         if (isAssertion && continueOnAssert) {
+          const inconclusive = (err as { code?: string }).code === 'ASSERTION_INCONCLUSIVE';
+          undecided = inconclusive && (softFailures.length === 0 || undecided) ? (undecided ?? err) : undefined;
           softFailures.push(`Step ${i + 1} (${step.title}): ${message}`);
           await app.screenshot(label);
           continue;
@@ -427,6 +431,7 @@ async function executePlanSteps(
       });
       if (step.type !== 'screenshot') await app.screenshot(label);
     }
+    if (undecided) throw undecided;
     if (softFailures.length > 0) {
       throw new Error(`Soft assertion failures (${softFailures.length}): ${softFailures.join('; ')}`);
     }

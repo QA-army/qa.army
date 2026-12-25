@@ -193,6 +193,15 @@ export const MIDSCENE_FALLBACK_PATCH = 'midscene-blocked-fallback-v1';
 export const STEP_LEVEL_EXECUTION_PATCH = 'step-level-execution-v1';
 
 /**
+ * The workflow's patch id for the one rerun of a FAILED test (`keepFirstFailure`, then the same lane
+ * again): a run that started on a worker without it replays without it, so a deploy mid-run is safe.
+ */
+export const FLAKE_RERUN_PATCH = 'flake-rerun-v1';
+
+/** The first execution's evidence is kept under this prefix, as the rerun writes the plain names. */
+export const FIRST_FAILURE_PREFIX = 'first-failure-';
+
+/**
  * The workflow's patch id for turn-level `DiscoveryRunWorkflow` decomposition (`observeScreenActivity`
  * -> deterministic same-origin guardrail -> `decideNextExploreStepActivity` ->
  * `executeExploreStepActivity` with `continueAsNew` every 25 turns).
@@ -220,6 +229,7 @@ export type StepAttemptStatus = 'PASSED' | 'FAILED' | 'BLOCKED' | 'SKIPPED';
 
 export type StepAttemptFailureCode =
   | 'ASSERTION_FAILED'
+  | 'ASSERTION_INCONCLUSIVE'
   | 'NOT_ACTIONABLE'
   | 'STEP_BUDGET_EXHAUSTED'
   | 'POLICY_DENIED'

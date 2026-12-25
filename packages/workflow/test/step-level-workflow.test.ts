@@ -4,7 +4,8 @@
 // - Step 8 `NOT_ACTIONABLE` `e2e -> Midscene` Attempt 2 escalation on the SAME live `SessionHandle`
 //   without re-running Steps 1-7
 // - Midscene Attempt 2 infra error preserves Attempt 1 `BLOCKED` verdict
-// - D16 invariant: evaluated `FAILED` (`ASSERTION_FAILED`) stops immediately and NEVER retries/escalates
+// - D16 invariant: evaluated `FAILED` (`ASSERTION_FAILED`) stops its session and never retries or escalates there;
+//   the whole test is rerun once on a fresh session (`flake-rerun-v1`), and a second failure keeps it FAILED
 // - Mutating-verb block guard (`Delete the workspace permanently`) blocks Midscene escalation
 // - `stepHandoff` skipped prefix honored
 // - Sticky worker crash (`SCHEDULE_TO_START` TimeoutFailure) sweeps dead lease, acquires fresh
@@ -428,6 +429,7 @@ test('testRunWorkflow step-level execution: Step 8 e2e->Midscene escalation, D16
       collectArtifacts: async () => {
         lifecycleOrder.push('collectArtifacts');
       },
+      keepFirstFailure: async () => ({ kept: 0 }),
       noteAttempt: async () => {},
       markCancelled: async () => {},
       reconcileHandoffCleanup: async () => ({ cleaned: 0, failed: 0 }),
@@ -730,7 +732,7 @@ test('testRunWorkflow step-level execution: Step 8 e2e->Midscene escalation, D16
     assert.deepEqual(verdict2.output.blockedReason?.errorCodes, ['STEP_TOOL_LIMIT_EXHAUSTED']);
     assert.equal(finalizeCalls.length, 1);
 
-    // --- Case 3: D16 invariant — FAILED (ASSERTION_FAILED) stops immediately & NEVER retries/escalates ---
+    // --- Case 3: D16 invariant — FAILED (ASSERTION_FAILED) never retries/escalates in its session; one fresh rerun confirms it ---
     resetState();
     scenario = 'd16-assertion-failed';
     await client.execute(WORKFLOW_TYPE, {
@@ -752,9 +754,9 @@ test('testRunWorkflow step-level execution: Step 8 e2e->Midscene escalation, D16
       ],
     });
     assert.deepEqual(
-      stepCalls.map((c) => `s${c.stepOrdinal}:a${c.attempt}:${c.runner}`),
-      ['s1:a1:e2e', 's2:a1:e2e'],
-      'D16: FAILED assertion must stop immediately with zero retries and zero Midscene calls',
+      stepCalls.map((c) => `${c.sessionId}:s${c.stepOrdinal}:a${c.attempt}:${c.runner}`),
+      ['sess_1:s1:a1:e2e', 'sess_1:s2:a1:e2e', 'sess_2:s1:a1:e2e', 'sess_2:s2:a1:e2e'],
+      'D16: a FAILED assertion stops its session with no step retry and no Midscene call; the test then reruns once on a fresh session',
     );
     const verdict3 = finalOutcome as {
       kind: string;
@@ -764,7 +766,8 @@ test('testRunWorkflow step-level execution: Step 8 e2e->Midscene escalation, D16
     assert.equal(verdict3.output.result, 'FAILED');
     assert.equal(verdict3.output.issues.length, 1);
     assert.equal(verdict3.stepResults[2]!.status, 'skipped');
-    assert.equal(finalizeCalls.length, 1);
+    assert.equal(finalizeCalls.length, 2);
+    assert.equal((finalOutcome as { confirmation?: { rerun: string } }).confirmation?.rerun, 'FAILED');
 
     // --- Case 4: Mutating-verb block guard prevents Midscene escalation ---
     resetState();

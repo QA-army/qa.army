@@ -13,7 +13,7 @@
 // Workflow sandbox rules, as workflows.ts: no Node, no I/O, no clocks; activities are types only.
 // Child workflows, IDs and parent close policy: https://docs.temporal.io/child-workflows ,
 // https://docs.temporal.io/parent-close-policy , https://docs.temporal.io/workflow-execution/workflowid-runid
-import { CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, log, ParentClosePolicy, patched, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
+import { CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, log, ParentClosePolicy, patched, proxyActivities, setHandler, sleep, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
 import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
 import type { DiscoveryExecutionResult, DiscoveryRunInput, DiscoveryRunWorkflow, ExploreFindingRecord, ObservedExploreStep } from './discovery-run.ts';
@@ -280,6 +280,38 @@ const control = proxyActivities<PrCheckActivities>({
   retry: { maximumAttempts: 5 },
 });
 
+/** How long one Test waits for a free Run slot in a full Workspace, and the pause between tries. */
+const ADMISSION_WAIT_MS = 30 * 60_000;
+const ADMISSION_POLL_MS = 15_000;
+/** Waiting for a Run slot, in place of failing the check. Recorded only by a check that has to wait. */
+export const ADMISSION_WAIT_PATCH = 'prcheck-admission-wait';
+
+/** The hosted admission's "no free Run slot yet" (its port throws it), told apart from a real fault. */
+function isAdmissionWaiting(error: unknown): boolean {
+  for (let e = error as Error | undefined; e instanceof Error; e = e.cause as Error | undefined) if (e.message.includes('ADMISSION_WAITING')) return true;
+  return false;
+}
+
+/**
+ * Admits one Test, waiting while the Workspace has no free Run slot. The slots are often held by this
+ * check's own Runs, so failing here would cancel the Runs that are about to free one. A Test still
+ * waiting at the limit is refused by itself and the other Tests keep their results.
+ */
+async function admitRun(input: AdmitPrCheckRunInput): Promise<AdmittedRun> {
+  const deadline = Date.now() + ADMISSION_WAIT_MS;
+  for (;;) {
+    try {
+      return await control.admitPrCheckRun(input);
+    } catch (error) {
+      if (isCancellation(error) || !isAdmissionWaiting(error) || !patched(ADMISSION_WAIT_PATCH)) throw error;
+      if (Date.now() >= deadline) {
+        return { admitted: false, runId: null, error: { code: 'ADMISSION_WAITING', message: 'No Run slot became free in this Workspace within 30 minutes', stage: 'plan', retryable: true } };
+      }
+      await sleep(ADMISSION_POLL_MS);
+    }
+  }
+}
+
 /**
  * ADR-007 2-queue separation: Hermes `planPrCheck` runs exclusively on `qa-army-control` (CONTROL_QUEUE),
  * isolated from browser binaries and repository credentials.
@@ -521,7 +553,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
       const started: { item: PrCheckItem; done: Promise<unknown> }[] = [];
       for (const item of items.filter((i) => !exploreItems.some((e) => e.item === i))) {
         const test = tests.find((t) => t.testId === item.testId)!;
-        const admitted = await control.admitPrCheckRun({ check: input, target, test });
+        const admitted = await admitRun({ check: input, target, test });
         if (!admitted.admitted) {
           Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
           continue;
@@ -614,7 +646,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           if (!reproTest) {
             Object.assign(entry.item, { status: 'ERROR', reason: 'EXPLORE_REPRO_UNAVAILABLE: could not save candidate repro Test', ended: true });
           } else {
-            const reproAdmitted = await control.admitPrCheckRun({ check: input, target, test: reproTest });
+            const reproAdmitted = await admitRun({ check: input, target, test: reproTest });
             if (!reproAdmitted.admitted) {
               Object.assign(entry.item, { status: 'ERROR', reason: `${reproAdmitted.error.code}: ${reproAdmitted.error.message}`, ended: true });
             } else {
@@ -663,7 +695,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           const baseStarted: { item: PrCheckItem; done: Promise<'completed' | 'failed'> }[] = [];
           for (const item of baseItems) {
             const test = baseTests.find((t) => t.testId === item.testId)!;
-            const admitted = await control.admitPrCheckRun({ check: baseCheck, target: baseTarget, test, chargeable: false });
+            const admitted = await admitRun({ check: baseCheck, target: baseTarget, test, chargeable: false });
             if (!admitted.admitted) {
               Object.assign(item, { reason: `${admitted.error.code}: ${admitted.error.message}`, ended: true });
               continue;

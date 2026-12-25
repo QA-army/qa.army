@@ -85,7 +85,7 @@ export interface TriggerRunResponse {
 
 // --- Our extension: GET /v1/x/runs/{runId}/page (run-page contract v2) ---
 
-/** Computed by the API's one versioned status table (backend/src/status/, rules "2026-10"). The UI shows it and never computes one. */
+/** Computed by the API's one versioned status table (backend/src/status/, rules "2026-12"). The UI shows it and never computes one. */
 export interface RunPageStatus {
   readonly status: RunStatus;
   readonly label: string;
@@ -97,6 +97,13 @@ export interface RunPageStatus {
     readonly mockedDetail: readonly string[];
     readonly retries: number | null;
     readonly modelCalls: number | null;
+    /** Set when the first execution FAILED: how its one rerun ended. */
+    readonly confirmation?: {
+      readonly first: "FAILED";
+      readonly rerun: "PASS" | "FAILED" | "NO_VERDICT" | "NOT_RUN";
+      readonly reason: string;
+      readonly detail?: string;
+    };
   };
 }
 

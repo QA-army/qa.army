@@ -20,6 +20,7 @@ export type StepAttemptStatus = 'PASSED' | 'FAILED' | 'BLOCKED' | 'SKIPPED';
 
 export type StepAttemptFailureCode =
   | 'ASSERTION_FAILED'
+  | 'ASSERTION_INCONCLUSIVE'
   | 'NOT_ACTIONABLE'
   | 'STEP_BUDGET_EXHAUSTED'
   | 'POLICY_DENIED'

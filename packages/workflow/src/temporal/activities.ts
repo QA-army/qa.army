@@ -7,7 +7,8 @@ import type { DeviceFarmName, StepResult } from '@qa-army-platform/contracts';
 import { type AppMapOutcome, appMapWords } from '../runs/app-map.ts';
 import { type Engine, EngineError, type RunJob, type RunPatch, type WebPlanAuthContinuation, type WebPlanCapturePolicy, type WebPlanStepHandoff } from '../runs/engine.ts';
 import { type DeviceLogsOutcome, deviceLogsWords } from '../runs/device-logs.ts';
-import type { EvidenceStore } from '../runs/evidence.ts';
+import { VIDEO_FILE } from '../runs/e2e/evidence.ts';
+import { type EvidenceStore, isEvidenceName } from '../runs/evidence.ts';
 import { finishRun, markRunning, recordPatch, type RunError, type RunOutcome, runError, saveStepResult, UNLESS_CANCELLED } from '../runs/lifecycle.ts';
 import { checkEvidence, writeManifest } from '../runs/manifest.ts';
 import { type PreviewOutcome, previewWords } from '../runs/recording-preview.ts';
@@ -19,6 +20,7 @@ import {
   type AcquireSessionInput,
   type AttemptInput,
   ENGINE_FAILURE,
+  FIRST_FAILURE_PREFIX,
   type FinalizedSessionArtifacts,
   type FinalizeSessionInput,
   type Lane,
@@ -246,6 +248,7 @@ function stepErrorCodeOf(code: StepAttemptFailureCode | undefined): StepResult['
     case 'NOT_ACTIONABLE':
       return 'AUTOMATION_CAPABILITY_UNSUPPORTED';
     case 'POLICY_DENIED':
+    case 'ASSERTION_INCONCLUSIVE':
       return 'STEP_NO_CONCLUSION';
     default:
       return null;
@@ -621,8 +624,59 @@ export function createActivities(deps: ActivityDeps) {
       await store.patchRun(ref.teamId, ref.runId, { evidenceCheck });
     },
 
+    /**
+     * Before a failed test is rerun: keeps what the first execution left under FIRST_FAILURE_PREFIX,
+     * since the rerun writes the same names, and clears the live step rows and steps.json so nothing
+     * from the first execution can be read as the rerun's. A copy already made is left alone, so a
+     * Temporal retry is safe. Throws when the evidence can't be kept; the workflow then doesn't rerun.
+     */
+    async keepFirstFailure(ref: RunRef): Promise<{ kept: number }> {
+      let kept = 0;
+      if (deps.evidence) {
+        const items = await deps.evidence.list(ref.teamId, ref.runId);
+        const names = new Set(items.map((item) => item.name));
+        for (const item of items) {
+          if (item.name.startsWith(FIRST_FAILURE_PREFIX)) continue;
+          const copy = firstFailureName(item.name, item.sha256);
+          if (names.has(copy)) continue;
+          const stored = await deps.evidence.get(ref.teamId, ref.runId, item.name);
+          if (!stored) throw new Error(`Evidence ${item.name} could not be read back before the rerun`);
+          await deps.evidence.put(ref.teamId, ref.runId, copy, stored.bytes, { mediaType: stored.mediaType, capturedAt: stored.capturedAt });
+          kept += 1;
+        }
+        if (names.has(STEPS_FILE)) {
+          const cleared: StoredSteps = { version: 1, flow: 'rerun', steps: [] };
+          await deps.evidence.put(ref.teamId, ref.runId, STEPS_FILE, new TextEncoder().encode(JSON.stringify(cleared)), { mediaType: 'application/json' });
+        }
+      }
+      await store.patchRun(ref.teamId, ref.runId, { stepResults: [] }, UNLESS_CANCELLED);
+      return { kept };
+    },
+
     async finishRun(input: { ref: RunRef; outcome: RunOutcome }): Promise<boolean> {
-      return finishRun(store, input.ref.teamId, input.ref.runId, input.outcome, now());
+      const { ref, outcome } = input;
+      const rerun = outcome.confirmation?.rerun;
+      if (outcome.kind === 'verdict' && (rerun === 'PASS' || rerun === 'FAILED') && deps.evidence) {
+        // A rerun that recorded no video leaves the first execution's in place: that is not its evidence.
+        const items = await deps.evidence.list(ref.teamId, ref.runId);
+        const video = items.find((item) => item.name === VIDEO_FILE);
+        const first = items.find((item) => item.name === firstFailureName(VIDEO_FILE, ''));
+        if (video && first && video.sha256 === first.sha256) {
+          const detail = 'The rerun left no recording of its own';
+          return finishRun(
+            store,
+            ref.teamId,
+            ref.runId,
+            {
+              kind: 'error',
+              error: { code: 'RERUN_UNVERIFIED', message: `Failed once, and the rerun could not confirm it: ${detail}`, stage: 'execute', retryable: true },
+              confirmation: { ...outcome.confirmation!, rerun: 'NO_VERDICT', detail },
+            },
+            now(),
+          );
+        }
+      }
+      return finishRun(store, ref.teamId, ref.runId, outcome, now());
     },
 
     /** A run cancelled outside the API (say, from Temporal's UI) is marked cancelled here. The API's cancel has already done it. */
@@ -1019,6 +1073,14 @@ export function createActivities(deps: ActivityDeps) {
       }
     },
   };
+}
+
+/** The name a first execution's file is kept under. One too long for the prefix is named by its hash. */
+function firstFailureName(name: string, sha256: string): string {
+  const copy = `${FIRST_FAILURE_PREFIX}${name}`;
+  if (isEvidenceName(copy)) return copy;
+  const dot = name.lastIndexOf('.');
+  return `${FIRST_FAILURE_PREFIX}${sha256.slice(0, 16)}${dot > 0 ? name.slice(dot) : ''}`;
 }
 
 export type RunActivities = ReturnType<typeof createActivities>;
