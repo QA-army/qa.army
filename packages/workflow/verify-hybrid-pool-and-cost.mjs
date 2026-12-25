@@ -747,7 +747,7 @@ test('e2e.config.ts wires connect.cdpEndpoint alongside Vercel bypass headers an
   const remote = loadCfg({ QAARMY_CDP_ENDPOINT: 'wss://hb.example/cdp/123?token=secret_cdp_tok', QAARMY_APP_IDENTITY: 'ws/prj' });
   assert.equal(remote.appIdentity, 'ws/prj');
   assert.equal(remote.targetEngineName, 'web');
-  assert.deepEqual(remote.agents, ['default', 'fast']);
+  assert.deepEqual(remote.agents, ['default', 'fast', 'arbiter']);
   assert.equal(remote.secrets['qaarmy-cdp-endpoint'], 'wss://hb.example/cdp/123?token=secret_cdp_tok');
   assert.equal(remote.secrets['qaarmy-vercel-bypass'], VALID_BYPASS);
   assert.equal(remote.video, null, 'Remote CDP sessions must skip Playwright recordVideo to avoid CLEANUP_TIMEOUT');
