@@ -112,6 +112,7 @@ jobs:
           npm run test:api
           npm run verify:runner
           npm ci --no-audit --no-fund --prefix packages/workflow/e2e/web
+          npm test --prefix packages/hunt
           npm run verify:link-target-checks --workspace @qa-army/workflow
           npm run verify:provider-fallback --workspace @qa-army/workflow
           npm run check:ui

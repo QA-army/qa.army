@@ -1,8 +1,8 @@
 QA.army (Self-Hosted) — Third-Party Attribution Notices
 Copyright (c) 2026 QA.army.
 
-First-party code in the root workspace (`QA-army/qa.army`), `bench/`, and
-`packages/hermes/` is licensed under the GNU Affero General Public License v3.0
+First-party code in the root workspace (`QA-army/qa.army`), `bench/`,
+`packages/hermes/`, and `packages/hunt/` is licensed under the GNU Affero General Public License v3.0
 only (`AGPL-3.0-only`; see LICENSE). Subpackages carrying an explicit `MIT`
 license in their `package.json` (`apps/*`, `packages/cli`, `packages/contracts`,
 `packages/platform-contracts`, `packages/receipt`, `packages/runner`,
