@@ -13,6 +13,7 @@
     "bench:e2e": "node e2e-bench-local.mjs",
     "bench:e2e:summarize": "node e2e-bench-summarize.mjs",
     "bench:e2e:check": "node e2e-bench-summarize.mjs --check",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "bench:reliability:summarize": "node reliability-summarize.mjs --tallies e2e-bench.results.json"
   }
 }
