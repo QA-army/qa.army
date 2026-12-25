@@ -41,6 +41,7 @@ import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, STEP_TELEMETRY_FILE } from './evide
 import type { ReportStep } from './report.ts';
 import { emailPatterns, scrubSecrets, scrubText, secretPatterns, substepsOf, toSubstepPayload } from './substeps.ts';
 import { DEFAULT_GRACE_MS, type SpawnRunner, spawnRunner } from './suite-engine.ts';
+import { withModelTier } from './model-tier.ts';
 
 export const LIVE_SUBSTEP_PREFIX = '@@QAARMY_SUBSTEP@@ ';
 const MAX_GOAL_CHARS = 2_000;
@@ -837,7 +838,7 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         // Outside Temporal activity (unit test)
       }
 
-      const scrubbedEnv = deps.farm ? deps.farm.scrubEnv({ ...process.env, ...deps.env }) : { ...process.env, ...deps.env };
+      const scrubbedEnv = withModelTier(deps.farm ? deps.farm.scrubEnv({ ...process.env, ...deps.env }) : { ...process.env, ...deps.env }, run.workspaceId);
       const { QAARMY_VERCEL_BYPASS_SECRET: _ignoredBypass, QAARMY_CDP_ENDPOINT: _ignoredCdp, ...baseEnv } = scrubbedEnv;
       const bypassSecret = await resolveValidatedVercelBypassSecret(deps.resolvePreviewHeaders, {
         runId: run.runId ?? run.exploreRunId,

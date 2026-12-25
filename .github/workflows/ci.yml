@@ -115,6 +115,7 @@ jobs:
           npm run verify:link-target-checks --workspace @qa-army/workflow
           npm run verify:provider-fallback --workspace @qa-army/workflow
           npm run verify:live-view-policy --workspace @qa-army/workflow
+          npm run verify:model-tier --workspace @qa-army/workflow
           npm run check:ui
           npm run build:ui
           git diff --exit-code HEAD
