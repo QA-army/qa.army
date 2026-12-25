@@ -489,50 +489,99 @@ export function toBedrockModelId(modelId: string): string {
   return /-\d{8}$/.test(bare) ? `us.anthropic.${bare}-v1:0` : `us.anthropic.${bare}`;
 }
 
+/** Bedrock models the hosted workers' role can always invoke, newest first; cross-region profiles route around a regional outage. */
+export const BEDROCK_STABLE_MODELS = [
+  'global.anthropic.claude-sonnet-4-6',
+  'us.anthropic.claude-sonnet-4-6',
+  'global.anthropic.claude-haiku-4-5-20251001-v1:0',
+] as const;
+
+const BEDROCKISH = /^(?:(?:us|global|eu|apac|au|ca|jp)\.)?anthropic\.|^amazon\./;
+
+function parseFallbackEntry(raw: string, env: Readonly<Record<string, string | undefined>>): AgentSelection | null {
+  const [providerPart, ...modelParts] = raw.split('=');
+  const provider = providerPart!.trim().toLowerCase();
+  const model = modelParts.join('=').trim();
+  const anthropicKey = env.ANTHROPIC_API_KEY?.trim() || undefined;
+  const geminiKey = (env.GOOGLE_GENERATIVE_AI_API_KEY ?? env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY)?.trim() || undefined;
+  if (provider === 'bedrock') return { provider: 'bedrock', modelId: model || BEDROCK_STABLE_MODELS[0] };
+  if (provider === 'anthropic') return anthropicKey ? { provider: 'anthropic', modelId: normalizeAnthropicModelId(model || DEFAULT_ANTHROPIC_MODEL), apiKey: anthropicKey } : null;
+  if (provider === 'gemini' || provider === 'google') return geminiKey ? { provider: 'gemini', modelId: model || env.QAARMY_GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL, apiKey: geminiKey } : null;
+  throw new Error(`Unsupported provider in QAARMY_AGENT_FALLBACKS: ${provider}`);
+}
+
 /**
- * The provider a model call falls back to when its own provider can't serve it (provider-fallback.ts):
- * Bedrock for a direct Anthropic model, direct Anthropic for a Bedrock model when ANTHROPIC_API_KEY is set.
- * `QAARMY_AGENT_FALLBACK_PROVIDER=bedrock|anthropic` picks one, `off` turns fallback off, and
- * `QAARMY_FALLBACK_MODEL` overrides the model it uses.
+ * The ordered list of models a call falls back to when its own provider can't serve it (provider-fallback.ts).
+ * Default: Bedrock first (the selection's own model as a Bedrock profile, the configured QAARMY_AGENT_MODEL, then
+ * models the hosted role can always invoke, on cross-region profiles), then direct Anthropic and Gemini when
+ * their keys are present. `QAARMY_AGENT_FALLBACKS=bedrock=<model>,anthropic,gemini` sets the list exactly,
+ * `QAARMY_AGENT_FALLBACK_PROVIDER=bedrock|anthropic|gemini` keeps one provider, `off` turns fallback off and
+ * `QAARMY_FALLBACK_MODEL` puts one model first.
  */
+export function resolveFallbackChain(
+  selection: AgentSelection,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AgentSelection[] {
+  const only = env.QAARMY_AGENT_FALLBACK_PROVIDER?.trim().toLowerCase();
+  if (only === 'off' || only === 'none' || only === 'false' || only === '0') return [];
+  if (only && !['bedrock', 'anthropic', 'gemini', 'google'].includes(only)) throw new Error(`Unsupported QAARMY_AGENT_FALLBACK_PROVIDER: ${only}`);
+  const anthropicKey = env.ANTHROPIC_API_KEY?.trim() || undefined;
+  const geminiKey = (env.GOOGLE_GENERATIVE_AI_API_KEY ?? env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY)?.trim() || undefined;
+  const fromClaude = selection.provider === 'anthropic' || selection.provider === 'bedrock';
+  const override = env.QAARMY_FALLBACK_MODEL?.trim();
+  let chain: AgentSelection[] = [];
+  const explicit = env.QAARMY_AGENT_FALLBACKS?.trim();
+  if (explicit) {
+    chain = explicit.split(',').map((e) => e.trim()).filter(Boolean).map((e) => parseFallbackEntry(e, env)).filter((e): e is AgentSelection => e !== null);
+  } else {
+    const bedrock: string[] = [];
+    if (override && (only === 'bedrock' || (!only && BEDROCKISH.test(override)))) bedrock.push(override);
+    if (fromClaude && selection.provider !== 'bedrock') bedrock.push(toBedrockModelId(selection.modelId));
+    const configured = env.QAARMY_AGENT_MODEL?.trim();
+    if (configured && BEDROCKISH.test(configured)) bedrock.push(configured);
+    bedrock.push(...BEDROCK_STABLE_MODELS);
+    chain.push(...bedrock.map((modelId) => ({ provider: 'bedrock' as const, modelId })));
+    if (anthropicKey) {
+      const modelId = normalizeAnthropicModelId(override && only === 'anthropic' ? override : fromClaude ? selection.modelId : DEFAULT_ANTHROPIC_MODEL);
+      chain.push({ provider: 'anthropic', modelId, apiKey: anthropicKey });
+    }
+    if (geminiKey) {
+      const modelId = override && (only === 'gemini' || only === 'google') ? override : selection.provider === 'gemini' ? selection.modelId : env.QAARMY_GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+      chain.push({ provider: 'gemini', modelId, apiKey: geminiKey });
+    }
+    if (only) chain = chain.filter((e) => e.provider === (only === 'google' ? 'gemini' : only));
+  }
+  const seen = new Set([`${selection.provider}/${selection.modelId}`]);
+  return chain.filter((e) => {
+    const key = `${e.provider}/${e.modelId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** The first model in the fallback chain, or null when there is none. */
 export function resolveFallbackSelection(
   selection: AgentSelection,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): AgentSelection | null {
-  const raw = env.QAARMY_AGENT_FALLBACK_PROVIDER?.trim().toLowerCase();
-  if (raw === 'off' || raw === 'none' || raw === 'false' || raw === '0') return null;
-  const anthropicKey = env.ANTHROPIC_API_KEY?.trim() || undefined;
-  let target: AgentProvider | null;
-  if (raw === 'bedrock' || raw === 'anthropic') target = raw;
-  else if (raw) throw new Error(`Unsupported QAARMY_AGENT_FALLBACK_PROVIDER: ${raw}`);
-  else if (selection.provider === 'anthropic') target = 'bedrock';
-  else if (selection.provider === 'bedrock') target = anthropicKey ? 'anthropic' : null;
-  else target = null;
-  if (!target || target === selection.provider) return null;
-  const override = env.QAARMY_FALLBACK_MODEL?.trim();
-  const fromClaude = selection.provider === 'anthropic' || selection.provider === 'bedrock';
-  if (target === 'anthropic') {
-    if (!anthropicKey) return null;
-    const modelId = normalizeAnthropicModelId(override || (fromClaude ? selection.modelId : DEFAULT_ANTHROPIC_MODEL));
-    return { provider: 'anthropic', modelId, apiKey: anthropicKey };
-  }
-  return { provider: 'bedrock', modelId: override || (fromClaude ? toBedrockModelId(selection.modelId) : DEFAULT_BEDROCK_MODEL) };
+  return resolveFallbackChain(selection, env)[0] ?? null;
 }
 
-/** A model on its selected provider, wrapped so a call its provider can't serve goes to the fallback provider. */
+/** A model on its selected provider, wrapped so a call its provider can't serve walks the fallback chain. */
 function buildLanguageModel(
   selection: AgentSelection,
   env: Readonly<Record<string, string | undefined>>,
 ): WrappableModel {
   const model = buildProviderModel(selection, env);
-  const fallback = resolveFallbackSelection(selection, env);
-  if (!fallback) return model;
+  const chain = resolveFallbackChain(selection, env);
+  if (chain.length === 0) return model;
+  type Fallback = Parameters<typeof providerFallbackMiddleware>[0]['fallbacks'][number]['model'];
   return wrapLanguageModel({
     model: model as unknown as WrappableModel,
     middleware: providerFallbackMiddleware({
-      primaryProvider: selection.provider,
-      fallbackProvider: fallback.provider,
-      fallback: buildProviderModel(fallback, env) as unknown as Parameters<typeof providerFallbackMiddleware>[0]['fallback'],
+      primaryLabel: `${selection.provider}/${selection.modelId}`,
+      fallbacks: chain.map((fallback) => ({ label: `${fallback.provider}/${fallback.modelId}`, model: buildProviderModel(fallback, env) as unknown as Fallback })),
       breaker: processBreaker(env),
     }),
   });
@@ -570,8 +619,8 @@ function buildProviderModel(
 export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
   const selection = resolveAgentSelection(env, plan);
   const judgeSelection = resolveJudgeSelection(env, plan, selection);
-  const fallback = resolveFallbackSelection(selection, env);
-  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallback=${fallback ? `${fallback.provider}/${fallback.modelId}` : 'off'} key=${plan?.key ?? 'direct'}`);
+  const chain = resolveFallbackChain(selection, env);
+  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallbacks=${chain.length ? chain.map((f) => `${f.provider}/${f.modelId}`).join(',') : 'off'} key=${plan?.key ?? 'direct'}`);
   const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
   const model = buildLanguageModel(selection, env);
   const judgeModel = judgeSelection.provider === selection.provider && judgeSelection.modelId === selection.modelId
