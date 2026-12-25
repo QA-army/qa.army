@@ -19,6 +19,7 @@ import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
 import { type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
 import type { VisionMode } from 'e2e';
 import { recordJudgedFrames } from './judged.ts';
+import { processBreaker, providerFallbackMiddleware } from './provider-fallback.ts';
 
 export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
 
@@ -479,7 +480,65 @@ export function classifyStepComplexity(step: Pick<PlainStep, 'type' | 'title' | 
 
 type WrappableModel = Parameters<typeof wrapLanguageModel>[0]['model'];
 
+const BEDROCK_REGION_PREFIX = /^(?:us|global|eu|apac|au|ca|jp)\.anthropic\./;
+
+/** The Bedrock inference profile for a direct Anthropic model ID (`claude-haiku-4-5-20251001` -> `us.anthropic.claude-haiku-4-5-20251001-v1:0`). */
+export function toBedrockModelId(modelId: string): string {
+  if (BEDROCK_REGION_PREFIX.test(modelId)) return modelId;
+  const bare = modelId.replace(/^anthropic\./, '');
+  return /-\d{8}$/.test(bare) ? `us.anthropic.${bare}-v1:0` : `us.anthropic.${bare}`;
+}
+
+/**
+ * The provider a model call falls back to when its own provider can't serve it (provider-fallback.ts):
+ * Bedrock for a direct Anthropic model, direct Anthropic for a Bedrock model when ANTHROPIC_API_KEY is set.
+ * `QAARMY_AGENT_FALLBACK_PROVIDER=bedrock|anthropic` picks one, `off` turns fallback off, and
+ * `QAARMY_FALLBACK_MODEL` overrides the model it uses.
+ */
+export function resolveFallbackSelection(
+  selection: AgentSelection,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AgentSelection | null {
+  const raw = env.QAARMY_AGENT_FALLBACK_PROVIDER?.trim().toLowerCase();
+  if (raw === 'off' || raw === 'none' || raw === 'false' || raw === '0') return null;
+  const anthropicKey = env.ANTHROPIC_API_KEY?.trim() || undefined;
+  let target: AgentProvider | null;
+  if (raw === 'bedrock' || raw === 'anthropic') target = raw;
+  else if (raw) throw new Error(`Unsupported QAARMY_AGENT_FALLBACK_PROVIDER: ${raw}`);
+  else if (selection.provider === 'anthropic') target = 'bedrock';
+  else if (selection.provider === 'bedrock') target = anthropicKey ? 'anthropic' : null;
+  else target = null;
+  if (!target || target === selection.provider) return null;
+  const override = env.QAARMY_FALLBACK_MODEL?.trim();
+  const fromClaude = selection.provider === 'anthropic' || selection.provider === 'bedrock';
+  if (target === 'anthropic') {
+    if (!anthropicKey) return null;
+    const modelId = normalizeAnthropicModelId(override || (fromClaude ? selection.modelId : DEFAULT_ANTHROPIC_MODEL));
+    return { provider: 'anthropic', modelId, apiKey: anthropicKey };
+  }
+  return { provider: 'bedrock', modelId: override || (fromClaude ? toBedrockModelId(selection.modelId) : DEFAULT_BEDROCK_MODEL) };
+}
+
+/** A model on its selected provider, wrapped so a call its provider can't serve goes to the fallback provider. */
 function buildLanguageModel(
+  selection: AgentSelection,
+  env: Readonly<Record<string, string | undefined>>,
+): WrappableModel {
+  const model = buildProviderModel(selection, env);
+  const fallback = resolveFallbackSelection(selection, env);
+  if (!fallback) return model;
+  return wrapLanguageModel({
+    model: model as unknown as WrappableModel,
+    middleware: providerFallbackMiddleware({
+      primaryProvider: selection.provider,
+      fallbackProvider: fallback.provider,
+      fallback: buildProviderModel(fallback, env) as unknown as Parameters<typeof providerFallbackMiddleware>[0]['fallback'],
+      breaker: processBreaker(env),
+    }),
+  });
+}
+
+function buildProviderModel(
   selection: AgentSelection,
   env: Readonly<Record<string, string | undefined>>,
 ): WrappableModel {
@@ -511,7 +570,8 @@ function buildLanguageModel(
 export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
   const selection = resolveAgentSelection(env, plan);
   const judgeSelection = resolveJudgeSelection(env, plan, selection);
-  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} key=${plan?.key ?? 'direct'}`);
+  const fallback = resolveFallbackSelection(selection, env);
+  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallback=${fallback ? `${fallback.provider}/${fallback.modelId}` : 'off'} key=${plan?.key ?? 'direct'}`);
   const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
   const model = buildLanguageModel(selection, env);
   const judgeModel = judgeSelection.provider === selection.provider && judgeSelection.modelId === selection.modelId
