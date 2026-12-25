@@ -197,7 +197,8 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     const disableVideo = input.disableVideo ?? job.capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const hideLiveView =
       input.hideLiveView ??
-      (job.capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO' || job.capturePolicy === 'SANITIZED_FULL_CHROME');
+      // Same rule as the device engine: only a Run with no video hides Live View.
+      job.capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
 
     const sessionId = `sess_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
     const attemptId = input.attemptId ?? sessionId;

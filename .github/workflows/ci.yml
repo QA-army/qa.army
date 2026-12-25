@@ -113,6 +113,7 @@ jobs:
           npm run verify:runner
           npm ci --no-audit --no-fund --prefix packages/workflow/e2e/web
           npm run verify:provider-fallback --workspace @qa-army/workflow
+          npm run verify:live-view-policy --workspace @qa-army/workflow
           npm run check:ui
           npm run build:ui
           git diff --exit-code HEAD
