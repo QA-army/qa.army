@@ -1,0 +1,128 @@
+name: QA Bench (QA.army bug hunt)
+
+# Runs QA.army's self-hosted bug hunt on Momentic's QA Bench, on the leaderboard's own October fixtures
+# and labels (qa-bench e77c72b, 20 areas, 1,396 bugs), and scores it twice: with the current harness's
+# judge, and with the October grader the published Mo and Codex rows were scored with.
+# Paid: model tokens for the hunt and for grading. It runs only when someone pushes to a
+# bench/qa-bench-* branch or dispatches it by hand, never on pull requests or main.
+on:
+  push:
+    branches: ['bench/qa-bench-*']
+  workflow_dispatch:
+    inputs:
+      fixtures:
+        description: QA Bench fixtures (an app, app/areas, one area, or oss-areas)
+        default: gitea/areas/labels
+      minutes:
+        description: Time budget per run
+        default: '60'
+      model:
+        description: QA.army model, <provider>/<model>
+        default: openai/gpt-6.1-sol
+      runs:
+        description: Runs per area (the leaderboard uses 3)
+        default: '1'
+      concurrency:
+        description: Explorers and repro runs at once
+        default: '4'
+      max_usd:
+        description: Spending cap per run, on e2e's own cost estimates
+        default: '10'
+      report:
+        description: What QA.army submits (not-rejected, confirmed or all)
+        default: not-rejected
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-bench-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qa-bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      # The current harness, which has the extra-agent hook the driver uses.
+      QA_BENCH_REF: b6dbceeaeffd066a48fce063045f2a8ba70fbe27
+      # The leaderboard's grading commit: its fixtures, labels and grader.
+      QA_BENCH_OCTOBER_REF: e77c72b
+      QA_BENCH_FIXTURE_HOST: local-docker
+      FIXTURES: ${{ inputs.fixtures || 'gitea/areas/labels' }}
+      MINUTES: ${{ inputs.minutes || '60' }}
+      RUNS: ${{ inputs.runs || '1' }}
+      QA_ARMY_MODEL: ${{ inputs.model || 'openai/gpt-6.1-sol' }}
+      QA_ARMY_CONCURRENCY: ${{ inputs.concurrency || '4' }}
+      QA_ARMY_MAX_USD: ${{ inputs.max_usd || '10' }}
+      QA_ARMY_REPORT: ${{ inputs.report || 'not-rejected' }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+      E2E_TELEMETRY_DISABLED: '1'
+    steps:
+      - name: Check the keys this run needs
+        run: |
+          set -euo pipefail
+          # Both judges are OpenAI models, whatever QA.army itself runs on.
+          test -n "${OPENAI_API_KEY}" || { echo "::error::OPENAI_API_KEY is not available to this repository: QA Bench's judge needs it."; exit 1; }
+          case "$QA_ARMY_MODEL" in
+            openai/*) ;;
+            anthropic/*) test -n "${ANTHROPIC_API_KEY}" || { echo "::error::ANTHROPIC_API_KEY is not available"; exit 1; } ;;
+            google/*) test -n "${GEMINI_API_KEY}" || { echo "::error::GEMINI_API_KEY is not available"; exit 1; } ;;
+            gateway/*) test -n "${AI_GATEWAY_API_KEY}" || { echo "::error::AI_GATEWAY_API_KEY is not available"; exit 1; } ;;
+            *) echo "::error::Unsupported model $QA_ARMY_MODEL"; exit 1 ;;
+          esac
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: qa.army
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: QA Bench harnesses and the October fixtures
+        run: |
+          set -euo pipefail
+          corepack enable
+          git clone --quiet https://github.com/momentic-ai/qa-bench.git qa-bench
+          git -C qa-bench worktree add --quiet "$GITHUB_WORKSPACE/qa-bench-october" "$QA_BENCH_OCTOBER_REF"
+          git -C qa-bench checkout --quiet "$QA_BENCH_REF"
+          git -C qa-bench apply "$GITHUB_WORKSPACE/qa.army/bench/qa-bench/local-docker.patch"
+          git -C qa-bench-october apply "$GITHUB_WORKSPACE/qa.army/bench/qa-bench/october-regrade.patch"
+          (cd qa-bench && pnpm install --frozen-lockfile)
+          (cd qa-bench-october && pnpm install --frozen-lockfile)
+          node qa.army/bench/qa-bench/october-fixtures.mjs qa-bench-october/fixtures/oss "$RUNNER_TEMP/october-fixtures"
+      - name: QA.army hunt runtime
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund --prefix qa.army/packages/workflow/e2e/web
+          npx --prefix qa.army/packages/workflow/e2e/web @e2e-dev/web install chromium
+          (cd qa.army/packages/workflow/e2e/web && npx playwright-core install ffmpeg)
+          npm test --prefix qa.army/packages/hunt
+      - name: Run on the October fixtures
+        working-directory: qa-bench
+        run: |
+          set -euo pipefail
+          for run in $(seq 1 "$RUNS"); do
+            QA_BENCH_DIR="$PWD" pnpm exec tsx "$GITHUB_WORKSPACE/qa.army/bench/qa-bench/eval.mts" \
+              --agent qa-army --fixtures-dir "$RUNNER_TEMP/october-fixtures" --fixtures "$FIXTURES" --minutes "$MINUTES" \
+              || echo "::warning::run $run did not finish cleanly; its saved results are still graded where possible"
+          done
+          pnpm merge --fixtures-dir "$RUNNER_TEMP/october-fixtures" --fixtures "$FIXTURES" || true
+          { echo '## QA Bench, current judge'; echo; cat reports/comparison.md 2>/dev/null || echo 'No comparison written.'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Regrade with the leaderboard's October grader
+        run: |
+          set -euo pipefail
+          qa.army/bench/qa-bench/october-regrade.sh qa-bench qa-bench-october
+          { echo; echo '## QA Bench, October grader (comparable with the published rows)'; echo; cat qa-bench-october/reports/comparison.md 2>/dev/null || echo 'No comparison written.'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep raw outputs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-bench-${{ github.run_id }}
+          path: |
+            qa-bench/reports/
+            qa-bench/runs/
+            qa-bench-october/reports/qa-army/
+            qa.army/packages/workflow/e2e/web/.e2e/hunts/
+          retention-days: 30
