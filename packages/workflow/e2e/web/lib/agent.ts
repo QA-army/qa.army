@@ -65,9 +65,27 @@ const PAGE_PATH_ASSERT_RE =
 /** Quoted page text, which can itself read like a claim ("Go to /docs"). A quoted path stays. */
 const QUOTED_TEXT_RE = /"(?!\/)[^"\n]*"|“(?!\/)[^”\n]*”|`(?!\/)[^`\n]*`|(?<!\w)'(?!\/)[^'\n]*'(?!\w)/g;
 
+/**
+ * A claim that a page shows a whole set of things: "lists Free, Hobby, Startup, Boost and Enterprise", "all five
+ * plans are shown", "every plan appears". On a long page one screenshot holds only part of the set, so the judge
+ * reads the page too, or a correct page fails because the rest sat below the fold.
+ */
+const SET_CLAIM_RE = new RegExp(
+  [
+    // three or more named items: "A, B and C", "A, B, C, or D"
+    String.raw`(?:[^,\n]{1,40},\s*){2,}[^,\n]{0,40}?\b(?:and|or)\s+\S`,
+    // "all (the) five plans", "all plans", "every plan", "each tier"
+    String.raw`\b(?:all(?:\s+(?:of\s+)?the)?|every|each)\s+(?:(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:\w+\s+)?(?:plans?|tiers?|options?|items?|products?|cards?|sections?|features?|steps?|links?|entries|rows?|columns?|prices?)\b`,
+    // "five plans are listed", "4 tiers appear"
+    String.raw`\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+\s+)?(?:plans|tiers|options|items|products|cards|sections|features|links|entries|rows|columns|prices)\s+(?:are\s+|is\s+)?(?:listed|shown|visible|displayed|appear|present)`,
+  ].join('|'),
+  'i',
+);
+
 export function visionFor(step: PlainStep): VisionMode {
   const needsAddress = ADDRESS_ASSERT_RE.test(step.title) || PAGE_PATH_ASSERT_RE.test(step.title.replace(QUOTED_TEXT_RE, '""'));
-  return step.evidence?.dom || needsAddress ? true : 'only';
+  const wholeSet = step.type === 'assert' && SET_CLAIM_RE.test(step.title);
+  return step.evidence?.dom || needsAddress || wholeSet ? true : 'only';
 }
 
 /** Where the generic test notes that a setup step failed, so the worker reports it as setup, not a product failure. */
