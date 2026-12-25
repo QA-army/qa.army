@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 QA.army
+#
+# Reliability benchmark: runs the pinned e2e-bench dashboard suite (10 cases x clean/buggy/decoy)
+# k times with the same chaos seeds, then reports pass^k, flake rate, false alarms, no-verdict and
+# infra-failure rates, and time and cost per attempt (bench/reliability-summarize.mjs).
+#
+# This calls a paid model API. It never runs on push. Start it by hand (workflow_dispatch), or on a
+# same-repo PR by adding the label `reliability-bench:sample` (1 case x 3 variants x 3 repeats) or
+# `reliability-bench:full` (10 cases x 3 variants x 10 repeats).
+# Needs the repository or organization secret GEMINI_API_KEY (Google AI Studio key).
+name: Reliability Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Gemini model id
+        default: gemini-3.6-flash
+      cases:
+        description: Comma-separated case ids (empty = all 10)
+        default: ''
+      repeats:
+        description: Repeats per case variant (k)
+        default: '10'
+      prices:
+        description: USD per million tokens input,output,cacheRead,cacheWrite
+        default: '0.75,3.75,0.75,0.75'
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reliability-bench-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  reliability:
+    name: e2e-bench repeated (ubuntu-24.04)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.label.name == 'reliability-bench:sample' || github.event.label.name == 'reliability-bench:full'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      MODEL: ${{ inputs.model || 'gemini-3.6-flash' }}
+      CASES: ${{ github.event.label.name == 'reliability-bench:sample' && 'mention' || inputs.cases || '' }}
+      REPEATS: ${{ github.event.label.name == 'reliability-bench:sample' && '3' || inputs.repeats || '10' }}
+      PRICES: ${{ inputs.prices || '0.75,3.75,0.75,0.75' }}
+      OUT_DIR: bench/results/reliability-run
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Check the model key is configured
+        env:
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GOOGLE_GENERATIVE_AI_API_KEY" ]; then
+            echo "::error::Add the GEMINI_API_KEY secret to this repository or organization."
+            exit 1
+          fi
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+
+      - name: Install the e2e web runtime
+        working-directory: packages/workflow/e2e/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: packages/workflow/e2e/web
+        run: node node_modules/playwright-core/cli.js install --with-deps chromium
+
+      - name: Run the suite k times
+        env:
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR"
+          args=(--provider google --model "$MODEL" --repeats "$REPEATS" --concurrency 3
+                --attempts-log "$OUT_DIR/attempts.jsonl" --out "$OUT_DIR/e2e-bench.json")
+          if [ -n "$CASES" ]; then args+=(--cases "$CASES"); fi
+          echo "node bench/e2e-bench-local.mjs ${args[*]}" | tee "$OUT_DIR/command.txt"
+          node bench/e2e-bench-local.mjs "${args[@]}" 2>&1 | tee "$OUT_DIR/run.log"
+
+      - name: Summarize reliability
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s "$OUT_DIR/attempts.jsonl" || { echo "No attempts recorded."; exit 1; }
+          node bench/reliability-summarize.mjs --attempts "$OUT_DIR/attempts.jsonl" --k "$REPEATS" \
+            --prices "$PRICES" --label "$MODEL" --tallies bench/e2e-bench.results.json \
+            --out "$OUT_DIR/reliability.json" --md "$OUT_DIR/RELIABILITY_BENCH.md"
+          cat "$OUT_DIR/RELIABILITY_BENCH.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw attempts and summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reliability-bench-${{ github.run_id }}
+          path: bench/results/reliability-run/
+          if-no-files-found: warn
