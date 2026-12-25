@@ -86,6 +86,7 @@
     "verify:pr-check-selection": "node verify-pr-check-selection.mjs",
     "verify:pr-check-admission-wait": "node --test verify-pr-check-admission-wait.mjs",
     "verify:provider-fallback": "node --test e2e/web/lib/provider-fallback.test.ts e2e/web/lib/agent.test.ts",
+    "verify:live-view-policy": "node --test test/live-view-policy.test.ts",
     "verify:hybrid-pool": "node verify-hybrid-pool-and-cost.mjs",
     "verify:sim-ledger": "node --test verify-sim-ledger.mjs",
     "verify:link-target-checks": "node verify-link-target-checks.mjs",
