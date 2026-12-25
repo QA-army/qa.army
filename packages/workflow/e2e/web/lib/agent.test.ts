@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyAnthropicPromptCacheControl,
   applyBedrockAdaptiveReasoning,
   applyBedrockPromptCachePoints,
   classifyStepComplexity,
@@ -233,4 +234,52 @@ test('parseRelativeNavigationStep handles relative paths and same-origin full UR
   assert.match(QA_ARMY_SYSTEM, /tap_at/);
   assert.match(QA_ARMY_SYSTEM, /NOT_ACTIONABLE/);
   assert.match(QA_ARMY_SYSTEM, /#n123/);
+});
+
+test('applyAnthropicPromptCacheControl caches the system prompt and the last two turns for the direct Anthropic API', () => {
+  const prompt: { role: string; content: unknown; providerOptions?: Record<string, unknown> }[] = [
+    { role: 'system', content: 'sys1' },
+    { role: 'system', content: 'sys2', providerOptions: { existing: { a: 1 } } },
+    { role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'tool', content: [] },
+    { role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+  ];
+  const out = applyAnthropicPromptCacheControl(prompt);
+  const ephemeral = { cacheControl: { type: 'ephemeral' } };
+  assert.equal(out[0]?.providerOptions, undefined);
+  assert.deepEqual(out[1]?.providerOptions?.anthropic, ephemeral);
+  assert.deepEqual(out[1]?.providerOptions?.existing, { a: 1 });
+  assert.equal(out[2]?.providerOptions, undefined);
+  assert.equal(out[3]?.providerOptions, undefined);
+  assert.deepEqual(out[4]?.providerOptions?.anthropic, ephemeral);
+  assert.deepEqual(out[5]?.providerOptions?.anthropic, ephemeral);
+  assert.equal(prompt[5]?.providerOptions, undefined, 'the input prompt is not mutated');
+});
+
+test('applyAnthropicPromptCacheControl never exceeds Anthropic\'s four breakpoints', () => {
+  const mark = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+  const prompt: { role: string; content: unknown; providerOptions?: Record<string, unknown> }[] = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'a', providerOptions: mark },
+    { role: 'user', content: 'b', providerOptions: mark },
+    { role: 'user', content: 'c', providerOptions: mark },
+    { role: 'assistant', content: 'd' },
+    { role: 'user', content: 'e' },
+  ];
+  const out = applyAnthropicPromptCacheControl(prompt);
+  const count = out.filter((m) => 'cacheControl' in ((m.providerOptions?.anthropic ?? {}) as Record<string, unknown>)).length;
+  assert.equal(count, 4);
+  const full = applyAnthropicPromptCacheControl([...prompt.slice(0, 4), { role: 'user', content: 'x', providerOptions: mark }]);
+  assert.equal(full.filter((m) => 'cacheControl' in ((m.providerOptions?.anthropic ?? {}) as Record<string, unknown>)).length, 4);
+});
+
+test('visionFor reads the page for a claim about a whole set, which one screenshot may not hold', () => {
+  assert.equal(visionFor({ type: 'assert', title: 'The page lists Free, Hobby, Startup, Boost and Enterprise' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'All five plans are shown' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'Every pricing plan has a Start button' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'Five plans are listed on the pricing page' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The Hobby plan shows $39/mo' }), 'only');
+  assert.equal(visionFor({ type: 'assert', title: 'Pricing heading is visible' }), 'only');
+  assert.equal(visionFor({ type: 'act', title: 'Click Free, Hobby, Startup and Boost tabs' }), 'only');
 });

@@ -53,21 +53,40 @@ export interface WebPlanAuthContinuation {
  * What a step's judge sees: the screenshot alone ('only') unless the step asked for the DOM too
  * or asserts URL/origin/domain/address-bar state (which requires observation.address from vision: true).
  */
-const ADDRESS_ASSERT_RE = /\b(?:same\s+(?:target\s+)?origin|target\s+origin|url|domain|address\s+bar)\b/i;
+const ADDRESS_ASSERT_RE = /\b(?:same\s+(?:[\w-]+\s+)?origin|(?:target|preview)\s+origin|url|domain|address\s+bar)\b/i;
 
 /**
  * A claim about which page is open, named by its path: "the current page is /pricing", "the browser navigates
- * to /pricing", "the /pricing page is open". A screenshot has no address bar, so the judge needs the address.
+ * to /pricing", "the pricing page at /pricing is shown", "the /pricing page is open". A screenshot has no address
+ * bar, so the judge needs the address.
  * A path that is only text on the page ("the code block shows /pricing") is not such a claim.
  */
 const PAGE_PATH_ASSERT_RE =
-  /\b(?:(?:page|route|path(?:name)?|location|address)\s+(?:is|equals|becomes|matches)(?:\s+(?:now|still))?|(?:is|be|lands?|landed|stays?|remains?|arrives?|arrived|navigat(?:es?|ed|ion)|redirect(?:s|ed)?|goes|taken|returns?|returned|leads?|changes?|changed)\s+(?:(?:now|still|back)\s+)?(?:to|on|at)|opens|opened|loads|loaded|reaches|reached)\s+(?:the\s+)?["'“‘`]?\/|(?:^|\s)["'“‘`]?\/[^\s"'”’`]*["'”’`]?\s+(?:page|route)\s+(?:is|opens|loads)\b/i;
+  /\b(?:(?:page|route|path(?:name)?|location|address)\s+(?:is|equals|becomes|matches)(?:\s+(?:now|still))?|(?:is|be|lands?|landed|stays?|remains?|arrives?|arrived|navigat(?:es?|ed|ion)|redirect(?:s|ed)?|goes|taken|returns?|returned|leads?|changes?|changed)\s+(?:(?:now|still|back)\s+)?(?:to|on|at)|opens|opened|loads|loaded|reaches|reached)\s+(?:the\s+)?["'“‘`]?\/|\b(?:page|route|screen)\s+at\s+["'“‘`]?\/|(?:^|\s)["'“‘`]?\/[^\s"'”’`]*["'”’`]?\s+(?:page|route)\s+(?:is|opens|loads|shows|displays|appears)\b/i;
 /** Quoted page text, which can itself read like a claim ("Go to /docs"). A quoted path stays. */
 const QUOTED_TEXT_RE = /"(?!\/)[^"\n]*"|“(?!\/)[^”\n]*”|`(?!\/)[^`\n]*`|(?<!\w)'(?!\/)[^'\n]*'(?!\w)/g;
 
+/**
+ * A claim that a page shows a whole set of things: "lists Free, Hobby, Startup, Boost and Enterprise", "all five
+ * plans are shown", "every plan appears". On a long page one screenshot holds only part of the set, so the judge
+ * reads the page too, or a correct page fails because the rest sat below the fold.
+ */
+const SET_CLAIM_RE = new RegExp(
+  [
+    // three or more named items: "A, B and C", "A, B, C, or D"
+    String.raw`(?:[^,\n]{1,40},\s*){2,}[^,\n]{0,40}?\b(?:and|or)\s+\S`,
+    // "all (the) five plans", "all plans", "every plan", "each tier"
+    String.raw`\b(?:all(?:\s+(?:of\s+)?the)?|every|each)\s+(?:(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:\w+\s+)?(?:plans?|tiers?|options?|items?|products?|cards?|sections?|features?|steps?|links?|entries|rows?|columns?|prices?)\b`,
+    // "five plans are listed", "4 tiers appear"
+    String.raw`\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+\s+)?(?:plans|tiers|options|items|products|cards|sections|features|links|entries|rows|columns|prices)\s+(?:are\s+|is\s+)?(?:listed|shown|visible|displayed|appear|present)`,
+  ].join('|'),
+  'i',
+);
+
 export function visionFor(step: PlainStep): VisionMode {
   const needsAddress = ADDRESS_ASSERT_RE.test(step.title) || PAGE_PATH_ASSERT_RE.test(step.title.replace(QUOTED_TEXT_RE, '""'));
-  return step.evidence?.dom || needsAddress ? true : 'only';
+  const wholeSet = step.type === 'assert' && SET_CLAIM_RE.test(step.title);
+  return step.evidence?.dom || needsAddress || wholeSet ? true : 'only';
 }
 
 /** Where the generic test notes that a setup step failed, so the worker reports it as setup, not a product failure. */
@@ -352,6 +371,48 @@ export function bedrockPromptCachingMiddleware(): LanguageModelMiddleware {
   };
 }
 
+/**
+ * Marks Anthropic `cacheControl` breakpoints for the direct Anthropic API: the last system message (the long
+ * QA.army system prompt and project context) and the last two conversation turns, so each agent step reads the
+ * whole earlier conversation from cache instead of paying for it again. Anthropic allows four breakpoints per
+ * request; breakpoints the caller already set count toward that limit.
+ */
+export function applyAnthropicPromptCacheControl<T extends { role: string; providerOptions?: Record<string, unknown> }>(
+  prompt: readonly T[],
+): T[] {
+  const marked = (message: T) => 'cacheControl' in ((message.providerOptions?.anthropic ?? {}) as Record<string, unknown>);
+  let budget = 4 - prompt.filter(marked).length;
+  if (budget <= 0) return [...prompt];
+  const targets = new Set<number>();
+  let lastSystem = -1;
+  prompt.forEach((message, index) => { if (message.role === 'system') lastSystem = index; });
+  if (lastSystem >= 0 && !marked(prompt[lastSystem]!)) targets.add(lastSystem);
+  for (let index = prompt.length - 1, turns = 0; index >= 0 && turns < 2; index--) {
+    if (prompt[index]!.role === 'system') continue;
+    turns++;
+    if (!marked(prompt[index]!)) targets.add(index);
+  }
+  return prompt.map((message, index) => {
+    if (!targets.has(index) || budget <= 0) return message;
+    budget--;
+    const existing = (message.providerOptions?.anthropic ?? {}) as Record<string, unknown>;
+    return {
+      ...message,
+      providerOptions: { ...(message.providerOptions ?? {}), anthropic: { ...existing, cacheControl: { type: 'ephemeral' } } },
+    };
+  });
+}
+
+export function anthropicPromptCachingMiddleware(): LanguageModelMiddleware {
+  return {
+    specificationVersion: 'v3',
+    transformParams: async ({ params }) => ({
+      ...params,
+      prompt: applyAnthropicPromptCacheControl(params.prompt as unknown as { role: string; providerOptions?: Record<string, unknown> }[]) as typeof params.prompt,
+    }),
+  };
+}
+
 /** Resolves the model provider (`bedrock`, `anthropic`, `gemini`, or deterministic `rotate`) and credentials. */
 export function resolveAgentSelection(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -612,6 +673,12 @@ function buildProviderModel(
       middleware,
     });
   }
+  if (selection.provider === 'anthropic' && isPromptCachingEnabled(env)) {
+    return wrapLanguageModel({
+      model: rawModel as unknown as WrappableModel,
+      middleware: [anthropicPromptCachingMiddleware()],
+    });
+  }
   return rawModel as unknown as WrappableModel;
 }
 
@@ -620,7 +687,7 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
   const selection = resolveAgentSelection(env, plan);
   const judgeSelection = resolveJudgeSelection(env, plan, selection);
   const chain = resolveFallbackChain(selection, env);
-  console.error(`qa-army e2e agent: provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallbacks=${chain.length ? chain.map((f) => `${f.provider}/${f.modelId}`).join(',') : 'off'} key=${plan?.key ?? 'direct'}`);
+  console.error(`qa-army e2e agent: tier=${env.QAARMY_MODEL_TIER ?? 'customer'} provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallbacks=${chain.length ? chain.map((f) => `${f.provider}/${f.modelId}`).join(',') : 'off'} key=${plan?.key ?? 'direct'}`);
   const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
   const model = buildLanguageModel(selection, env);
   const judgeModel = judgeSelection.provider === selection.provider && judgeSelection.modelId === selection.modelId
