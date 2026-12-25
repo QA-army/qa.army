@@ -240,9 +240,28 @@ QA.army separates benchmark evidence into distinct tiers across the [Benchmarks 
   - **`.e2e/cache/` 0-LLM Pack/Unpack ([script](bench/suites/e2e-cache-replay.mjs) · [JSON](bench/results/e2e-cache-replay.json)):** `254.6 ops/s` (`3.86 ms` p50), `256`-file LRU cap verified, `6/6` credential leaks blocked, `0` repeat LLM calls.
   - **Offline SHA-256 Receipt Verification ([script](bench/suites/receipt-verify.mjs) · [JSON](bench/results/receipt-verify.json)):** `3,333 ops/s` directory verification (`116,279 ops/s` in-memory), `6/6` tamper vectors rejected.
   - **Temporal + `PGlite` Durable Run ([script](bench/suites/temporal-durable-run.mjs) · [JSON](bench/results/temporal-durable-run.json)):** `432.8 ms` warm p50 (`535.5 ms` cold) end-to-end `testRunWorkflow` + Chromium + receipt verification + `PGlite` persistence.
-- **Deterministic Capability Model (`qa-bench`):** Reproducible 12-scenario matrix ([`bench/runner.mjs`](bench/runner.mjs) · [JSON](bench/results/qa-bench.json)) comparing `qa-army-adr007` (`1.000` F1, `0` FP, `100%` 0-LLM repeat replay savings, `1`-wave 5,000-slot burst model, `Pinned + Receipt + Scrub`, Verified Fix) against `e2e-vanilla` and `vostride-agent-qa`. See [bench/README.md](bench/README.md).
+- **Deterministic Capability Model (`qa-bench`, modeled, not a live run):** Reproducible 12-scenario matrix ([`bench/runner.mjs`](bench/runner.mjs) · [JSON](bench/results/qa-bench.json)) comparing `qa-army-adr007` (`1.000` F1, `0` FP, `100%` 0-LLM repeat replay savings, `1`-wave 5,000-slot burst model, `Pinned + Receipt + Scrub`, Verified Fix) against `e2e-vanilla` and `vostride-agent-qa`. See [bench/README.md](bench/README.md).
 - **Hardware-Measured (`desktop-macos-arm64` Boot):** Recorded on Apple Silicon (`darwin/arm64`) across Temporal, Hermes Agent, `e2e` + Chromium, Midscene, and `odr sweep` — cutting stack iteration from `1,401.95 ms` cold to `774.70 ms` warm median p50 (`-44.7%`). See [bench/MACOS_BOOT_BENCH.md](bench/MACOS_BOOT_BENCH.md).
 - **CI-Verified Live Runs (`OpenDeviceRouter`):** `85` public GitHub Actions samples across mobile sessions (`48.0 s` Android, `162.4 s` iOS median to first frame, `0` dropped / `0` missed screenshots across `303` frames) and cold boots (`33.2 s` Android, `89.3 s` iOS). See [opendevicerouter.com/bench](https://opendevicerouter.com/bench).
+
+### Public leaderboards
+
+How QA.army compares on the public benchmarks a technical reader will check us against. A QA.army cell reads **not yet measured** until a finished run's results are committed; we never fill it with a modeled number. Only the bug-detection rows are evidence that QA.army catches regressions. The device-layer rows measure whether [OpenDeviceRouter](https://github.com/QA-army/open-device-router) can drive real apps, which QA depends on but is not QA. Full caveats, corrections and sources: [bench/PUBLIC_BENCHMARKS.md](bench/PUBLIC_BENCHMARKS.md).
+
+| Benchmark | What it proves | Bar to beat (holder) | QA.army |
+| :--- | :--- | :--- | :--- |
+| [QA-Bench](https://github.com/momentic-ai/qa-bench) recall @ 60 min | Bug detection | 19.3%, 269 of 1,396 bugs (Momentic Mo) | not yet measured |
+| QA-Bench precision @ 60 min | Bug detection | 86.0% (Codex + GPT-6.1 Sol + Playwright MCP) | not yet measured |
+| QA-Bench cost per matched bug | Bug detection | $0.27 (Codex + GPT-6.1 Terra + agent-browser) | not yet measured |
+| [E2EBench](https://arxiv.org/abs/2408.01894) feature coverage | Test-suite coverage | 79% (AutoE2E, ICSE 2025) | not yet measured |
+| [TestSprite](https://testsprite.com/) bug-finding accuracy | Bug detection, self-run | 94% (TestSprite's own benchmark, no public method) | not comparable |
+| [WebArena](https://leaderboard.steel.dev/leaderboards/webarena) task success | Web execution | 74.3% (WebTactix + DeepSeek V3.2); human 78.24% | not yet measured |
+| [Online-Mind2Web](https://github.com/OSU-NLP-Group/Online-Mind2Web) task success | Live-web execution | 78.7% human-evaluated (Yutori Navigator) | not yet measured |
+| [OSWorld-Verified](https://leaderboard.steel.dev/leaderboards/osworld) task success | Desktop execution | 86.1% self-reported (Qwen3.8-Max); human 72.36% | not yet measured |
+| [MobileWorld](https://tongyi-mai.github.io/MobileWorld/) success rate | Device layer (ODR), live board | 82.1% self-reported (Qwen-UI-Agent) | not yet measured |
+| [AndroidWorld](https://benchmarkingagents.com/androidworld/) pass@1 | Device layer (ODR), board closed | 100%, saturated and archived Nov 2026 | not yet measured |
+| [AppControlBench](https://github.com/software-mansion/app-control-bench) completion | Device layer (ODR), iOS only | 97.5% published (haiku-4.5 + argent) | not yet measured |
+| QA.army run reliability | Pass rate across repeats, flake rate, time and cost per Run | our own numbers, no public board | not yet measured |
 
 ## Support QA.army
 
