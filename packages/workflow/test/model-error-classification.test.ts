@@ -331,3 +331,27 @@ srv.listen(sock, () => {
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('an exhausted model account is a non-retryable infrastructure ERROR, never a product failure', () => {
+  const anthropic = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  const openai = 'You exceeded your current quota, please check your plan and billing details. (insufficient_quota)';
+  for (const message of [anthropic, openai]) {
+    assert.deepEqual(classifyModelInfrastructureError({ code: 'invalid_request_error', message }), { code: 'MODEL_CREDITS_EXHAUSTED', retryable: false });
+    assert.deepEqual(classifyModelInfrastructureError({ code: 'ASSERTION_FAILED', message }), { code: 'MODEL_CREDITS_EXHAUSTED', retryable: false });
+  }
+  assert.deepEqual(classifyModelInfrastructureError({ code: 'MODEL_CREDITS_EXHAUSTED', message: null }), { code: 'MODEL_CREDITS_EXHAUSTED', retryable: false });
+  // A page that only mentions credits or billing is not the model failing.
+  assert.equal(classifyModelInfrastructureError({ code: 'ASSERTION_FAILED', message: 'Expected the Billing page to show 100 credits' }), null);
+});
+
+test('classify reports an exhausted model account in a test step as ERROR, not FAILED', () => {
+  const classified = classify(makeReport({
+    category: 'test',
+    code: 'ASSERTION_FAILED',
+    message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.',
+    retryable: false,
+  }));
+  assert.equal(classified.kind, 'error');
+  assert.equal((classified as { code: string }).code, 'MODEL_CREDITS_EXHAUSTED');
+  assert.equal((classified as { retryable: boolean }).retryable, false);
+});
