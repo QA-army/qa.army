@@ -153,6 +153,7 @@ class QaArmyAgent {
     const minutes = Math.floor((deadline - Date.now() - SAFETY_MS) / 60_000);
     if (minutes < 8) throw new Error('QA.army needs a time limit of at least 9 minutes');
     await mkdir(this.huntDir, { recursive: true });
+    await mkdir(this.context.runDirectory, { recursive: true });
     const input = huntInput(this.context, this.options, minutes, this.personas);
     const inputFile = join(this.context.runDirectory, 'qa-army-hunt-input.json');
     await writeFile(inputFile, `${JSON.stringify(input, null, 2)}\n`, 'utf8');
@@ -202,7 +203,9 @@ class QaArmyAgent {
   }
 
   async collectResults() {
-    const report = JSON.parse(await readFile(join(this.huntDir, 'hunt-report.json'), 'utf8')) as HuntReport;
+    const raw = await readFile(join(this.huntDir, 'hunt-report.json'), 'utf8').catch(() => null);
+    if (raw === null) throw new Error('The QA.army hunt wrote no report, so there is nothing to grade');
+    const report = JSON.parse(raw) as HuntReport;
     const submitted = this.options.report === 'all' ? [...report.confirmed, ...report.unverified] : report.confirmed;
     const charters = report.rounds.flatMap((r) => r.charters);
     await writeFile(

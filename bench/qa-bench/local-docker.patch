@@ -1,0 +1,165 @@
+diff --git a/src/fixtures/e2b.ts b/src/fixtures/e2b.ts
+index e5f3f85..b3e2bb1 100644
+--- a/src/fixtures/e2b.ts
++++ b/src/fixtures/e2b.ts
+@@ -1,3 +1,4 @@
++import { deleteLocalFixture, isLocalDockerId } from "./local-docker";
+ import {
+   CommandExitError,
+   Sandbox,
+@@ -73,6 +74,7 @@ export async function executeFixtureCommand(
+ }
+ 
+ export async function deleteFixtureSandbox(id: string) {
++  if (isLocalDockerId(id)) return deleteLocalFixture(id);
+   const deleted = await Sandbox.kill(id, { requestTimeoutMs: 60_000 });
+   await waitForSandboxDeletion(id);
+   return deleted;
+diff --git a/src/fixtures/local-docker.ts b/src/fixtures/local-docker.ts
+new file mode 100644
+index 0000000..c7dbcc1
+--- /dev/null
++++ b/src/fixtures/local-docker.ts
+@@ -0,0 +1,101 @@
++// Runs a fixture on local Docker instead of an E2B sandbox, when QA_BENCH_FIXTURE_HOST=local-docker.
++// The fixture is the same: the same compose files, runtime scripts, seed and environment that
++// source-launcher.ts uploads to E2B. Only the host changes, and the app is served over
++// http://127.0.0.1:<port> rather than an E2B https host. One fixture runs at a time per port.
++// Added for QA.army's QA Bench runs; not part of upstream qa-bench.
++import { execFile } from "node:child_process";
++import { randomUUID } from "node:crypto";
++import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import path from "node:path";
++import { promisify } from "node:util";
++
++import type { BenchmarkSandbox, Fixture } from "./types";
++import { selectRuntimeScript } from "./catalog";
++
++const run = promisify(execFile);
++const PREFIX = "local-docker:";
++
++export function isLocalDockerHost() {
++  return process.env.QA_BENCH_FIXTURE_HOST === "local-docker";
++}
++
++export function isLocalDockerId(id: string) {
++  return id.startsWith(PREFIX);
++}
++
++function docker() {
++  const command = (process.env.QA_BENCH_DOCKER ?? "docker").trim().split(/\s+/);
++  return { file: command[0], prefix: command.slice(1) };
++}
++
++function composeEnvironment(fixture: Fixture, project: string) {
++  const files = fixture.deployment.compose;
++  const url = new URL(`http://127.0.0.1:${fixture.port}/`);
++  return {
++    url,
++    env: {
++      ...process.env,
++      COMPOSE_PROJECT_NAME: project,
++      FIXTURE_URL: url.href,
++      FIXTURE_ORIGIN: url.origin,
++      FIXTURE_HOST: url.hostname,
++      FIXTURE_PORT: String(fixture.port),
++      FIXTURE_USERNAME: fixture.username,
++      FIXTURE_PASSWORD: fixture.password,
++      FIXTURE_CASE: fixture.name,
++      FIXTURE_SEED_SCRIPT: `/fixture/${selectRuntimeScript(files, "seed.sh") ?? selectRuntimeScript(files, "seed.mjs") ?? "app/seed.sh"}`,
++      ...fixture.runtimeEnvironment,
++      COMPOSE_FILE: fixture.deployment.composeFiles.join(":"),
++    },
++  };
++}
++
++async function compose(directory: string, env: NodeJS.ProcessEnv, args: string[], timeoutMs: number) {
++  const { file, prefix } = docker();
++  return run(file, [...prefix, "compose", ...args], {
++    cwd: directory,
++    env,
++    timeout: timeoutMs,
++    maxBuffer: 32 * 1024 * 1024,
++  });
++}
++
++export async function setupLocalFixture(fixture: Fixture, signal: AbortSignal) {
++  signal.throwIfAborted();
++  const directory = await mkdtemp(path.join(tmpdir(), "qa-bench-fixture-"));
++  for (const { source, target } of fixture.deployment.compose) {
++    await mkdir(path.dirname(path.join(directory, target)), { recursive: true });
++    await copyFile(source, path.join(directory, target));
++  }
++  const project = `qab${randomUUID().replaceAll("-", "").slice(0, 12)}`;
++  const { url, env } = composeEnvironment(fixture, project);
++  // Teardown needs the same compose variables, so keep them beside the files (all public fixture values).
++  const saved = Object.fromEntries(
++    Object.entries(env).filter(([key]) => key.startsWith("FIXTURE_") || key.startsWith("COMPOSE_") || key in (fixture.runtimeEnvironment ?? {})),
++  );
++  await writeFile(path.join(directory, ".qa-bench-compose.json"), JSON.stringify(saved));
++  try {
++    await compose(directory, env, ["up", "-d", "--wait"], 900_000);
++  } catch (error) {
++    const logs = await compose(directory, env, ["logs", "--no-color", "--tail=80"], 60_000).catch(() => ({ stdout: "" }));
++    await deleteLocalFixture(`${PREFIX}${project}:${directory}`).catch(() => undefined);
++    throw new Error(`${fixture.name} did not start on local Docker: ${String(error)}\n${logs.stdout}`);
++  }
++  process.stdout.write(`${fixture.name}: fixture ready on local Docker at ${url.href}\n`);
++  // Only sandboxId is read from a fixture's sandbox outside the E2B launcher.
++  const sandbox = { sandboxId: `${PREFIX}${project}:${directory}` } as unknown as BenchmarkSandbox;
++  return { sandbox, url };
++}
++
++export async function deleteLocalFixture(id: string) {
++  const rest = id.slice(PREFIX.length);
++  const colon = rest.indexOf(":");
++  const project = rest.slice(0, colon);
++  const directory = rest.slice(colon + 1);
++  if (!/^qab[0-9a-f]{12}$/.test(project)) throw new Error(`Not a local fixture id: ${id}`);
++  const saved = JSON.parse(await readFile(path.join(directory, ".qa-bench-compose.json"), "utf8")) as Record<string, string>;
++  await compose(directory, { ...process.env, ...saved, COMPOSE_PROJECT_NAME: project }, ["down", "-v", "--remove-orphans"], 300_000);
++  await rm(directory, { recursive: true, force: true });
++  return true;
++}
+diff --git a/src/fixtures/setup-fixture.ts b/src/fixtures/setup-fixture.ts
+index 0c95647..dda225b 100644
+--- a/src/fixtures/setup-fixture.ts
++++ b/src/fixtures/setup-fixture.ts
+@@ -6,6 +6,7 @@ import { z } from "zod";
+ 
+ import { runCommand } from "../shared/command";
+ import { deleteFixtureSandbox, sandboxLifetimeMs } from "./e2b";
++import { isLocalDockerHost, setupLocalFixture } from "./local-docker";
+ import { createFixtureSandbox, fixtureTemplate } from "./sandbox";
+ import { Fixture } from "./types";
+ 
+@@ -20,6 +21,7 @@ export async function setupFixture(
+   },
+ ) {
+   options.signal.throwIfAborted();
++  if (isLocalDockerHost()) return setupLocalFixture(fixture, options.signal);
+   sandboxLifetimeMs(options.resourceMinutes);
+   if (options.readyTtlMinutes !== undefined)
+     sandboxLifetimeMs(options.readyTtlMinutes);
+diff --git a/src/tasks/full-app/run-fixtures.ts b/src/tasks/full-app/run-fixtures.ts
+index f9477ea..657cbcc 100644
+--- a/src/tasks/full-app/run-fixtures.ts
++++ b/src/tasks/full-app/run-fixtures.ts
+@@ -19,6 +19,7 @@ import {
+   FullAppOptions,
+   isCodingAgent,
+ } from "./options";
++import { isLocalDockerHost } from "../../fixtures/local-docker";
+ 
+ const packageDirectory = path.resolve(import.meta.dirname, "../../..");
+ 
+@@ -37,7 +38,7 @@ export async function runFullAppFixtures({
+ }): Promise<void> {
+   const fixtures =
+     selectedFixtures ?? (await selectComparisonFixtures(options.fixtures));
+-  if (!process.env.E2B_API_KEY) {
++  if (!process.env.E2B_API_KEY && !isLocalDockerHost()) {
+     throw new Error("E2B_API_KEY is required.");
+   }
+   await definition.validateEnvironment(
