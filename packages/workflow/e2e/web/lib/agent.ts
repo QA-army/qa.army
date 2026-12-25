@@ -53,15 +53,16 @@ export interface WebPlanAuthContinuation {
  * What a step's judge sees: the screenshot alone ('only') unless the step asked for the DOM too
  * or asserts URL/origin/domain/address-bar state (which requires observation.address from vision: true).
  */
-const ADDRESS_ASSERT_RE = /\b(?:same\s+(?:target\s+)?origin|target\s+origin|url|domain|address\s+bar)\b/i;
+const ADDRESS_ASSERT_RE = /\b(?:same\s+(?:[\w-]+\s+)?origin|(?:target|preview)\s+origin|url|domain|address\s+bar)\b/i;
 
 /**
  * A claim about which page is open, named by its path: "the current page is /pricing", "the browser navigates
- * to /pricing", "the /pricing page is open". A screenshot has no address bar, so the judge needs the address.
+ * to /pricing", "the pricing page at /pricing is shown", "the /pricing page is open". A screenshot has no address
+ * bar, so the judge needs the address.
  * A path that is only text on the page ("the code block shows /pricing") is not such a claim.
  */
 const PAGE_PATH_ASSERT_RE =
-  /\b(?:(?:page|route|path(?:name)?|location|address)\s+(?:is|equals|becomes|matches)(?:\s+(?:now|still))?|(?:is|be|lands?|landed|stays?|remains?|arrives?|arrived|navigat(?:es?|ed|ion)|redirect(?:s|ed)?|goes|taken|returns?|returned|leads?|changes?|changed)\s+(?:(?:now|still|back)\s+)?(?:to|on|at)|opens|opened|loads|loaded|reaches|reached)\s+(?:the\s+)?["'“‘`]?\/|(?:^|\s)["'“‘`]?\/[^\s"'”’`]*["'”’`]?\s+(?:page|route)\s+(?:is|opens|loads)\b/i;
+  /\b(?:(?:page|route|path(?:name)?|location|address)\s+(?:is|equals|becomes|matches)(?:\s+(?:now|still))?|(?:is|be|lands?|landed|stays?|remains?|arrives?|arrived|navigat(?:es?|ed|ion)|redirect(?:s|ed)?|goes|taken|returns?|returned|leads?|changes?|changed)\s+(?:(?:now|still|back)\s+)?(?:to|on|at)|opens|opened|loads|loaded|reaches|reached)\s+(?:the\s+)?["'“‘`]?\/|\b(?:page|route|screen)\s+at\s+["'“‘`]?\/|(?:^|\s)["'“‘`]?\/[^\s"'”’`]*["'”’`]?\s+(?:page|route)\s+(?:is|opens|loads|shows|displays|appears)\b/i;
 /** Quoted page text, which can itself read like a claim ("Go to /docs"). A quoted path stays. */
 const QUOTED_TEXT_RE = /"(?!\/)[^"\n]*"|“(?!\/)[^”\n]*”|`(?!\/)[^`\n]*`|(?<!\w)'(?!\/)[^'\n]*'(?!\w)/g;
 
