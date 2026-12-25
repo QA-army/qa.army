@@ -82,6 +82,7 @@
     "verify:step-handoff-planner": "node verify-step-handoff-planner.mjs",
     "verify:step-handoff-oss": "node verify-step-handoff-oss.mjs",
     "verify:pr-check": "node verify-pr-check.mjs",
+    "verify:flake-primitive": "node verify-flake-primitive.mjs",
     "verify:pr-check-selection": "node verify-pr-check-selection.mjs",
     "verify:pr-check-admission-wait": "node --test verify-pr-check-admission-wait.mjs",
     "verify:hybrid-pool": "node verify-hybrid-pool-and-cost.mjs",

@@ -131,6 +131,7 @@ jobs:
           for i in {1..60}; do if "$RUNNER_TEMP/tools/temporal" operator cluster health >/dev/null 2>&1; then break; fi; sleep 1; done
           "$RUNNER_TEMP/tools/temporal" operator cluster health
           QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof" node apps/worker/verify-restart.mjs
+          QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof/flake-primitive" npm run verify:flake-primitive --workspace @qa-army/workflow
           git diff --exit-code HEAD
       - name: Retain Run and cleanup records
         if: always()

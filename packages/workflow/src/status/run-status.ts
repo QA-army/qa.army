@@ -1,26 +1,28 @@
-// The one status table, rules version 2026-10 (approved 2026-10-15). A run's status is computed
+// The one status table, rules version 2026-12. A run's status is computed
 // here and only here, from its lifecycle and the facts its engine recorded; no model's judgement
 // sets it.
-// - PASSED: a pass with nothing mocked (backend, device and data all known to be real) and no retries.
-// - FLAKY: such a pass that needed a retry, or whose retries are unknown.
-// - MOCKED: a pass with anything mocked, or any mocked fact unknown. A retry is then only a fact:
-//   the mock is the weaker evidence.
-// - FAILED: the test failed. A mock never softens it.
-// - ERROR: no verdict. BLOCKED, could not run, or could not be evaluated.
+// - PASSED: a pass with nothing mocked (backend, device and data all known to be real).
+// - FLAKY: the test failed, then passed when the workflow reran it once with nothing changed. Only
+//   that rerun (facts.confirmation) makes a run FLAKY: never a mock, an infrastructure attempt or a
+//   step QA.army's own fallback runner had to finish.
+// - MOCKED: a pass with anything mocked, or any mocked fact unknown.
+// - FAILED: the test failed, and failed again on the rerun. A test that is not safe to repeat is not
+//   rerun and stays FAILED, with the reason in facts.confirmation. A mock never softens it.
+// - ERROR: QA.army has no verdict to give. BLOCKED, could not run, could not be evaluated, or failed
+//   once and the rerun reached no verdict.
 // - CANCELLED; and READY, QUEUED, PROVISIONING, RUNNING before a run ends.
 // An emulator is a mocked device and Kape a mocked backend. Model and vision steps do not change
-// the status: facts.modelCalls records them.
+// the status: facts.modelCalls records them, and facts.retries the steps a fallback runner finished.
 //
 // A run's facts, status and STATUS_RULES are stamped on it once, when it ends, and never
 // recomputed. A newer rules version may re-score stored facts, for comparison only.
-// rules-2026-10.vectors.json lists every row as facts in, status out; the tests here and the
-// Python summariser both assert it.
+// 2026-10 called a pass FLAKY when a fallback runner finished a step; 2026-12 does not.
 //
 // It has no runtime imports at all, so anything (a CI gate, a report job) can load it with plain
 // Node and no install.
 import type { RunResponse } from '@qa-army-platform/contracts';
 
-export const STATUS_RULES = '2026-10';
+export const STATUS_RULES = '2026-12';
 
 export type RunStatus = 'READY' | 'QUEUED' | 'PROVISIONING' | 'RUNNING' | 'PASSED' | 'FLAKY' | 'MOCKED' | 'FAILED' | 'ERROR' | 'CANCELLED';
 export type Verdict = 'PASS' | 'FAILED' | 'BLOCKED';
@@ -39,15 +41,33 @@ export interface EvidenceFacts {
   mocked: MockedFacts;
   /** In plain words, e.g. "backend: Kape regression/p0-base", "device: emulator". */
   mockedDetail: string[];
-  /** null: unknown. */
+  /** Steps a fallback runner finished inside one execution. null: unknown. Never makes a run FLAKY. */
   retries: number | null;
   /** Model or vision calls the run made. Recorded, never part of the status. */
   modelCalls: number | null;
 }
 
+/**
+ * How the one rerun of a failed test ended. PASS: it passed. FAILED: it failed again. NO_VERDICT:
+ * QA.army could not finish it. NOT_RUN: the test was not rerun, and `detail` says why.
+ */
+export type RerunResult = 'PASS' | 'FAILED' | 'NO_VERDICT' | 'NOT_RUN';
+
+/** What followed a first FAILED verdict. Recorded by the workflow, never by an engine. */
+export interface Confirmation {
+  first: 'FAILED';
+  rerun: RerunResult;
+  /** What failed first, in the run's own words. */
+  reason: string;
+  /** Why there was no rerun, or why it reached no verdict. */
+  detail?: string;
+}
+
 export interface RunFacts extends EvidenceFacts {
   /** null: no verdict (could not run, cancelled, still running). */
   verdict: Verdict | null;
+  /** Set only on a run whose first execution FAILED. */
+  confirmation?: Confirmation;
 }
 
 /** What a run carries once it ends. Written once and never recomputed. */
@@ -114,6 +134,17 @@ export function asEvidenceFacts(value: unknown): EvidenceFacts | undefined {
   };
 }
 
+const RERUN_RESULTS: readonly unknown[] = ['PASS', 'FAILED', 'NO_VERDICT', 'NOT_RUN'];
+
+/** Reads a stored confirmation. Anything that isn't exactly the shape is undefined. */
+export function asConfirmation(value: unknown): Confirmation | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { first, rerun, reason, detail } = value as Record<string, unknown>;
+  if (first !== 'FAILED' || !RERUN_RESULTS.includes(rerun) || typeof reason !== 'string') return undefined;
+  if (detail !== undefined && typeof detail !== 'string') return undefined;
+  return { first, rerun: rerun as RerunResult, reason, ...(detail === undefined ? {} : { detail }) };
+}
+
 /** Reads a stored stamp, or undefined when it is missing or malformed. */
 export function asStatusStamp(value: unknown): StatusStamp | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
@@ -122,14 +153,25 @@ export function asStatusStamp(value: unknown): StatusStamp | undefined {
   const verdict = (facts as { verdict?: unknown } | null)?.verdict;
   if (!evidence || !(verdict === null || VERDICTS.includes(verdict))) return undefined;
   if (!STATUSES.includes(status as RunStatus) || typeof statusRules !== 'string') return undefined;
-  return { facts: { verdict: verdict as Verdict | null, ...evidence }, status: status as RunStatus, statusRules };
+  const stored = (facts as { confirmation?: unknown }).confirmation;
+  const confirmation = asConfirmation(stored);
+  if (stored !== undefined && !confirmation) return undefined;
+  return {
+    facts: { verdict: verdict as Verdict | null, ...evidence, ...(confirmation ? { confirmation } : {}) },
+    status: status as RunStatus,
+    statusRules,
+  };
 }
 
 /**
  * The status for a lifecycle and facts. Fails closed: an unknown verdict is ERROR, an unknown
- * mocked fact is MOCKED, and unknown retries are FLAKY, so only a fully known clean pass is PASSED.
+ * mocked fact is MOCKED, unknown retries are ERROR, and a pass after a failure is FLAKY only when
+ * the recorded rerun is what passed. So only a fully known clean pass is PASSED.
  */
-export function statusOf(lifecycle: Lifecycle, facts?: Partial<Pick<RunFacts, 'verdict' | 'mocked' | 'retries'>> | null): RunStatus {
+export function statusOf(
+  lifecycle: Lifecycle,
+  facts?: Partial<Pick<RunFacts, 'verdict' | 'mocked' | 'retries' | 'confirmation'>> | null,
+): RunStatus {
   switch (lifecycle) {
     case 'none':
       return 'READY';
@@ -145,9 +187,10 @@ export function statusOf(lifecycle: Lifecycle, facts?: Partial<Pick<RunFacts, 'v
       const verdict = facts?.verdict;
       if (verdict === 'FAILED') return 'FAILED';
       if (verdict !== 'PASS') return 'ERROR'; // BLOCKED, no verdict, or one this table doesn't know
+      if (facts?.confirmation) return facts.confirmation.rerun === 'PASS' ? 'FLAKY' : 'ERROR';
       const mocked = (facts?.mocked ?? {}) as Partial<Record<(typeof MOCKED_PARTS)[number], unknown>>;
       if (MOCKED_PARTS.some((part) => mocked[part] !== false)) return 'MOCKED';
-      return facts?.retries === 0 ? 'PASSED' : 'FLAKY';
+      return knownCount(facts?.retries) ? 'PASSED' : 'ERROR';
     }
     default:
       return 'ERROR'; // failed (could not run), or a lifecycle this table doesn't know
@@ -176,8 +219,16 @@ export function verdictOf(run: Pick<RunResponse, 'status' | 'output'>): Verdict 
 }
 
 /** The stamp for a run that has just ended, from its lifecycle, its output and its engine's facts. */
-export function stampRun(run: Pick<RunResponse, 'status' | 'output'>, evidence?: EvidenceFacts | null): StatusStamp {
-  const facts: RunFacts = { verdict: verdictOf(run), ...structuredClone(asEvidenceFacts(evidence) ?? UNKNOWN_EVIDENCE) };
+export function stampRun(
+  run: Pick<RunResponse, 'status' | 'output'>,
+  evidence?: EvidenceFacts | null,
+  confirmation?: Confirmation | null,
+): StatusStamp {
+  const facts: RunFacts = {
+    verdict: verdictOf(run),
+    ...structuredClone(asEvidenceFacts(evidence) ?? UNKNOWN_EVIDENCE),
+    ...(confirmation ? { confirmation: { ...confirmation } } : {}),
+  };
   return { facts, status: statusOf(lifecycleOf(run.status), facts), statusRules: STATUS_RULES };
 }
 
@@ -237,11 +288,14 @@ export function statusReason(status: RunStatus, facts: RunFacts, message?: strin
   const said = message?.split('\n', 1)[0]?.trim();
   switch (status) {
     case 'PASSED':
-      return 'Passed with nothing mocked and no retries.';
+      return facts.retries
+        ? `Passed with nothing mocked. QA.army's fallback runner finished ${facts.retries} ${facts.retries === 1 ? 'step' : 'steps'}.`
+        : 'Passed with nothing mocked.';
     case 'FLAKY':
-      return facts.retries === null
-        ? 'Passed with nothing mocked, but whether it needed a retry is not recorded.'
-        : `Passed with nothing mocked, but only after ${facts.retries} ${facts.retries === 1 ? 'retry' : 'retries'}.`;
+      // Only a stamp from rules 2026-10 has no confirmation: there, FLAKY meant a fallback runner.
+      return facts.confirmation
+        ? `Failed once, then passed when rerun with nothing changed. First failure: ${sentence(facts.confirmation.reason)}`
+        : 'Passed, but a step needed a fallback runner or its retries are not recorded (status rules 2026-10).';
     case 'MOCKED': {
       const mocked = MOCKED_PARTS.filter((part) => facts.mocked[part] === true).map((part) => {
         const detail = detailWords(facts, part);
@@ -258,8 +312,12 @@ export function statusReason(status: RunStatus, facts: RunFacts, message?: strin
       const notRecorded = unsaid.length > 0 ? [`whether ${list(unsaid)} ${unsaid.length === 1 ? 'was' : 'were'} mocked is not recorded`] : [];
       return `Passed, but ${[...said, ...notRecorded].join(', and ')}, so it counts as mocked.`;
     }
-    case 'FAILED':
-      return said ? `Failed: ${sentence(said)}` : 'Failed.';
+    case 'FAILED': {
+      const failed = said ? `Failed: ${sentence(said)}` : 'Failed.';
+      if (facts.confirmation?.rerun === 'FAILED') return `${failed} It failed again on the rerun.`;
+      if (facts.confirmation?.rerun === 'NOT_RUN') return `${failed} Not rerun: ${sentence(facts.confirmation.detail ?? 'no reason recorded')}`;
+      return failed;
+    }
     case 'ERROR':
       if (facts.verdict === 'BLOCKED') return said ? `Blocked, so there is no verdict: ${sentence(said)}` : 'Blocked, so there is no verdict.';
       return said ? `No verdict: ${sentence(said)}` : 'No verdict: the run could not run or could not be evaluated.';

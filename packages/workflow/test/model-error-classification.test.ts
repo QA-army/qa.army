@@ -129,7 +129,7 @@ test('readDoctor and modelPreflight reclassify CONTEXT_OVERFLOW daily throttle a
   clearModelPreflightCache();
 });
 
-test('classify(report) treats misclassified Bedrock throttle as retryable MODEL_THROTTLED error and keeps real overflow as BLOCKED', () => {
+test('classify(report) treats misclassified Bedrock throttle as retryable MODEL_THROTTLED error and keeps real overflow as BLOCKED, and an undecided check is no verdict', () => {
   const throttled = classify(
     makeReport({
       category: 'test',
@@ -153,6 +153,13 @@ test('classify(report) treats misclassified Bedrock throttle as retryable MODEL_
   );
   assert.equal(realOverflow.kind, 'verdict');
   assert.equal(realOverflow.verdict, 'BLOCKED');
+
+  const undecided = classify(
+    makeReport({ category: 'test', code: 'ASSERTION_INCONCLUSIVE', message: 'The link target cannot be read from the screenshot', retryable: false }),
+  );
+  assert.equal(undecided.kind, 'error');
+  assert.equal(undecided.code, 'ASSERTION_INCONCLUSIVE');
+  assert.equal(undecided.retryable, false);
 });
 
 test('E2eStepRunner throws retryable EngineError on MODEL_THROTTLED and MODEL_PROVIDER_FAILED in non-persistent path', async () => {

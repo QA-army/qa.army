@@ -323,6 +323,12 @@ export function classify(report: Report): Classified {
     return withRecord({ kind: 'error', code: 'E2E_STEP_TIMEOUT', message: error.message, retryable: true });
   }
 
+  // The judge could not decide the check from what it was shown. The app was never contradicted, so it is no
+  // verdict, and the same evidence would leave it undecided again.
+  if (result.status !== 'passed' && result.status !== 'flaky' && error?.code === 'ASSERTION_INCONCLUSIVE') {
+    return withRecord({ kind: 'error', code: 'ASSERTION_INCONCLUSIVE', message: error.message, retryable: false });
+  }
+
   const blocked = record.steps.some((s, i, all) => s.status === 'blocked' && !isExploreAssert(all, i));
   const passed = result.status === 'passed' || result.status === 'flaky';
   return {

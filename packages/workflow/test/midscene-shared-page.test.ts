@@ -646,6 +646,16 @@ test('E2eStepRunner streams @@QAARMY_SUBSTEP@@ into run-event.v2 and distinguish
       }),
       { status: 'FAILED', failureCode: 'ASSERTION_FAILED', reason: 'Expected heading "Dashboard" to be visible' },
     );
+    // A check the judge could not decide is no verdict about the product, whatever the report calls the step.
+    assert.deepEqual(
+      classifyE2eStepFailure({
+        stepType: 'assert',
+        reportStatus: 'failed',
+        verdict: 'FAILED',
+        error: { code: 'ASSERTION_INCONCLUSIVE', message: 'The link target cannot be read from the screenshot' },
+      }),
+      { status: 'BLOCKED', failureCode: 'ASSERTION_INCONCLUSIVE', reason: 'The link target cannot be read from the screenshot' },
+    );
     assert.deepEqual(
       classifyE2eStepFailure({
         stepType: 'act',

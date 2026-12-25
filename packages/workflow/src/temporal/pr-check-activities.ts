@@ -11,7 +11,7 @@ import type { RunJob } from '../runs/engine.ts';
 import type { EvidenceStore } from '../runs/evidence.ts';
 import { readStoredSteps, STEPS_FILE } from '../runs/steps.ts';
 import { VIDEO_FILE } from '../runs/e2e/evidence.ts';
-import { asEvidenceFacts, statusOfRun } from '../status/run-status.ts';
+import { asEvidenceFacts, asStatusStamp, statusOfRun, statusReason } from '../status/run-status.ts';
 import type { ProjectRecord, RunRecord, Store } from '../store/store.ts';
 import type { DynamicSubject } from './dynamic-validation.ts';
 import type { ExploreFindingRecord } from './discovery-run.ts';
@@ -284,6 +284,10 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
       if ((status === 'PASSED' || status === 'FLAKY' || status === 'MOCKED') && assertions.some((a) => !a.evaluated)) {
         status = 'ERROR';
         reason = `ASSERTION_UNEVALUATED: ${assertions.filter((a) => !a.evaluated).map((a) => a.title).join('; ')}`;
+      } else if (terminal) {
+        // A run that failed once says how its rerun ended, so a FLAKY item names its first failure.
+        const facts = asStatusStamp((run as { statusStamp?: unknown }).statusStamp)?.facts;
+        if (facts?.confirmation && status !== 'ERROR') reason = statusReason(status, facts, reason);
       }
 
       const items = await evidence.list(input.teamId, input.runId);
