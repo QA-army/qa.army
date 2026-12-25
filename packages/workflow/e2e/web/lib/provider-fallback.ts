@@ -81,35 +81,55 @@ type FallbackModel = {
   doStream(params: never): PromiseLike<unknown>;
 };
 
+export interface FallbackEntry {
+  /** `provider/model`, used for the breaker and in log lines. */
+  label: string;
+  model: FallbackModel;
+}
+
 export interface FallbackOptions {
-  primaryProvider: string;
-  fallbackProvider: string;
-  fallback: FallbackModel;
+  /** `provider/model` of the wrapped model. */
+  primaryLabel: string;
+  /** Tried in order when the primary can't serve a call. */
+  fallbacks: readonly FallbackEntry[];
   breaker: ProviderBreaker;
   log?: (line: string) => void;
 }
 
-/** Middleware for the primary model that sends a call to `fallback` when the primary provider can't serve it. */
+/**
+ * Middleware for the primary model that walks the fallback chain when a provider can't serve a call.
+ * Entries whose breaker is open are skipped unless every entry is open, so a call is always attempted.
+ */
 export function providerFallbackMiddleware(options: FallbackOptions): LanguageModelMiddleware {
-  const { primaryProvider, fallbackProvider, fallback, breaker } = options;
+  const { primaryLabel, fallbacks, breaker } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   async function run<T>(kind: 'doGenerate' | 'doStream', primary: () => PromiseLike<T>, params: unknown): Promise<T> {
-    const viaFallback = () => fallback[kind](params as never) as PromiseLike<T>;
-    if (breaker.isOpen(primaryProvider)) return await viaFallback();
-    try {
-      return await primary();
-    } catch (error) {
-      const reason = fallbackReason(error);
-      if (!reason) throw error;
-      if (reason === 'credits' || reason === 'auth') breaker.trip(primaryProvider);
-      log(`qa-army e2e agent: ${primaryProvider} unavailable (${reason}); using ${fallbackProvider} for this call`);
+    const all = [
+      { label: primaryLabel, call: primary },
+      ...fallbacks.map((f) => ({ label: f.label, call: () => f.model[kind](params as never) as PromiseLike<T> })),
+    ];
+    const open = all.filter((c) => !breaker.isOpen(c.label));
+    const candidates = open.length > 0 ? open : all;
+    let firstError: unknown;
+    let lastReason: FallbackReason | 'error' | null = null;
+    for (const [i, candidate] of candidates.entries()) {
+      if (candidate.label !== primaryLabel || i > 0) {
+        log(`qa-army e2e agent: ${primaryLabel} unavailable (${lastReason ?? 'breaker open'}); using ${candidate.label} for this call`);
+      }
       try {
-        return await viaFallback();
-      } catch (fallbackError) {
-        log(`qa-army e2e agent: ${fallbackProvider} fallback failed too: ${textOf(fallbackError).slice(0, 200)}`);
-        throw error;
+        const result = await candidate.call();
+        return result;
+      } catch (error) {
+        const reason = fallbackReason(error);
+        if (firstError === undefined) firstError = error;
+        // An invalid request on the primary would be invalid everywhere: no point walking the chain.
+        if (!reason && candidate.label === primaryLabel) throw error;
+        if (reason === 'credits' || reason === 'auth') breaker.trip(candidate.label);
+        if (candidate.label !== primaryLabel) log(`qa-army e2e agent: fallback ${candidate.label} failed (${reason ?? 'error'}): ${textOf(error).slice(0, 200)}`);
+        lastReason = reason ?? 'error';
       }
     }
+    throw firstError;
   }
   return {
     specificationVersion: 'v3',
