@@ -10,6 +10,8 @@ const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const HEARTBEAT_REFRESH_MS = 5_000;
 /** A browser this old with no picture is a broken Live View, not a slow start. */
 const NO_FRAMES_AFTER_MS = 15_000;
+/** One lost frame is noise; the next one replaces it a second later. */
+const MIN_FAILURES = 3;
 
 /**
  * Counts what Live View did for one attempt and logs one line when it ends. Publishing stays best-effort and never
@@ -22,16 +24,22 @@ export function liveViewReport(options: {
   readonly expectFrames?: boolean;
   readonly log?: (line: string) => void;
   readonly now?: () => number;
-}): { published(): void; failed(error: unknown): void; finish(): void } {
+}): { published(stored: void | boolean): void; failed(error: unknown): void; finish(): void } {
   const { runId, attempt, expectFrames = true, log = console.warn, now = Date.now } = options;
   const startedAtMs = now();
   let published = 0;
+  let refused = 0;
   let failed = 0;
   let firstFrameMs: number | undefined;
   let lastError = '';
   let finished = false;
   return {
-    published() {
+    // False means the store took no frame, so nobody could see it.
+    published(stored) {
+      if (stored === false) {
+        refused += 1;
+        return;
+      }
       published += 1;
       firstFrameMs ??= now() - startedAtMs;
     },
@@ -44,11 +52,11 @@ export function liveViewReport(options: {
       if (finished) return;
       finished = true;
       const watchedMs = now() - startedAtMs;
-      const code = published === 0 && (failed > 0 || (expectFrames && watchedMs >= NO_FRAMES_AFTER_MS)) ? ' LIVE_VIEW_NO_FRAMES'
-        : failed > published ? ' LIVE_VIEW_FRAMES_FAILED'
+      const code = published === 0 && (failed >= MIN_FAILURES || (expectFrames && watchedMs >= NO_FRAMES_AFTER_MS)) ? ' LIVE_VIEW_NO_FRAMES'
+        : failed >= MIN_FAILURES && failed > published ? ' LIVE_VIEW_FRAMES_FAILED'
         : '';
-      if (published === 0 && failed === 0 && !code) return;
-      log(`qa-army worker: run ${runId} attempt ${attempt} live view${code}: published=${published} failed=${failed} `
+      if (published + refused + failed === 0 && !code) return;
+      log(`qa-army worker: run ${runId} attempt ${attempt} live view${code}: published=${published} refused=${refused} failed=${failed} `
         + `first_frame_ms=${firstFrameMs ?? 'none'} watched_ms=${watchedMs}${lastError ? ` last_error=${lastError}` : ''}`);
     },
   };
@@ -156,7 +164,7 @@ export function startDirLiveFrameForwarder(options: {
         const actualSha = createHash('sha256').update(bytes).digest('hex');
         if (actualSha !== meta.sha256) return;
         const sequence = Math.min(900_000, Math.max(meta.sequence, lastSequence + 1));
-        await evidence.putLiveFrame!(teamId, runId, {
+        const stored = await evidence.putLiveFrame!(teamId, runId, {
           attempt,
           sequence,
           offsetMs: meta.offsetMs,
@@ -169,7 +177,7 @@ export function startDirLiveFrameForwarder(options: {
         });
         lastSequence = sequence;
         lastFrameKey = frameKey;
-        report.published();
+        report.published(stored);
       } catch (error) {
         // Live frame forwarding is best-effort and never breaks test runs.
         report.failed(error);
@@ -274,11 +282,11 @@ export async function startPageLiveFramePublisher(options: {
         bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
         capturedAt: new Date(nowMs).toISOString(),
       })
-      .then(() => {
+      .then((stored) => {
         sequence = nextSeq;
         lastSha = sha256;
         lastUploadedAtMs = nowMs;
-        report.published();
+        report.published(stored);
       })
       .catch((error) => report.failed(error))
       .finally(() => {

@@ -71,7 +71,7 @@ test("Live View keeps the last picture through failures and follows a restarted 
   assert.ok(address && typeof address === "object");
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const size of [{ width: 375, height: 637 }, { width: 1440, height: 900 }]) {
+    await Promise.all([{ width: 375, height: 637 }, { width: 1440, height: 900 }].map(async (size) => {
       const page = await browser.newPage({ viewport: size });
       await page.goto(`http://127.0.0.1:${address.port}/__live_view_test__.html`);
       await page.waitForFunction(() => "live" in window);
@@ -94,6 +94,12 @@ test("Live View keeps the last picture through failures and follows a restarted 
       await page.getByText("Reconnecting").waitFor({ state: "detached" });
       if (shots) await page.screenshot({ path: join(shots, `live-${size.width}.png`) });
 
+      // The server has no picture for this viewer any more (Run gone, or access lost): the old one must not linger.
+      await reply(page, { fail: "not_found" });
+      await page.locator(image).waitFor({ state: "detached", timeout: 20_000 });
+      await reply(page, { frame: { sequence: 2, color: "#622" } });
+      await page.locator(image).waitFor({ timeout: 10_000 });
+
       await reply(page, { fail: "forbidden" });
       await page.getByText("You no longer have access to this Live View").waitFor({ timeout: 10_000 });
       assert.equal(await page.locator(image).count(), 0, "a denied viewer must not keep the picture");
@@ -101,7 +107,7 @@ test("Live View keeps the last picture through failures and follows a restarted 
       await page.waitForTimeout(1_500);
       assert.equal(await page.evaluate(() => (window as unknown as { live: Harness }).live.reads), reads, "a denied viewer must stop asking");
       await page.close();
-    }
+    }));
   } finally {
     await browser.close();
     await server.close();

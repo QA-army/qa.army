@@ -337,7 +337,7 @@ test('a browser restarted inside an attempt keeps Live View moving', async () =>
     const frame = await evidence.getLiveFrame('team1', 'run1');
     assert.equal(frame?.sha256, restarted);
     assert.equal(frame?.sequence, 41);
-    assert.match(lines[0] ?? '', /live view: published=2 failed=0/);
+    assert.match(lines[0] ?? '', /live view: published=2 refused=0 failed=0/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -362,10 +362,20 @@ test('an attempt nobody could watch says so once, without the storage error text
   assert.equal(lines.length, 1);
 
   const failing = report();
-  failing.published();
-  failing.failed(new Error('secret-bucket/key'));
-  failing.failed(new Error('secret-bucket/key'));
+  failing.published(true);
+  for (let i = 0; i < 3; i += 1) failing.failed(new Error('secret-bucket/key'));
   failing.finish();
   assert.match(lines[1]!, /LIVE_VIEW_FRAMES_FAILED.*last_error=Error/);
   assert.doesNotMatch(lines[1]!, /secret-bucket/);
+
+  const blip = report();
+  blip.failed(new Error('timeout'));
+  blip.finish();
+  assert.doesNotMatch(lines[2]!, /LIVE_VIEW_/);
+
+  const refused = report();
+  refused.published(false);
+  clock += 20_000;
+  refused.finish();
+  assert.match(lines[3]!, /LIVE_VIEW_NO_FRAMES: published=0 refused=1/);
 });

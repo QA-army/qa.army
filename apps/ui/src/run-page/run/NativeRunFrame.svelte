@@ -10,6 +10,8 @@
   const POLL_MS = 1000;
   const REQUEST_TIMEOUT_MS = 8000;
   const RETRY_MS = [1000, 2000, 4000, 5000] as const;
+  /** How long the last picture may stay once the server says there is none: long enough for a browser restart, no longer. */
+  const GONE_AFTER_MS = 10_000;
   const DENIED_CODES = ['unauthenticated', 'unauthorized', 'forbidden'];
   let source = $state<string | null>(null);
   let message = $state('Waiting for Live View.');
@@ -30,7 +32,7 @@
     const startedAt = Date.now();
     let active = true, timer: ReturnType<typeof setTimeout> | undefined, timeout: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined, objectUrl: string | null = null;
-    let previous: NativeFrame | undefined, failures = 0;
+    let previous: NativeFrame | undefined, failures = 0, goneSince: number | undefined;
     source = null; status = 'waiting';
     message = state.terminal ? 'Live View ended. Check the Run evidence for replay availability.'
       : state.cancellationRequested ? 'Live View stopped while cancellation is requested.'
@@ -80,7 +82,7 @@
         const frame = await Promise.race([client.getFrame(state.runId, state.attempt!, request.signal), deadline]);
         if (!active) return;
         if (!accepts(frame)) { retry(false); return; }
-        failures = 0;
+        failures = 0; goneSince = undefined;
         // A browser restarted by the runner counts from 1 again, so any different frame is newer.
         if (!previous || frame.sequence !== previous.sequence || frame.sha256 !== previous.sha256) {
           if (isBrowser && (!previous || previous.viewport.width !== frame.viewport.width || previous.viewport.height !== frame.viewport.height)) {
@@ -99,6 +101,12 @@
         if (DENIED_CODES.includes(code)) {
           halt(); status = 'denied'; message = 'You no longer have access to this Live View. Check your sign-in and Workspace access.';
           return;
+        }
+        if (code !== 'not_found') goneSince = undefined;
+        else if (previous) {
+          // The server also answers this way when someone has lost access, so the picture must not outlive the answer.
+          goneSince ??= Date.now();
+          if (Date.now() - goneSince >= GONE_AFTER_MS) { clearPixels(); previous = undefined; }
         }
         retry(!previous && code === 'not_found');
       } finally { clearTimeout(timeout); }
