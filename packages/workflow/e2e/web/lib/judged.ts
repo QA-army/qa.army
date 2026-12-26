@@ -66,7 +66,7 @@ export function judgedImage(params: Pick<CallParams, 'prompt'>): { bytes: Uint8A
 const extension = (mediaType: string) => (mediaType === 'image/jpeg' ? 'jpg' : mediaType === 'image/webp' ? 'webp' : 'png');
 
 /** Writes the frame and its ledger line; null when it couldn't. */
-function writeFrame(outDir: string, image: { bytes: Uint8Array; mediaType: string }, at: number, schema: string | null): JudgedFrame | null {
+export function writeFrame(outDir: string, image: { bytes: Uint8Array; mediaType: string }, at: number, schema: string | null): JudgedFrame | null {
   try {
     const sha256 = createHash('sha256').update(image.bytes).digest('hex');
     const file = `${JUDGED_DIR}/${sha256}.${extension(image.mediaType)}`;
