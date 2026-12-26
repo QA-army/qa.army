@@ -113,6 +113,7 @@ jobs:
           npm run verify:runner
           npm ci --no-audit --no-fund --prefix packages/workflow/e2e/web
           npm run verify:link-target-checks --workspace @qa-army/workflow
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
           npm run verify:unsettled-checks --workspace @qa-army/workflow
           npm run verify:provider-fallback --workspace @qa-army/workflow
           npm run verify:live-view-policy --workspace @qa-army/workflow

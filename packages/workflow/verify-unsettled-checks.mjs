@@ -140,7 +140,9 @@ try {
 
   check(r.pages.status === "PASSED", `a check about two pages passes on the screens of both ${got(r.pages)}`);
   check(r.brokenPages.status === "FAILED" && r.brokenPages.failureCode === "ASSERTION_FAILED", `an error on the page in between still fails it ${got(r.brokenPages)}`);
-  check(r.brokenPages.screenshotKey?.endsWith("-judged.jpg"), `and the step shows the screen with the error (${r.brokenPages.screenshotKey})`);
+  check(r.brokenPages.screenshotKey?.endsWith("-judged.png"), `and the step shows the screen with the error (${r.brokenPages.screenshotKey})`);
+  const shown = await evidence.get("wsp-unsettled", "run-brokenPages", r.brokenPages.screenshotKey);
+  check(Buffer.from(shown?.bytes ?? []).subarray(1, 4).toString() === "PNG" && shown?.mediaType === "image/png", "and that screen is a PNG, which a verdict's screenshot has to be");
   check(r.below.status === "PASSED", `text below the fold passes ${got(r.below)}`);
   check(r.below.scrollY === 0, `the page is left where it was (scrolled to ${r.below.scrollY})`);
   check(r.wrong.status === "FAILED" && r.wrong.failureCode === "ASSERTION_FAILED" && /45/.test(r.wrong.reason), `a wrong total is still FAILED ${got(r.wrong)}`);
