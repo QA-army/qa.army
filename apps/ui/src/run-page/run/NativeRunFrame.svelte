@@ -53,7 +53,7 @@
       failures += 1;
       if (previous) {
         // A single missed read is normal; say so only when the picture is really behind.
-        if (failures >= 2) { status = 'delayed'; message = 'Reconnecting. Showing the last picture.'; }
+        if (failures >= 2) { status = 'delayed'; message = 'Reconnecting to Live View'; }
       } else if (waitingForFirstFrame && Date.now() - startedAt < 30_000) {
         status = 'waiting'; message = isBrowser ? 'Waiting for live browser frames…' : 'Waiting for the native device Live View.';
       } else {
@@ -127,6 +127,6 @@
   .native-frame { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0; box-sizing: border-box; border-radius: 0; background: #fffefa; color: #24201b; overflow: hidden; }
   img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; border-radius: 0; }
   p { max-width: 32rem; margin: 0; padding: 16px; text-align: center; color: inherit; }
-  .native-frame__delay { position: absolute; inset: auto 0 0; max-width: none; padding: 6px 12px; background: #16171b; color: #e5e3de; font: 12px/1.5 var(--font-mono, monospace); }
+  .native-frame__delay { position: absolute; inset: auto 0 0; max-width: none; padding: 4px 8px; background: #16171b; color: #e5e3de; font: 12px/1.5 var(--font-mono, monospace); }
   .native-frame__notice { max-width: 32rem; padding: 16px; }
 </style>

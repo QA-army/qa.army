@@ -83,7 +83,7 @@ test("Live View keeps the last picture through failures and follows a restarted 
       const first = await page.locator(image).getAttribute("src");
 
       await reply(page, { fail: "unavailable" });
-      await page.getByText("Reconnecting. Showing the last picture.").waitFor({ timeout: 10_000 });
+      await page.getByText("Reconnecting to Live View").waitFor({ timeout: 10_000 });
       assert.equal(await page.locator(image).getAttribute("src"), first, "a failed read must not blank the picture");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
       if (shots) await page.screenshot({ path: join(shots, `reconnecting-${size.width}.png`) });
