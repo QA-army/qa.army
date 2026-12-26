@@ -391,8 +391,16 @@
     --paper-soft: #22242a;
     --line-soft: #24252a;
     --line: #44464f;
+    --ink: #f4f1eb;
     --text: #e5e3de;
     --muted: #a9a9b0;
+    /* The stage is dark in both themes, so its notices need the dark palette too. */
+    --qa-error-fg: #ffb4ae;
+    --qa-error-bg: #2c1514;
+    --qa-error-border: #7d3630;
+    --qa-warn-fg: #f2c166;
+    --qa-warn-bg: #2c2112;
+    --qa-warn-border: #705121;
     --success: #079447;
     --danger: #c4372d;
     flex: 1; height: 100%; min-height: 0; display: grid;
