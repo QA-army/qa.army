@@ -99,16 +99,20 @@ export async function installSyntheticApi() {
   });
 
   // A failed course Run: an observed mismatch, expired live access and an expired replay.
-  const failedShot = await screenshot("New course", "Status: Untitled draft");
   const failedBase = { workspaceId: WS, projectId: COURSES, runId: "run-course-failed", attemptId: "attempt-1" };
+  const failedShots = await Promise.all([
+    { id: "shot-form", stepId: "open-form", file: "open-form.png", heading: "New course", note: "Course title, Lessons, Save draft" },
+    { id: "shot-title", stepId: "save-draft", file: "enter-title.png", heading: "New course", note: "Course title: Intro to pottery" },
+    { id: "shot-save", stepId: "save-draft", file: "save-draft.png", heading: "New course", note: "Status: Untitled draft" },
+  ].map(async ({ heading, note, ...shot }) => ({ ...shot, bytes: await screenshot(heading, note) })));
   const failed: Run = {
     ...failedBase, admission: courseAdmission("course-failed"), state: "failed",
     createdAt: "2026-01-03T10:00:00Z", updatedAt: "2026-01-03T10:01:10Z",
     steps: [
-      { id: "open-form", sequence: 1, label: "Open the new course form", expected: "New course", status: "passed", observed: "New course", evidenceIds: [] },
-      { id: "save-draft", sequence: 2, label: "Save the course as a draft", expected: "Draft saved", status: "failed", observed: "Untitled draft", evidenceIds: ["shot-save"] },
+      { id: "open-form", sequence: 1, label: "Open the new course form", expected: "New course", status: "passed", observed: "New course", evidenceIds: ["shot-form"] },
+      { id: "save-draft", sequence: 2, label: "Save the course as a draft", expected: "Draft saved", status: "failed", observed: "Untitled draft", evidenceIds: ["shot-title", "shot-save"] },
     ],
-    evidence: [{ ...failedBase, id: "shot-save", stepId: "save-draft", kind: "screenshot", file: "save-draft.png", mediaType: "image/png", bytes: failedShot.length, sha256: await sha256(failedShot) }],
+    evidence: await Promise.all(failedShots.map(async ({ id, stepId, file, bytes }) => ({ ...failedBase, id, stepId, kind: "screenshot" as const, file, mediaType: "image/png", bytes: bytes.length, sha256: await sha256(bytes) }))),
     evidenceState: "ready", replayState: "ready", cleanupState: "complete", receiptState: "available",
     live: { url: ORIGIN + "/live/expired", expiresAt: "2026-01-03T10:05:00Z" },
     replay: { url: `/v1/workspaces/${WS}/projects/${COURSES}/runs/run-course-failed/evidence/replay`, expiresAt: "2026-01-04T10:00:00Z" },
@@ -117,7 +121,7 @@ export async function installSyntheticApi() {
   const failedEvents = (["admitted", "started", "step", "step", "evidence", "terminal", "cleanup", "receipt"] as const)
     .map((type, index) => event(failedBase, index + 1, type, failed.updatedAt, type === "step" ? { stepId: index === 2 ? "open-form" : "save-draft" } : type === "terminal" ? { detail: "Observed text did not match." } : {}));
   failed.lastSequence = failedEvents.length;
-  runs.set(failed.runId, { run: failed, events: failedEvents, receipt: receiptFor(failed), files: new Map([["shot-save", { bytes: failedShot, type: "image/png" }]]) });
+  runs.set(failed.runId, { run: failed, events: failedEvents, receipt: receiptFor(failed), files: new Map(failedShots.map(({ id, bytes }) => [id, { bytes, type: "image/png" }])) });
 
   // A course Run that progresses in real time; the start survives reload to test deep-link restore.
   const liveShot = await screenshot("New course", "Status: Draft saved");
