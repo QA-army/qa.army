@@ -80,10 +80,11 @@ type EarlyLook = (wait: { gate: WaitGate; until: number; signal: AbortSignal }) 
 
 async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false, early?: EarlyLook): Promise<DecidedOn> {
   const params = links ? await readLinkParams(condition) : undefined;
-  const timeout = Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
+  const until = Date.now() + Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
+  const wait = () => agent.waitFor(condition, { timeout: Math.max(1_000, until - Date.now()), vision, ...(params ? { params } : {}) });
   const over = new AbortController();
   const gate = early && WaitGate.open();
-  const look = gate ? early({ gate, until: Date.now() + timeout, signal: over.signal }).catch(() => null) : null;
+  const look = gate ? early({ gate, until, signal: over.signal }).catch(() => null) : null;
   // Its answer when it passed the check; otherwise it is ended, with the page back where it was.
   const answer = async () => {
     gate?.close();
@@ -93,7 +94,11 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
     return passed ? (on ?? {}) : null;
   };
   try {
-    await agent.waitFor(condition, { timeout, vision, ...(params ? { params } : {}) });
+    await wait().catch((err) => {
+      // No picture can be taken at the moment a page gives way to the next. That is no reason to stop waiting for it.
+      if (!isPixelUnavailablePolicyDenied(err) || until - Date.now() < 15_000) throw err;
+      return wait();
+    });
   } catch (err) {
     const on = await answer();
     if (on) return on;
