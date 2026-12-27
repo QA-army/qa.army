@@ -340,8 +340,8 @@
 <section class="recording-replay" class:is-native={Boolean(nativeDevice)} aria-labelledby="recording-replay-title" data-qa-media-state={mediaStage}>
         <div class="replay-stage" class:is-pseudo-fullscreen={pseudoFullscreen} bind:this={replayStage}>
         <div class="media-frame-heading">
-          <h2 id="recording-replay-title">{terminal ? 'Replay' : exploration && !exploration.active ? 'Last picture' : 'Live View'}</h2>
-          <span class="media-frame-heading__viewport" aria-label={mediaKind === 'browser' ? 'Browser viewport' : 'Device viewport'}>{dimensions ? `${dimensions.width} × ${dimensions.height} · ${platformLabel}` : terminal ? platformLabel : 'Viewport pending'}{#if terminal && recordingDuration !== null && elapsedMs !== null && elapsedMs - recordingDuration > 5000} · Recording {formatDuration(recordingDuration)} of {formatDuration(elapsedMs)} run time{/if}</span>
+          <h2 id="recording-replay-title">{terminal ? 'Replay' : exploration && !exploration.active ? (runs.nativeFrames ? 'Last picture' : 'Browser') : 'Live View'}</h2>
+          <span class="media-frame-heading__viewport" aria-label={mediaKind === 'browser' ? 'Browser viewport' : 'Device viewport'}>{dimensions ? `${dimensions.width} × ${dimensions.height} · ${platformLabel}` : terminal ? platformLabel : exploration && !exploration.active ? '' : 'Viewport pending'}{#if terminal && recordingDuration !== null && elapsedMs !== null && elapsedMs - recordingDuration > 5000} · Recording {formatDuration(recordingDuration)} of {formatDuration(elapsedMs)} run time{/if}</span>
         </div>
         <div class="recording-display" bind:this={display} role="region" aria-label={terminal ? 'Recording display' : 'Live View display'}>
         <div class="browser-media__viewport {terminal ? 'is-replay' : 'is-live'}" style:width="{sourceSize.width * mediaScale}px" style:height="{sourceSize.height * mediaScale}px">
@@ -378,7 +378,7 @@
           <ReplayControls enabled={Boolean(mediaUrl) && !playbackError} canSeek={Boolean(mediaUrl) && !playbackError} {playing} pending={playPending} positionMs={mediaUrl ? positionMs : null} durationMs={effectiveDurationMs} {speed} {actualRate} hasSteps={timeline.length > 0} canFullscreen={Boolean(replayStage)} isFullscreen={isFullscreen || pseudoFullscreen} retryAvailable={Boolean(mediaFailure || playbackError)} error={playbackError} onToggle={() => { void togglePlayback(); }} onSeek={scrub} onSpeed={value => { speed = value; }} onStep={adjacent} onFullscreen={() => { void toggleFullscreen(); }} onRetry={() => { retry += 1; }}>
             {@render achievementTimeline()}
           </ReplayControls>
-        {:else}
+        {:else if exploration?.active !== false}
           <ReplayControls label="Live View controls" enabled={false} canSeek={false} playing={false} pending={false} positionMs={elapsedMs} durationMs={null} speed="1" actualRate={1} hasSteps={timeline.length > 0} canFullscreen={false} retryAvailable={runs.accessMode !== 'history-only' && Boolean(mediaFailure)} error={null} onToggle={() => {}} onSeek={() => {}} onSpeed={() => {}} onStep={() => {}} onFullscreen={() => {}} onRetry={() => { retry += 1; }}>
             {@render achievementTimeline()}
           </ReplayControls>
