@@ -15,6 +15,8 @@ export type TestAccount = Schemas["TestAccount"];
 export type TestAccountInput = Schemas["TestAccountInput"];
 export type TestGroup = Schemas["TestGroup"];
 export type TestVersion = Schemas["TestVersion"];
+export type TestVersionSummary = Schemas["TestVersionSummary"];
+export type WorkspaceMemoryContext = Schemas["WorkspaceMemoryContext"];
 export type Memory = Schemas["Memory"];
 export type Run = Schemas["Run"];
 export type RunSummary = Schemas["RunSummary"];
@@ -170,6 +172,9 @@ export const api = {
   listWorkspaceMemory: (workspaceId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/memory", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/memory`, {}, signal),
+  getWorkspaceMemoryContext: (workspaceId: string, signal?: AbortSignal) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/memory/context", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/memory/context`, {}, signal),
   listEngines: () => request<Ok<"/v1/engines", "get">>("/v1/engines"),
   submitRun: (admission: Admission) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "post">>(
