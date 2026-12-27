@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { onDestroy } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { MediaQuery, SvelteSet } from 'svelte/reactivity';
   import '../tokens.css';
   import './run-design-tokens.css';
   import './run-workbench.css';
@@ -79,15 +79,22 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   let activeRerunError = $derived(rerunError ?? rerunFailure);
   let isCancelling = $derived(externalCancelling ?? cancelling);
   let isRerunning = $derived(externalRerunning ?? rerunning);
+  // The device setting applies, live, until someone picks a theme here.
+  const deviceDark = new MediaQuery('(prefers-color-scheme: dark)');
   let themeChoice = $state<'light' | 'dark' | null>(null);
   let theme = $derived.by(() => {
     if (themeChoice) return themeChoice;
     const stored = window.localStorage.getItem(themeStorageKey);
     if (stored === 'dark' || stored === 'light') return stored;
-    return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+    return deviceDark.current ? 'dark' : 'light';
   });
+  const pageHadTheme = document.documentElement.dataset.theme !== undefined;
   $effect(() => {
     document.documentElement.dataset.theme = theme;
+  });
+  // Nobody picked a theme: leave no fixed one behind, so the next page keeps following the device.
+  onDestroy(() => {
+    if (!pageHadTheme && !themeChoice && !window.localStorage.getItem(themeStorageKey)) delete document.documentElement.dataset.theme;
   });
   let recording = $state<{ runId: string; url: string | null; mediaType: string; error: string | null } | null>(null);
   const receiveRecording = (value: NonNullable<typeof recording>) => { recording = value; };
