@@ -41,6 +41,7 @@ import { MidsceneDeviceEngine, MidsceneStepRunner } from './runs/midscene/engine
 import {
   replayOffsetFrom,
   type StepAttemptInput,
+  type StepAttemptSummary,
   type StepRunEventV2,
   type StepRunnerKind,
   type StepRunnerPort,
@@ -75,6 +76,7 @@ import {
   type ExploreObservationRef,
   type ExploreStepDecision,
   type ExploreTurnResult,
+  type FinalizeSessionInput,
   type RunRef,
   type SessionHandle,
   type StepHandoffWorkflowResolution,
@@ -420,9 +422,32 @@ async function withActivityHeartbeat<T>(
   }
 }
 
+function isPassingFinalizedRun(input: FinalizeSessionInput): boolean {
+  if (input.outcome !== 'ok' || input.hasVerdict === false) return false;
+  const summaries = input.stepSummaries ?? [];
+  if (summaries.length === 0) return false;
+  const latestByOrdinal = new Map<number, StepAttemptSummary>();
+  for (const s of summaries) {
+    const prev = latestByOrdinal.get(s.stepOrdinal);
+    if (!prev || s.attempt >= prev.attempt) {
+      latestByOrdinal.set(s.stepOrdinal, s);
+    }
+  }
+  const plannedCount = input.plannedSteps?.length ?? 0;
+  if (plannedCount > 0 && latestByOrdinal.size < plannedCount) return false;
+  for (const s of latestByOrdinal.values()) {
+    if (s.status !== 'PASSED' && s.status !== 'SKIPPED') return false;
+  }
+  return true;
+}
+
+type CloseableStepRunner = StepRunnerPort & {
+  closeSession?: (sessionId: string, options?: { readonly saveCache?: boolean }) => Promise<void>;
+};
+
 function createTurnLoopDiscoveryActivities(deps: {
   readonly sessionManager: LocalChromiumSessionManager;
-  readonly e2eStepRunner: StepRunnerPort & { closeSession?: (sessionId: string) => Promise<void> };
+  readonly e2eStepRunner: CloseableStepRunner;
   readonly midsceneStepRunner: StepRunnerPort;
   readonly evidence: EvidenceStore;
   readonly legacyRelease: DiscoveryActivities['releaseExploreSession'];
@@ -660,7 +685,7 @@ function createTurnLoopDiscoveryActivities(deps: {
     async releaseExploreSession(input): Promise<void> {
       return withActivityHeartbeat('release-explore-session', async (rt) => {
         if (input.session) {
-          await e2eStepRunner.closeSession?.(input.session.sessionId).catch(() => {});
+          await e2eStepRunner.closeSession?.(input.session.sessionId, { saveCache: false }).catch(() => {});
           const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
           try {
             await sessionManager.finalizeSession(input.session, { status, signal: rt.signal });
@@ -867,7 +892,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     midsceneEngineName = midsceneEngine.name;
 
     let stepSessions: ActivityDeps['stepSessions'] | undefined;
-    let e2eStepRunner: (StepRunnerPort & { closeSession?: (sessionId: string) => Promise<void> }) | undefined;
+    let e2eStepRunner: CloseableStepRunner | undefined;
     let midsceneStepRunner: StepRunnerPort | undefined;
     const localSlotCap =
       farm instanceof HybridBrowserFarm
@@ -911,6 +936,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           evidence,
           env: options.env,
           ...(resolveUser ? { user: resolveUser } : {}),
+          ...(e2eCache ? { e2eCache } : {}),
           spawn: pgidRecordingSpawn(spawnRunner),
           persistentServer: true,
           recordFallbackFrame: (id, png) => activeSessionManager.recordFallbackFrame(id, png),
@@ -977,12 +1003,13 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         },
         async finalize(input, ctx) {
           ctx.heartbeat(`finalizing local Chromium session ${input.session.sessionId}`);
-          await activeE2eRunner.closeSession?.(input.session.sessionId).catch(() => {});
+          const saveCache = isPassingFinalizedRun(input);
+          await activeE2eRunner.closeSession?.(input.session.sessionId, { saveCache }).catch(() => {});
           const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
           return activeSessionManager.finalizeSession(input.session, { status, signal: ctx.signal });
         },
         async sweepSession(session) {
-          await activeE2eRunner.closeSession?.(session.sessionId).catch(() => {});
+          await activeE2eRunner.closeSession?.(session.sessionId, { saveCache: false }).catch(() => {});
           await activeSessionManager.sweepSession(session.sessionId);
           await activeSessionManager.sweepSession(session.runId);
         },
