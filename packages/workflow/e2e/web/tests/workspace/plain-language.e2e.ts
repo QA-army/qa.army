@@ -40,7 +40,8 @@ import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import { writeSettledCheck } from '../../lib/judged.ts';
-import { type DecidedOn, isAnswer, ScreenTrail, secondLook } from '../../lib/second-look.ts';
+import { type DecidedOn, earlyLook, isAnswer, pictureNow, ScreenTrail, secondLook } from '../../lib/second-look.ts';
+import { WaitGate } from '../../lib/wait-gate.ts';
 import {
   continuationTokenFor,
   intentIdFor,
@@ -74,14 +75,39 @@ function isWaitTimeout(err: unknown): boolean {
   return e?.code === 'STEP_TIMEOUT' || (e?.code === 'ACTION_FAILED' && /^\s*operation timed out\.?\s*$/i.test(e.message ?? ''));
 }
 
-async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
-  const params = links ? await readLinkParams(condition) : undefined;
+/** A look down the page while a wait is on, which can pass the check through the gate of that wait. */
+type EarlyLook = (wait: { gate: WaitGate; until: number; signal: AbortSignal }) => Promise<DecidedOn | null>;
+
+async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false, early?: EarlyLook): Promise<DecidedOn> {
+  const until = Date.now() + Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
+  const wait = async () => {
+    const params = links ? await readLinkParams(condition) : undefined;
+    await agent.waitFor(condition, { timeout: Math.max(1_000, until - Date.now()), vision, ...(params ? { params } : {}) });
+  };
+  const over = new AbortController();
+  const gate = early && WaitGate.open(pictureNow);
+  const look = gate ? early({ gate, until, signal: over.signal }).catch(() => null) : null;
+  // Its answer when it passed the check; otherwise it is ended, with the page back where it was.
+  const answer = async () => {
+    gate?.close();
+    const passed = gate ? (await gate.passed()) !== null : false;
+    if (!passed) over.abort();
+    const on = await look;
+    return passed ? (on ?? {}) : null;
+  };
   try {
-    await agent.waitFor(condition, { timeout: Number(process.env.QAARMY_SETTLE_MS ?? 45_000), vision, ...(params ? { params } : {}) });
+    await wait().catch(async (err) => {
+      // No picture can be taken at the moment a page gives way to the next. That is no reason to stop waiting for it.
+      if (!isPixelUnavailablePolicyDenied(err) || until - Date.now() < 15_000) throw err;
+      await wait();
+    });
   } catch (err) {
+    const on = await answer();
+    if (on) return on;
     if (!isWaitTimeout(err)) throw err;
     await finalAssert(agent, condition, vision, links);
   }
+  return (await answer()) ?? {};
 }
 
 /** The verdict on a settled screen. If the low-cost judge cannot decide, the primary model judges it once. */
@@ -171,29 +197,21 @@ async function checkOnWeb(agent: Fixtures['agent'], check: string, vision: Visio
 
 async function judgeOnWeb(agent: Fixtures['agent'], check: string, vision: VisionMode, startedAt: number, links: boolean, outDir: string): Promise<DecidedOn> {
   const checkedAt = Date.now();
+  // Where a "fails" from the first judge stands, below, no early look may pass the check either.
+  const early: EarlyLook | undefined = links || vision !== 'only' ? undefined : async (wait) => await earlyLook({ ...secondLookModel(process.env, plan), check, outDir, checkedAt, ...wait });
   try {
-    await settledOnWeb(agent, check, vision, links);
-    return {};
+    return await settledOnWeb(agent, check, vision, links, early);
   } catch (answer) {
     const failed = (answer as { code?: string }).code === 'ASSERTION_FAILED';
     const budgetMs = Math.min(LOOK_MS.most, startedAt + STEP_LIMIT_MS - REPORT_MS - Date.now());
     if (!isAnswer(answer) || (failed && (links || vision !== 'only')) || budgetMs < LOOK_MS.least) throw answer;
-    return await secondLook({
-      ...secondLookModel(process.env, plan),
-      check,
-      answer,
-      ...(links ? { links: await readLinkParams(check) } : {}),
-      trail,
-      outDir,
-      waitedMs: Date.now() - checkedAt,
-      budgetMs,
-    });
+    return await secondLook({ ...secondLookModel(process.env, plan), check, answer, ...(links ? { links: await readLinkParams(check) } : {}), trail, outDir, waitedMs: Date.now() - checkedAt, budgetMs });
   }
 }
 
-async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
+async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode, links: boolean, early: EarlyLook | undefined): Promise<DecidedOn> {
   try {
-    await settled(agent, condition, vision, links);
+    return await settled(agent, condition, vision, links, early);
   } catch (err) {
     if (vision !== 'only' || !isPixelUnavailablePolicyDenied(err)) throw err;
     const rawBaseDelay = Number(process.env.QAARMY_PIXEL_RETRY_DELAY_MS ?? 2_500);
@@ -212,7 +230,7 @@ async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision:
       }
       try {
         await finalAssert(agent, condition, vision, links);
-        return;
+        return {};
       } catch (retryErr) {
         if (!isPixelUnavailablePolicyDenied(retryErr)) throw retryErr;
         lastErr = retryErr;
