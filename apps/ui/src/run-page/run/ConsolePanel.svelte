@@ -1,32 +1,47 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { BrowserDebuggerRecord } from './model';
   import { consoleFilters, consoleOffset, filterConsoleRecords, projectConsoleRecords, type ConsoleFilter } from './console-evidence';
-  let { records }: { records: readonly BrowserDebuggerRecord[] } = $props();
+  let { records, live = false }: { records: readonly BrowserDebuggerRecord[]; live?: boolean } = $props();
   let severity = $state<ConsoleFilter>('All');
   let query = $state('');
   let page = $state(0);
   const pageSize = 100;
   let rows = $derived(projectConsoleRecords(records));
   let filtered = $derived(filterConsoleRecords(rows, severity, query));
-  let currentPage = $derived(Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1)));
+  // A running Run shows its newest records, until the viewer scrolls or pages back.
+  let following = $state(untrack(() => live));
+  let list = $state<HTMLElement>();
+  let lastPage = $derived(Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+  let currentPage = $derived(following ? lastPage : Math.min(page, lastPage));
   let visible = $derived(filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize));
+  $effect(() => {
+    void visible;
+    if (list && following) list.scrollTop = list.scrollHeight;
+  });
+  function show(next: number) { page = next; following = false; }
+  function scrolled() {
+    if (!list || !live) return;
+    page = currentPage;
+    following = currentPage === lastPage && list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+  }
 </script>
 
 <section class="console-panel" aria-label="Console logs">
   <div class="console-panel__toolbar">
     <!-- Severity filters match the evidence tabs: gray track, selected label on a white square. -->
     <div class="console-panel__filters" role="group" aria-label="Console severity">
-      {#each consoleFilters as level (level)}<button aria-pressed={severity === level} onclick={() => { severity = level; page = 0; }}>{level}</button>{/each}
+      {#each consoleFilters as level (level)}<button aria-pressed={severity === level} onclick={() => { severity = level; page = 0; following = live; }}>{level}</button>{/each}
     </div>
-    <input type="search" aria-label="Filter console logs" placeholder="Filter console…" value={query} oninput={event => { query = event.currentTarget.value; page = 0; }} />
+    <input type="search" aria-label="Filter console logs" placeholder="Filter console…" value={query} oninput={event => { query = event.currentTarget.value; page = 0; following = live; }} />
   </div>
   <div class="console-panel__summary"><span>{filtered.length} of {rows.length} logs</span><span>Time: elapsed capture</span></div>
-  {#if !rows.length}<p class="console-panel__empty" role="status">No console logs were captured.</p>
+  {#if !rows.length}<p class="console-panel__empty" role="status">{live ? 'No console logs yet.' : 'No console logs were captured.'}</p>
   {:else if !filtered.length}<p class="console-panel__empty" role="status">No console logs match the current filter.</p>
   {:else}
     <!-- Keyboard users must be able to scroll long console output. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="console-panel__scroll" role="region" aria-label="Captured console output" tabindex="0">
+    <div class="console-panel__scroll" bind:this={list} onscroll={scrolled} role="region" aria-label="Captured console output" tabindex="0">
       <ol>
         {#each visible as row (row.id)}
           <li class={{ error: row.level === 'Error', warning: row.level === 'Warning' }}>
@@ -37,7 +52,7 @@
         {/each}
       </ol>
     </div>
-    {#if filtered.length > pageSize}<nav class="console-panel__pagination" aria-label="Console log pages"><button disabled={currentPage === 0} onclick={() => { page = currentPage - 1; }}>Previous</button><span>Page {currentPage + 1} of {Math.ceil(filtered.length / pageSize)}</span><button disabled={(currentPage + 1) * pageSize >= filtered.length} onclick={() => { page = currentPage + 1; }}>Next</button></nav>{/if}
+    {#if filtered.length > pageSize}<nav class="console-panel__pagination" aria-label="Console log pages"><button disabled={currentPage === 0} onclick={() => { show(currentPage - 1); }}>Previous</button><span>Page {currentPage + 1} of {Math.ceil(filtered.length / pageSize)}</span><button disabled={(currentPage + 1) * pageSize >= filtered.length} onclick={() => { show(currentPage + 1); }}>Next</button></nav>{/if}
   {/if}
 </section>
 
