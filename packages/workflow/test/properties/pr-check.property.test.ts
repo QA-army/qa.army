@@ -109,14 +109,14 @@ test('e0e8007: a planner that fails leaves the Tests already picked, never a che
 });
 
 const child = fc.record({
-  status: fc.constantFrom<RunStatus>('PASSED', 'FAILED', 'FAILED', 'ERROR', 'CANCELLED', 'FLAKY'),
+  status: fc.constantFrom<RunStatus>('FAILED', 'FAILED', 'FAILED', 'PASSED', 'ERROR', 'CANCELLED', 'FLAKY'),
   assertions: fc.array(
     fc.record({
       title: fc.constantFrom('A total shows', 'The title shows'),
-      status: fc.constantFrom('PASSED', 'FAILED', 'ERROR'),
-      evaluated: fc.boolean(),
-      judgedFrame: fc.option(fc.constant('step.png')),
-      position: fc.option(fc.nat(9), { nil: undefined }),
+      status: fc.constantFrom('FAILED', 'FAILED', 'FAILED', 'PASSED', 'ERROR'),
+      evaluated: fc.constantFrom(true, true, true, false),
+      judgedFrame: fc.option(fc.constant('step.png'), { freq: 3 }),
+      position: fc.option(fc.nat(9), { nil: undefined, freq: 2 }),
     }),
     { maxLength: 4 },
   ),
@@ -142,6 +142,6 @@ test('ca359ce, 25819a4, 70dbf0a: each FAILED Test asks for one fix of the judged
       assert.deepEqual(fixes, asked.map((r) => `verified-fix-job-${r.failed.runId}`));
       assert.equal(summary.conclusion, plain.summary.conclusion);
     }),
-    { numRuns: 60 },
+    { numRuns: 100 },
   );
 });
