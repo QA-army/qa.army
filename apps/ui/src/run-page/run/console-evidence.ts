@@ -1,4 +1,5 @@
 import type { BrowserDebuggerRecord } from './model';
+import { byCapture } from './run-activity';
 
 export const consoleFilters = ['All', 'Error', 'Warning', 'Info', 'Log', 'Debug'] as const;
 export type ConsoleFilter = typeof consoleFilters[number];
@@ -12,7 +13,7 @@ export interface ConsoleRow {
 const text = (value: unknown) => typeof value === 'string' ? value : null;
 
 export function projectConsoleRecords(records: readonly BrowserDebuggerRecord[]): readonly ConsoleRow[] {
-  return [...records].sort((a, b) => a.sequence - b.sequence).map((record, index) => {
+  return [...records].sort(byCapture).map((record, index) => {
     const captured = (text(record.payload.level) || text(record.payload.type))?.trim().toLowerCase();
     const level = captured === 'warn' || captured === 'warning' ? 'Warning'
       : captured === 'error' ? 'Error' : captured === 'info' ? 'Info'

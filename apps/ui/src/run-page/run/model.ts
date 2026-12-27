@@ -190,6 +190,8 @@ export interface RunActivitySnapshot {
   readonly console: readonly BrowserDebuggerRecord[];
   readonly network: readonly BrowserDebuggerRecord[];
   readonly metrics: BrowserMetrics;
+  /** waiting: nothing recorded yet. unavailable: this Run's activity can only be read after it finishes. Absent: live. */
+  readonly state?: "waiting" | "unavailable";
 }
 
 // --- Screengraph: the fields the tab reads of contracts/src/types.ts (Screengraph, RunAppMap) ---

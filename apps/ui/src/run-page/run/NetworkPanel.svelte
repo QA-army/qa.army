@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { copyNetworkRequests, filterNetworkRequests, networkTimestamp, type NetworkRequestRow } from './network-evidence';
-  let { rows }: { rows: readonly NetworkRequestRow[] } = $props();
+  let { rows, live = false }: { rows: readonly NetworkRequestRow[]; live?: boolean } = $props();
   let query = $state('');
   let showStatic = $state(true);
   let expanded = $state<Record<string, boolean>>({});
@@ -10,8 +11,22 @@
   let copyFailed = $state(false);
   const pageSize = 100;
   let filtered = $derived(filterNetworkRequests(rows, query, showStatic));
-  let currentPage = $derived(Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1)));
+  // A running Run shows its newest records, until the viewer scrolls or pages back.
+  let following = $state(untrack(() => live));
+  let list = $state<HTMLElement>();
+  let lastPage = $derived(Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+  let currentPage = $derived(following ? lastPage : Math.min(page, lastPage));
   let visible = $derived(filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize));
+  $effect(() => {
+    void visible;
+    if (list && following) list.scrollTop = list.scrollHeight;
+  });
+  function show(next: number) { page = next; following = false; }
+  function scrolled() {
+    if (!list || !live) return;
+    page = currentPage;
+    following = currentPage === lastPage && list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+  }
   async function copy() {
     if (copying) return;
     copying = true; feedback = ''; copyFailed = false;
@@ -24,24 +39,24 @@
 
 <section class="network-panel" aria-label="Network requests">
   <div class="network-panel__toolbar">
-    <input type="search" aria-label="Filter network requests by URL" placeholder="Filter by URL…" value={query} oninput={event => { query = event.currentTarget.value; page = 0; feedback = ''; }} />
-    <label><input type="checkbox" checked={showStatic} onchange={event => { showStatic = event.currentTarget.checked; page = 0; feedback = ''; }} />Show static assets</label>
+    <input type="search" aria-label="Filter network requests by URL" placeholder="Filter by URL…" value={query} oninput={event => { query = event.currentTarget.value; page = 0; following = live; feedback = ''; }} />
+    <label><input type="checkbox" checked={showStatic} onchange={event => { showStatic = event.currentTarget.checked; page = 0; following = live; feedback = ''; }} />Show static assets</label>
     <button onclick={() => { void copy(); }} disabled={copying || !filtered.length} aria-label="Copy filtered network requests">{copying ? 'Copying…' : 'Copy'}</button>
   </div>
   <div class="network-panel__summary"><span>{filtered.length} of {rows.length} requests</span><span>Timestamp: UTC</span></div>
   {#if feedback}<p role={copyFailed ? 'alert' : 'status'}>{feedback}</p>{/if}
-  {#if !rows.length}<p>No network events were captured.</p>
+  {#if !rows.length}<p>{live ? 'No network requests yet.' : 'No network events were captured.'}</p>
   {:else if !filtered.length}<p>No requests match these filters.</p>
   {:else}
     <!-- Keyboard users must be able to scroll the wide table. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="network-panel__scroll" role="region" aria-label="Network request table" tabindex="0">
+    <div class="network-panel__scroll" bind:this={list} onscroll={scrolled} role="region" aria-label="Network request table" tabindex="0">
       <table>
         <thead><tr><th scope="col">Timestamp</th><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Method</th><th scope="col">Type</th><th scope="col">Initiator</th><th scope="col">Time</th><th scope="col">URL</th></tr></thead>
         <tbody>{#each visible as row (row.id)}
           <tr>
             <td><time datetime={row.timestamp}>{networkTimestamp(row.timestamp)}</time></td>
-            <td><button class="network-panel__expand" aria-expanded={Boolean(expanded[row.id])} aria-controls="network-details-{row.id}" onclick={() => { expanded[row.id] = !expanded[row.id]; }}><span aria-hidden="true">{expanded[row.id] ? '⌄' : '›'}</span>{row.name}</button></td>
+            <td><button class="network-panel__expand" aria-expanded={Boolean(expanded[row.id])} aria-controls="network-details-{row.id}" onclick={() => { show(currentPage); expanded[row.id] = !expanded[row.id]; }}><span aria-hidden="true">{expanded[row.id] ? '⌄' : '›'}</span>{row.name}</button></td>
             <td class={{ failed: row.status === 'failed' || typeof row.status === 'number' && row.status >= 400, success: typeof row.status === 'number' && row.status >= 200 && row.status < 300 }}>{row.status ?? 'Not reported'}</td>
             <td>{row.method ?? 'Not reported'}</td><td>{row.type ?? 'Not reported'}</td><td>{row.initiator ?? 'Not reported'}</td><td class="network-panel__duration">{row.durationMs === null ? 'Not reported' : `${Math.round(row.durationMs)} ms`}</td><td class="network-panel__url" title={row.url ?? undefined}>{row.url ?? 'Not reported'}</td>
           </tr>
@@ -49,7 +64,7 @@
         {/each}</tbody>
       </table>
     </div>
-    {#if filtered.length > pageSize}<nav class="network-panel__pagination" aria-label="Network request pages"><button disabled={currentPage === 0} onclick={() => { page = currentPage - 1; }}>Previous</button><span>Page {currentPage + 1} of {Math.ceil(filtered.length / pageSize)}</span><button disabled={(currentPage + 1) * pageSize >= filtered.length} onclick={() => { page = currentPage + 1; }}>Next</button></nav>{/if}
+    {#if filtered.length > pageSize}<nav class="network-panel__pagination" aria-label="Network request pages"><button disabled={currentPage === 0} onclick={() => { show(currentPage - 1); }}>Previous</button><span>Page {currentPage + 1} of {Math.ceil(filtered.length / pageSize)}</span><button disabled={(currentPage + 1) * pageSize >= filtered.length} onclick={() => { show(currentPage + 1); }}>Next</button></nav>{/if}
   {/if}
 </section>
 
