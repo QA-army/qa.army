@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
+import { WaitGate } from './wait-gate.ts';
 
 export const JUDGED_DIR = 'judged';
 export const JUDGED_LEDGER = `${JUDGED_DIR}/ledger.jsonl`;
@@ -62,6 +63,16 @@ export function judgedImage(params: Pick<CallParams, 'prompt'>): { bytes: Uint8A
     for (const part of message.content) found = imageBytes(part) ?? found;
   }
   return found;
+}
+
+/** The prompt with `png` for the image judgedImage() finds in it. */
+function withPicture(prompt: CallParams['prompt'], png: Uint8Array): CallParams['prompt'] {
+  const at = prompt.map((message) => message.role === 'user' && message.content.some((part) => imageBytes(part) !== null)).lastIndexOf(true);
+  return prompt.map((message, i) => {
+    if (i !== at || message.role !== 'user') return message;
+    const last = message.content.map((part) => imageBytes(part) !== null).lastIndexOf(true);
+    return { ...message, content: message.content.map((part, k) => (k === last && part.type === 'file' ? { ...part, mediaType: 'image/png', data: { type: 'data' as const, data: png } } : part)) };
+  });
 }
 
 const extension = (mediaType: string) => (mediaType === 'image/jpeg' ? 'jpg' : mediaType === 'image/webp' ? 'webp' : 'png');
@@ -107,13 +118,17 @@ export function writeSettledCheck(outDir: string, check: Omit<SettledCheck, 'ver
 /** The middleware: each call's image is written before the call goes out, then the call runs as it was. */
 export function judgedFramesMiddleware(outDir: string, { now = Date.now }: { now?: () => number } = {}): LanguageModelMiddleware {
   return {
-    wrapGenerate: async ({ doGenerate, params }) => {
-      const image = judgedImage(params);
-      if (image) {
-        const format = params.responseFormat as { type?: string; name?: string } | undefined;
-        writeFrame(outDir, image, now(), format?.type === 'json' && typeof format.name === 'string' ? format.name : null);
-      }
-      return doGenerate();
+    wrapGenerate: async ({ doGenerate, params, model }) => {
+      const format = params.responseFormat as { type?: string; name?: string } | undefined;
+      const schema = format?.type === 'json' && typeof format.name === 'string' ? format.name : null;
+      const ask = (png?: Uint8Array) => {
+        const asked = png ? { ...params, prompt: withPicture(params.prompt, png) } : params;
+        const image = judgedImage(asked);
+        if (image) writeFrame(outDir, image, now(), schema);
+        return png ? model.doGenerate(asked) : doGenerate();
+      };
+      const gate = schema === 'agent-judgment-2' ? WaitGate.current() : undefined;
+      return gate ? gate.through(ask, judgedImage(params)?.bytes ?? null, params.abortSignal) : ask();
     },
   };
 }
