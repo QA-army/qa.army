@@ -34,8 +34,8 @@ const judgmentIn = (result: Generated): Judgment | null => {
 export class WaitGate {
   /** The judge's first answer to this wait. */
   readonly first: Promise<Judgment>;
-  /** When the wait has been told that the look passed the check. */
-  readonly told: Promise<void>;
+  /** When the wait has asked its judge again after the look passed the check. */
+  readonly #told: Promise<void>;
   #onFirst!: (said: Judgment) => void;
   #onTold!: () => void;
   #last: Judgment | null = null;
@@ -45,13 +45,14 @@ export class WaitGate {
   #held = false;
   /** The next picture may still be of the scrolled page. */
   #unsure = false;
+  #moved: Promise<void> | null = null;
   #passed: { explanation: string; still: () => Promise<boolean> } | null = null;
 
   /** `picture` is the screen as it is now, or null when none can be taken or kept. */
   constructor(picture: () => Promise<Uint8Array | null>) {
     this.#picture = picture;
     this.first = new Promise((resolve) => (this.#onFirst = resolve));
-    this.told = new Promise((resolve) => (this.#onTold = resolve));
+    this.#told = new Promise((resolve) => (this.#onTold = resolve));
   }
 
   /** The gate in front of the judge from now until close(). */
@@ -67,9 +68,13 @@ export class WaitGate {
     if (held[OPEN] === this) delete held[OPEN];
   }
 
-  /** Lets the wait end as passed the next time that it asks its judge, if `still` finds the page as it was judged. */
-  pass(explanation: string, still: () => Promise<boolean>): void {
+  /**
+   * Lets the wait end as passed the next time that it asks its judge, if `still` finds the page as it was judged. The
+   * wait asks only when the screen changes, so `move` moves the page until `told` and puts it back.
+   */
+  async pass(explanation: string, still: () => Promise<boolean>, move: (told: Promise<void>) => Promise<void>): Promise<void> {
     this.#passed = { explanation, still };
+    await (this.#moved = move(this.#told));
   }
 
   /** What the look said, while that goes for the page as it is now. Once it does not, the judge has the word again. */
@@ -101,10 +106,13 @@ export class WaitGate {
   }
 
   async through(ask: Ask, signal: AbortSignal | undefined): Promise<Generated> {
-    const passed = await this.passed();
-    if (passed !== null) {
+    if (this.#passed) {
+      const passed = await this.passed();
       this.#onTold();
-      return this.#say('holds', passed);
+      if (passed !== null) return this.#say('holds', passed);
+      // The page is another one by now, and the wait's picture is of it moved.
+      await this.#moved;
+      return this.#judgeNow(ask);
     }
     if (this.#scrolled) {
       this.#held = true;
