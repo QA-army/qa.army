@@ -310,16 +310,28 @@ jobs:
       - name: npm ci
         working-directory: candidate
         run: npm ci --no-audit --no-fund
-      - name: Warm Compose images with GHA BuildKit layer cache
-        working-directory: candidate
+      - name: Write external Compose BuildKit GHA cache override
         run: |
-          set -euo pipefail
-          TAG="${CANDIDATE_SHA:0:12}"
-          docker buildx build --load --target runtime             --build-arg "QA_ARMY_REVISION=$CANDIDATE_SHA"             --cache-from "type=gha,scope=qa-army-runtime-$QA_ARMY_ARCH"             --cache-to "type=gha,mode=max,scope=qa-army-runtime-$QA_ARMY_ARCH"             -t "qa-army-runtime:$TAG" .
-          docker buildx build --load --target ui             --build-arg "QA_ARMY_REVISION=$CANDIDATE_SHA"             --cache-from "type=gha,scope=qa-army-ui-$QA_ARMY_ARCH"             --cache-to "type=gha,mode=max,scope=qa-army-ui-$QA_ARMY_ARCH"             -t "qa-army-ui:$TAG" .
+          cat > "$RUNNER_TEMP/ci-build-cache.yaml" <<EOF
+          services:
+            api:
+              build:
+                cache_from:
+                  - type=gha,scope=qa-army-runtime-${QA_ARMY_ARCH}
+                cache_to:
+                  - type=gha,mode=max,scope=qa-army-runtime-${QA_ARMY_ARCH}
+            ui:
+              build:
+                cache_from:
+                  - type=gha,scope=qa-army-ui-${QA_ARMY_ARCH}
+                cache_to:
+                  - type=gha,mode=max,scope=qa-army-ui-${QA_ARMY_ARCH}
+          EOF
       - name: docker compose up --build --wait, first Run, tamper checks, restart and reopen
         working-directory: candidate
         env:
+          COMPOSE_FILE: compose.yaml:${{ runner.temp }}/ci-build-cache.yaml
+          COMPOSE_BAKE: "true"
           QA_ARMY_PROOF: ${{ github.workspace }}/proof
           QA_ARMY_HARNESS: ${{ github.workspace }}/acceptance/.github/qualification
         run: bash "$QA_ARMY_HARNESS/verify.sh"
