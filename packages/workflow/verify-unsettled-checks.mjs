@@ -44,11 +44,18 @@ const PAGES = {
   // Two dead buttons: one only lights up under the pointer, on the other nothing changes at all.
   "/step1": text("Step 1 of 2", "Choose your candles.") + `<button id="next">Next</button>`,
   "/plan1": text("Plan 1 of 2", "Choose your plan.") + `<div id="next" role="button">Next</div>`,
-  "/late": `${text("Report", "One moment.")}<p id="late"></p><script>setTimeout(async () => { await fetch("/late-shown"); late.textContent = "Your report is ready."; }, 16000)</script>`,
+  // The button works, but the press lands beside it, on the box around it.
+  "/plan2": text("Plan 1 of 2", "Choose your plan.") + `<div id="box" style="padding:80px 400px 80px 20px;background:#eee"><button onclick="document.querySelector('h1').textContent = 'Plan 2 of 2'">Next</button></div>`,
+  "/late": `${text("Report", "One moment.")}<p id="late"></p><script>setTimeout(async () => { await fetch("/shown?late"); late.textContent = "Your report is ready."; }, 16000)</script>`,
+  // Two long pages. One shows its message for 6 s only, and its text is taken to have what the check asks for, so it
+  // is looked at early. The other does not have it yet, tells when it is scrolled, and is slow to draw, so that a part
+  // of the wait can end while a picture is taken.
+  "/toast": `${text("Order", "Saving…")}<p id="toast"></p><div style="height:2600px"></div><script>setTimeout(async () => { await fetch("/shown?toast"); toast.textContent = "Order saved."; setTimeout(async () => { await fetch("/gone?toast"); toast.textContent = ""; }, 6000); }, 11000)</script>`,
+  "/heavy": `${text("Invoice", "Preparing…")}<p id="heavy"></p>${Array.from({ length: 40 }, (_, k) => `<div style="position:absolute;left:${k * 9}px;top:${200 + k * 4}px;width:900px;height:700px;filter:blur(40px) saturate(2);mix-blend-mode:multiply;background:conic-gradient(red,blue,lime,red)"></div>`).join("")}<div style="height:2600px"></div><script>addEventListener("scroll", () => fetch("/moved?scroll")); setTimeout(async () => { await fetch("/shown?heavy"); heavy.textContent = "Your invoice is ready."; }, 20000)</script>`,
   "/error": text("500 Internal Server Error", "Something went wrong on our side."),
 };
 // Every page has a color of its own, so that a picture can be matched with the address it was sent with.
-const COLORS = { "/": "#ffffff", "/privacy": "#ff0000", "/terms": "#00ff00", "/long": "#0000ff", "/cart": "#ffff00", "/account": "#ff00ff", "/error": "#00ffff", "/reveal": "#800000", "/tour": "#008000", "/slow": "#000080", "/spinner": "#808000", "/off": "#808080", "/on": "#ff8000", "/step1": "#0080ff", "/plan1": "#80ff00", "/late": "#8000ff" };
+const COLORS = { "/": "#ffffff", "/privacy": "#ff0000", "/terms": "#00ff00", "/long": "#0000ff", "/cart": "#ffff00", "/account": "#ff00ff", "/error": "#00ffff", "/reveal": "#800000", "/tour": "#008000", "/slow": "#000080", "/spinner": "#808000", "/off": "#808080", "/on": "#ff8000", "/step1": "#0080ff", "/plan1": "#80ff00", "/late": "#8000ff", "/plan2": "#ff80c0", "/toast": "#c0ff80", "/heavy": "#80c0ff" };
 let notifications = false;
 const site = createServer((req, res) => {
   const path = new URL(req.url, "http://site").pathname;
@@ -59,7 +66,12 @@ const site = createServer((req, res) => {
     return void res.writeHead(302, { location: "/settings" }).end();
   }
   if (path === "/settings") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page(notifications ? "/on" : "/off", text("Settings", `Notifications: ${notifications ? "on" : "off"}`)));
-  if (path === "/late-shown") { lateShown = true; return void res.writeHead(204).end(); }
+  if (["/shown", "/gone", "/moved"].includes(path)) {
+    const what = req.url.split("?")[1];
+    if (path === "/gone") onPage.delete(what);
+    else onPage.add(what);
+    return void res.writeHead(204).end();
+  }
   // Opens the next page by itself. That page has an address at once and something to show only later.
   if (path === "/tour") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(path, `${text("Tour", "One moment.")}<script>setTimeout(() => { location.href = "/slow"; }, 900);</script>`));
   if (path === "/slow") {
@@ -97,6 +109,9 @@ const CHECKS = {
   dead: "Pressing Next moves on from the first step.",
   still: "Pressing Next moves on from the first plan.",
   missed: "Pressing Next leads to the second step.",
+  beside: "Pressing Next leads to the second plan.",
+  toast: "The page says that the order was saved.",
+  heavy: "The page says that the invoice is ready.",
   belowSoon: "The delivery page also says that refunds arrive within 14 days.",
   late: "The page says that the report is ready.",
 };
@@ -106,10 +121,14 @@ const at = (screens, path, when) => screens.filter((s) => s.path === path && (!w
 const loaded = (screens, path) => ({ claim: `${path} loads`, reason: `${path} shows its heading.`, screens: at(screens, path), verdict: at(screens, path).length ? "holds" : "unknown" });
 const one = (verdict, screens, reason) => [{ claim: "the check", reason, screens, verdict }];
 const deadButton = (screens) => {
-  const after = screens.findIndex((x) => /after the run did "Press Next"; the page got a press on "Next"/.test(x.where));
+  const after = screens.findIndex((x) => /after the run did "Press Next"; during it the page got (?:[^.]*, )?a click on "Next"(?! \()/.test(x.where));
   const compared = after > 0 || (after === 0 && /, and unchanged after/.test(screens[after].where));
-  return one(compared ? "fails" : "unknown", compared ? at(screens, screens[after].path, "now") : [], compared ? "Next was pressed and the page stayed on step 1." : "No screen shows what the press did.");
+  // Blames the site either way, as a real model does at times: without the click that must not count.
+  return one("fails", screens.filter((x) => x.when === "now").map((x) => x.n), "Next was pressed and nothing changed.").map((c) => ({ ...c, clicked: compared ? "yes" : "no" }));
 };
+/** The stand-in has no eyes: the page tells what it shows. */
+const onPage = new Set();
+const seesIt = (what) => ({ first: () => (onPage.has(what) ? "holds" : "fails"), second: (s) => one("missing", at(s, `/${what}`, "now"), "The page does not say so.") });
 const ANSWERS = {
   pages: { first: "inconclusive", second: (s) => [loaded(s, "/privacy"), loaded(s, "/terms")] },
   brokenPages: { first: "inconclusive", second: (s) => [loaded(s, "/privacy"), { claim: "/error loads", reason: "It shows a 500 error.", screens: at(s, "/error"), verdict: "fails" }, loaded(s, "/terms")] },
@@ -128,14 +147,15 @@ const ANSWERS = {
   dead: { first: "inconclusive", second: deadButton },
   still: { first: "inconclusive", second: deadButton },
   missed: { first: "inconclusive", second: deadButton },
+  beside: { first: "inconclusive", second: deadButton },
+  late: seesIt("late"),
+  toast: seesIt("toast"),
+  heavy: seesIt("heavy"),
   belowSoon: { first: "fails", second: (s) => one("holds", s.filter((x) => x.scrolled === 100).map((x) => x.n), "The Refunds section says 14 days.") },
-  late: { first: (body) => (seenLate(body) ? "holds" : "inconclusive"), second: (s) => one("missing", at(s, "/late", "now"), "The page does not say so.") },
 };
-/** The stand-in has no eyes: the page tells it when the text is there. */
-let lateShown = false;
-const seenLate = () => lateShown;
 
 const looks = {};
+const asked = {};
 const judge = createServer(async (req, res) => {
   let raw = "";
   for await (const chunk of req) raw += chunk;
@@ -145,13 +165,19 @@ const judge = createServer(async (req, res) => {
   const screens = [...said.matchAll(/^Screen (\d+), (now|earlier): (.*) Address: (\S+)/gm)].map(([, n, when, where, address]) => ({
     n: Number(n), when, where, path: address === "not" ? null : new URL(address).pathname, scrolled: Number(/(\d+)% of the way down/.exec(where)?.[1] ?? 0),
   }));
-  let answer = { protocolVersion: "agent-judgment-2", explanation: "It is not visible on this screen.", verdict: (typeof ANSWERS[key]?.first === "function" ? ANSWERS[key].first(body) : ANSWERS[key]?.first) ?? "holds" };
+  let answer = { protocolVersion: "agent-judgment-2", explanation: "It is not visible on this screen.", verdict: (typeof ANSWERS[key]?.first === "function" ? ANSWERS[key].first() : ANSWERS[key]?.first) ?? "holds" };
+  if (said.includes("<page-text>")) {
+    asked[key] = (asked[key] ?? 0) + 1;
+    answer = { onPage: key !== "heavy" };
+  }
+  // As slow as the real models are, where the wait has to go on meanwhile.
+  if (key === "toast") await new Promise((done) => setTimeout(done, screens.length > 0 ? 8_000 : 2_500));
   if (screens.length > 0) {
     const images = body.messages.flatMap((m) => m.content).filter((c) => c.type === "image").map((c) => Buffer.from(c.source.data, "base64"));
     looks[key] = { said, screens, images };
     const claims = ANSWERS[key].second(screens);
     if (!claims) return void res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Not today" } }));
-    answer = { claims };
+    answer = { claims: claims.map((c) => ({ clicked: "about_no_click", ...c })) };
   }
   const tool = body.tools?.[0]?.name;
   const content = tool ? [{ type: "tool_use", id: "toolu_1", name: tool, input: answer }] : [{ type: "text", text: JSON.stringify(answer) }];
@@ -282,8 +308,9 @@ try {
     dead: ["/step1", { title: "Press Next", selector: "#next" }],
     still: ["/plan1", { title: "Press Next", selector: "#next" }],
     missed: ["/step1", { title: "Press Next", selector: "h1" }],
+    beside: ["/plan2", { title: "Press Next", selector: "#box" }],
   };
-  const waits = Promise.all([runCheck("belowSoon", ["/long"], patient), live ? null : runCheck("late", ["/late"], patient)]);
+  const waits = Promise.all([runCheck("belowSoon", ["/long"], patient), ...(live ? [] : ["late", "toast", "heavy"].map((name) => runCheck(name, [`/${name}`], patient)))]);
   const freezes = live ? null : trailOfFrozenPage();
   const r = {};
   const whole = live ? {} : Object.fromEntries(["pages", "brokenPages", "unseen"].map((name) => [name, wholeJourney(name, plan[name])]));
@@ -305,11 +332,16 @@ try {
   check(r.dead.status === "FAILED" && r.dead.failureCode === "ASSERTION_FAILED", `a button that does nothing when pressed is FAILED ${got(r.dead)}`);
   check(r.still.status === "FAILED" && r.still.failureCode === "ASSERTION_FAILED", `and so is one that does not even light up ${got(r.still)}`);
   check(undecided(r.missed), `a press that missed the button is not held against the site ${got(r.missed)}`);
-  const [soon, late] = await waits;
+  check(undecided(r.beside), `nor is a press beside it, on the box around it ${got(r.beside)}`);
+  const [soon, late, toast, heavy] = await waits;
   check(soon.status === "PASSED" && soon.durationMs < 30_000, `what is further down a page that has loaded is found without the full wait (${Math.round(soon.durationMs / 1_000)} s) ${got(soon)}`);
   check([r.pages, r.below, soon].every((x) => x.assertions.every((s) => s === "PASSED")), "a check that passed leaves no failed row");
   if (!live) {
     check(late.status === "PASSED" && late.durationMs > 10_000, `what shows up late is still waited for (${Math.round(late.durationMs / 1_000)} s) ${got(late)}`);
+    check(toast.status === "PASSED", `a message shown for 6 s is not missed while the whole page is looked at ${got(toast)}`);
+check(looks.toast?.screens.length > 1, "and that look was made");
+    check(heavy.status === "PASSED", `a page that is slow to draw is waited for as long as before (${Math.round(heavy.durationMs / 1_000)} s) ${got(heavy)}`);
+    check(asked.heavy === 1 && !looks.heavy && !onPage.has("scroll"), "and is not scrolled while its text does not have what the check asks for");
     const frozen = await freezes;
     check(frozen.stop < 20_000 && frozen.start < 20_000, `a page that stops answering does not hold up the step (${frozen.stop} ms, ${frozen.start} ms)`);
     check(undecided(r.unproven), `"fails" that names no screen is not FAILED ${got(r.unproven)}`);
