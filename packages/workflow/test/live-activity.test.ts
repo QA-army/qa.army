@@ -34,7 +34,7 @@ test('a running browser publishes its newest console and network records, tab by
   const workDir = mkdtempSync(join(tmpdir(), 'qa-live-activity-'));
   const server = createServer((req, res) => {
     res.setHeader('content-type', 'text/html');
-    res.end(req.url === '/second' ? '<script>fetch("/data").then(() => console.log("second tab open"))</script>' : '<script>console.log("first tab open hunter2-secret")</script>');
+    res.end(req.url === '/second' ? '<title>Second</title>' : '<script>console.log("first tab open hunter2-secret")</script>');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -49,6 +49,8 @@ test('a running browser publishes its newest console and network records, tab by
     await page.goto(origin);
     const [second] = await Promise.all([page.context().waitForEvent('page'), page.evaluate(() => { window.open('/second'); })]);
     await second.waitForLoadState();
+    // What a tab does before the browser reports it to the runner is not recorded, so act once it is known.
+    await second.evaluate(() => fetch('/data').then(() => console.log('second tab open')));
     const latest = () => evidence.live.at(-1);
     await until('both tabs', () => Boolean(latest()?.console.some((record) => text(record) === 'second tab open')));
 
