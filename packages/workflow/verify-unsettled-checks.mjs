@@ -41,10 +41,14 @@ const PAGES = {
   "/account": `${text("Your account", "Signed in.")}<label>Password <input type="text" value="${PASSWORD}"></label>`,
   "/reveal": `${text("Your password", "")}<secret-box></secret-box><script>document.querySelector("secret-box").attachShadow({ mode: "open" }).textContent = "${PASSWORD}";</script>`,
   "/spinner": text("Loading…", "&#9696;"),
+  // Two dead buttons: one only lights up under the pointer, on the other nothing changes at all.
+  "/step1": text("Step 1 of 2", "Choose your candles.") + `<button id="next">Next</button>`,
+  "/plan1": text("Plan 1 of 2", "Choose your plan.") + `<div id="next" role="button">Next</div>`,
+  "/late": `${text("Report", "One moment.")}<p id="late"></p><script>setTimeout(async () => { await fetch("/late-shown"); late.textContent = "Your report is ready."; }, 16000)</script>`,
   "/error": text("500 Internal Server Error", "Something went wrong on our side."),
 };
 // Every page has a color of its own, so that a picture can be matched with the address it was sent with.
-const COLORS = { "/": "#ffffff", "/privacy": "#ff0000", "/terms": "#00ff00", "/long": "#0000ff", "/cart": "#ffff00", "/account": "#ff00ff", "/error": "#00ffff", "/reveal": "#800000", "/tour": "#008000", "/slow": "#000080", "/spinner": "#808000", "/off": "#808080", "/on": "#ff8000" };
+const COLORS = { "/": "#ffffff", "/privacy": "#ff0000", "/terms": "#00ff00", "/long": "#0000ff", "/cart": "#ffff00", "/account": "#ff00ff", "/error": "#00ffff", "/reveal": "#800000", "/tour": "#008000", "/slow": "#000080", "/spinner": "#808000", "/off": "#808080", "/on": "#ff8000", "/step1": "#0080ff", "/plan1": "#80ff00", "/late": "#8000ff" };
 let notifications = false;
 const site = createServer((req, res) => {
   const path = new URL(req.url, "http://site").pathname;
@@ -55,6 +59,7 @@ const site = createServer((req, res) => {
     return void res.writeHead(302, { location: "/settings" }).end();
   }
   if (path === "/settings") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page(notifications ? "/on" : "/off", text("Settings", `Notifications: ${notifications ? "on" : "off"}`)));
+  if (path === "/late-shown") { lateShown = true; return void res.writeHead(204).end(); }
   // Opens the next page by itself. That page has an address at once and something to show only later.
   if (path === "/tour") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(path, `${text("Tour", "One moment.")}<script>setTimeout(() => { location.href = "/slow"; }, 900);</script>`));
   if (path === "/slow") {
@@ -89,12 +94,22 @@ const CHECKS = {
   revealed: "The cart lists what was there before the password was shown.",
   reverted: "Notifications stay on after the settings page is loaded again.",
   spinner: "The page lists the orders of this account.",
+  dead: "Pressing Next moves on from the first step.",
+  still: "Pressing Next moves on from the first plan.",
+  missed: "Pressing Next leads to the second step.",
+  belowSoon: "The delivery page also says that refunds arrive within 14 days.",
+  late: "The page says that the report is ready.",
 };
 
 // What the stand-in answers: `first` from the last screen alone, `second` from the numbered screens of the second look.
 const at = (screens, path, when) => screens.filter((s) => s.path === path && (!when || s.when === when)).map((s) => s.n);
 const loaded = (screens, path) => ({ claim: `${path} loads`, reason: `${path} shows its heading.`, screens: at(screens, path), verdict: at(screens, path).length ? "holds" : "unknown" });
 const one = (verdict, screens, reason) => [{ claim: "the check", reason, screens, verdict }];
+const deadButton = (screens) => {
+  const after = screens.findIndex((x) => /after the run did "Press Next"; the page got a press on "Next"/.test(x.where));
+  const compared = after > 0 || (after === 0 && /, and unchanged after/.test(screens[after].where));
+  return one(compared ? "fails" : "unknown", compared ? at(screens, screens[after].path, "now") : [], compared ? "Next was pressed and the page stayed on step 1." : "No screen shows what the press did.");
+};
 const ANSWERS = {
   pages: { first: "inconclusive", second: (s) => [loaded(s, "/privacy"), loaded(s, "/terms")] },
   brokenPages: { first: "inconclusive", second: (s) => [loaded(s, "/privacy"), { claim: "/error loads", reason: "It shows a 500 error.", screens: at(s, "/error"), verdict: "fails" }, loaded(s, "/terms")] },
@@ -109,7 +124,16 @@ const ANSWERS = {
   revealed: { first: "inconclusive", second: () => one("unknown", [], "Some screens are not shown.") },
   reverted: { first: "inconclusive", second: (s) => one("fails", at(s, "/settings").slice(-1), "They are off again.") },
   spinner: { first: "fails", second: (s) => one("missing", at(s, "/spinner", "now"), "The page still shows only a loading sign.") },
+  // Only a press that reached the button, with the screen from before it to compare, says that the button is dead.
+  dead: { first: "inconclusive", second: deadButton },
+  still: { first: "inconclusive", second: deadButton },
+  missed: { first: "inconclusive", second: deadButton },
+  belowSoon: { first: "fails", second: (s) => one("holds", s.filter((x) => x.scrolled === 100).map((x) => x.n), "The Refunds section says 14 days.") },
+  late: { first: (body) => (seenLate(body) ? "holds" : "inconclusive"), second: (s) => one("missing", at(s, "/late", "now"), "The page does not say so.") },
 };
+/** The stand-in has no eyes: the page tells it when the text is there. */
+let lateShown = false;
+const seenLate = () => lateShown;
 
 const looks = {};
 const judge = createServer(async (req, res) => {
@@ -121,7 +145,7 @@ const judge = createServer(async (req, res) => {
   const screens = [...said.matchAll(/^Screen (\d+), (now|earlier): (.*) Address: (\S+)/gm)].map(([, n, when, where, address]) => ({
     n: Number(n), when, where, path: address === "not" ? null : new URL(address).pathname, scrolled: Number(/(\d+)% of the way down/.exec(where)?.[1] ?? 0),
   }));
-  let answer = { protocolVersion: "agent-judgment-2", explanation: "It is not visible on this screen.", verdict: ANSWERS[key]?.first ?? "holds" };
+  let answer = { protocolVersion: "agent-judgment-2", explanation: "It is not visible on this screen.", verdict: (typeof ANSWERS[key]?.first === "function" ? ANSWERS[key].first(body) : ANSWERS[key]?.first) ?? "holds" };
   if (screens.length > 0) {
     const images = body.messages.flatMap((m) => m.content).filter((c) => c.type === "image").map((c) => Buffer.from(c.source.data, "base64"));
     looks[key] = { said, screens, images };
@@ -140,22 +164,25 @@ const origin = await listen(site);
 const judgeOrigin = await listen(judge);
 const evidence = new MemoryEvidenceStore();
 const manager = new LocalChromiumSessionManager({ workDir, evidence, workerId: "unsettled" });
-const runner = new E2eStepRunner({
+const runnerWith = (settleMs) => new E2eStepRunner({
   e2eRoot: here, projectDir: join(here, "e2e", "web"), workDir, endpointResolver: manager, getLivePage: (id) => manager.getLivePage(id), evidence,
   user: async () => ({ email: "tester@example.test", password: PASSWORD }),
   persistentServer: true, stepTimeoutMs: 90_000,
-  env: { QAARMY_SETTLE_MS: live ? "15000" : "1500", ...(live ? {} : { QAARMY_AGENT_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "loopback", ANTHROPIC_BASE_URL: `${judgeOrigin}/v1` }) },
+  env: { ...(settleMs ? { QAARMY_SETTLE_MS: settleMs } : {}), ...(live ? {} : { QAARMY_AGENT_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "loopback", ANTHROPIC_BASE_URL: `${judgeOrigin}/v1` }) },
 });
+const runner = runnerWith(live ? "15000" : "1500");
+/** Waits for a check as long as a customer's Run does. */
+const patient = runnerWith(null);
 
 /** Opens each path in turn, then runs the check; the last step's summary. */
-async function runCheck(name, paths) {
-  const steps = [...paths.map((path) => ({ type: "act", title: `Open ${path}` })), { type: "assert", title: CHECKS[name] }];
+async function runCheck(name, paths, runner_ = runner) {
+  const steps = [...paths.map((path) => (typeof path === "string" ? { type: "act", title: `Open ${path}` } : { type: "act", ...path })), { type: "assert", title: CHECKS[name] }];
   const job = { runId: `run-${name}`, teamId: "wsp-unsettled", testId: `tst-${name}`, platform: "web", targetUrl: `${origin}/`, steps };
   const session = await manager.openSession({ job, lane: "real", attemptId: "a1" });
   try {
     let summary;
     for (const [i, step] of steps.entries()) {
-      summary = await runner.runStep({ session, job, stepOrdinal: i + 1, stepId: `step-${i + 1}`, step, attempt: 1, runner: "e2e", userRef: ["secret", "revealed"].includes(name) ? "tester" : null });
+      summary = await runner_.runStep({ session, job, stepOrdinal: i + 1, stepId: `step-${i + 1}`, step, attempt: 1, runner: "e2e", userRef: ["secret", "revealed"].includes(name) ? "tester" : null });
       if (summary.status !== "PASSED" && step.type === "act") throw new Error(`${step.title}: ${summary.reason}`);
     }
     const scrollY = await manager.getLivePage(session.sessionId)?.evaluate(() => window.scrollY);
@@ -164,8 +191,32 @@ async function runCheck(name, paths) {
     receipt.push(result);
     return result;
   } finally {
-    await runner.closeSession(session.sessionId).catch(() => {});
+    await runner_.closeSession(session.sessionId).catch(() => {});
     await manager.finalizeSession(session).catch(() => {});
+  }
+}
+
+/** A page that stops answering while an action runs on it: how long the trail holds up the step, in ms. */
+async function trailOfFrozenPage() {
+  const job = { runId: "run-frozen", teamId: "wsp-unsettled", testId: "tst-frozen", platform: "web", targetUrl: `${origin}/`, steps: [] };
+  const session = await manager.openSession({ job, lane: "real", attemptId: "a1" });
+  const page = manager.getLivePage(session.sessionId);
+  const timed = async (work) => {
+    const from = Date.now();
+    await Promise.race([work, new Promise((done) => setTimeout(done, 40_000))]);
+    return Date.now() - from;
+  };
+  try {
+    setActiveWebSurface(() => ({ page: () => page, context: () => page.context() }));
+    const trail = new ScreenTrail();
+    await page.goto(`${origin}/cart`);
+    await trail.start("Press Pay");
+    await page.evaluate(() => void setTimeout(() => { for (const until = Date.now() + 45_000; Date.now() < until; ); }, 0));
+    await new Promise((done) => setTimeout(done, 500));
+    return { stop: await timed(trail.stop()), start: await timed(trail.start("Press Pay again")) };
+  } finally {
+    setActiveWebSurface(undefined);
+    await Promise.race([manager.finalizeSession(session).catch(() => {}), new Promise((done) => setTimeout(done, 5_000))]);
   }
 }
 
@@ -228,7 +279,12 @@ try {
     pages: ["/privacy", "/terms"], brokenPages: ["/privacy", "/error", "/terms"], below: ["/long"], wrong: ["/cart"], unseen: ["/cart"], record: ["/cart"],
     ...(live ? {} : { unproven: ["/cart"], loading: ["/privacy", "/terms"], outage: ["/cart"], secret: ["/account"], revealed: ["/privacy", "/reveal", "/cart"], reverted: ["/settings", "/turn-on", "/reload", "/cart"] }),
     spinner: ["/spinner"],
+    dead: ["/step1", { title: "Press Next", selector: "#next" }],
+    still: ["/plan1", { title: "Press Next", selector: "#next" }],
+    missed: ["/step1", { title: "Press Next", selector: "h1" }],
   };
+  const waits = Promise.all([runCheck("belowSoon", ["/long"], patient), live ? null : runCheck("late", ["/late"], patient)]);
+  const freezes = live ? null : trailOfFrozenPage();
   const r = {};
   const whole = live ? {} : Object.fromEntries(["pages", "brokenPages", "unseen"].map((name) => [name, wholeJourney(name, plan[name])]));
   const names = Object.keys(plan);
@@ -246,8 +302,16 @@ try {
   check(undecided(r.unseen), `what no screen can show is not FAILED ${got(r.unseen)}`);
   // The live judge may take the step as done, which is no harm: it must never be the site's failure.
   check(live ? r.record.status !== "FAILED" : undecided(r.record) && /does not say what is right/.test(r.record.reason), `a step that only records is not FAILED ${got(r.record)}`);
-  check([r.pages, r.below].every((x) => x.assertions.every((s) => s === "PASSED")), "a check that passed leaves no failed row");
+  check(r.dead.status === "FAILED" && r.dead.failureCode === "ASSERTION_FAILED", `a button that does nothing when pressed is FAILED ${got(r.dead)}`);
+  check(r.still.status === "FAILED" && r.still.failureCode === "ASSERTION_FAILED", `and so is one that does not even light up ${got(r.still)}`);
+  check(undecided(r.missed), `a press that missed the button is not held against the site ${got(r.missed)}`);
+  const [soon, late] = await waits;
+  check(soon.status === "PASSED" && soon.durationMs < 30_000, `what is further down a page that has loaded is found without the full wait (${Math.round(soon.durationMs / 1_000)} s) ${got(soon)}`);
+  check([r.pages, r.below, soon].every((x) => x.assertions.every((s) => s === "PASSED")), "a check that passed leaves no failed row");
   if (!live) {
+    check(late.status === "PASSED" && late.durationMs > 10_000, `what shows up late is still waited for (${Math.round(late.durationMs / 1_000)} s) ${got(late)}`);
+    const frozen = await freezes;
+    check(frozen.stop < 20_000 && frozen.start < 20_000, `a page that stops answering does not hold up the step (${frozen.stop} ms, ${frozen.start} ms)`);
     check(undecided(r.unproven), `"fails" that names no screen is not FAILED ${got(r.unproven)}`);
     check(undecided(r.loading), `something missing from an earlier screen alone is not FAILED ${got(r.loading)}`);
     check(undecided(r.outage) && r.outage.reason.includes("not visible on this screen"), `with no second look the first answer stands ${got(r.outage)}`);
@@ -270,7 +334,7 @@ try {
     }
   }
 } finally {
-  await runner.closeAll().catch(() => {});
+  await Promise.all([runner.closeAll(), patient.closeAll()]).catch(() => {});
   site.close();
   judge.close();
   if (process.env.QA_ARMY_E2E_ARTIFACT_DIR) {
