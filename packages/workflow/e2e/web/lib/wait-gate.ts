@@ -1,0 +1,133 @@
+// The judge of a wait, with a gate in front of it. agent.waitFor watches a page until its judge passes a condition, and
+// can't be paused or ended from outside. The gate does both through the judge's answers, so that a page can be looked
+// down while the wait for it goes on (second-look.ts, earlyLook()): what the judge is sent while the page is scrolled
+// is never judged, and once the look has passed the check the wait is told so. All else goes to the judge as it was.
+
+import type { LanguageModelMiddleware } from 'ai';
+
+type Generated = Awaited<ReturnType<NonNullable<LanguageModelMiddleware['wrapGenerate']>>>;
+
+/** e2e's judgment, as its judge answers it (agent-judgment-2). */
+export interface Judgment { protocolVersion: string; verdict: 'holds' | 'fails' | 'inconclusive'; explanation: string }
+
+/** The config that builds the judge and the test that waits can load this file separately. */
+const OPEN = Symbol.for('qa-army.wait-gate');
+const held = globalThis as unknown as Record<symbol, WaitGate | undefined>;
+
+/** How long the page is kept scrolled for the wait to see that, when it has not yet. It looks every 500 ms and judges at most every 3 s. */
+const SEEN_MS = 4_000;
+
+const judgmentIn = (result: Generated): Judgment | null => {
+  try {
+    const text = result.content.find((part) => part.type === 'text');
+    const said = JSON.parse(text?.type === 'text' ? text.text : '') as Judgment;
+    return ['holds', 'fails', 'inconclusive'].includes(said.verdict) && typeof said.explanation === 'string' ? said : null;
+  } catch {
+    return null;
+  }
+};
+
+export class WaitGate {
+  /** The judge's first answer to this wait. */
+  readonly first: Promise<Judgment>;
+  /** When the wait has been told that the look passed the check. */
+  readonly told: Promise<void>;
+  #onFirst!: (said: Judgment) => void;
+  #onTold!: () => void;
+  #last: Judgment | null = null;
+  #asking = 0;
+  #scrolled: Promise<void> | null = null;
+  #held = false;
+  /** The next picture may still be of the scrolled page. */
+  #unsure = false;
+  #passed: string | null = null;
+
+  constructor() {
+    this.first = new Promise((resolve) => (this.#onFirst = resolve));
+    this.told = new Promise((resolve) => (this.#onTold = resolve));
+  }
+
+  /** The gate in front of the judge from now until close(). */
+  static open(): WaitGate {
+    return (held[OPEN] = new WaitGate());
+  }
+
+  static current(): WaitGate | undefined {
+    return held[OPEN];
+  }
+
+  close(): void {
+    if (held[OPEN] === this) delete held[OPEN];
+  }
+
+  get passed(): boolean {
+    return this.#passed !== null;
+  }
+
+  /** Lets the wait end as passed, the next time that it asks its judge. */
+  pass(explanation: string): void {
+    this.#passed = explanation;
+  }
+
+  /**
+   * Runs `look`, which scrolls the page and puts it back. It has to call `seen` before it does: the wait takes its next
+   * picture only when its judge has answered, so once it is held here no picture of the scrolled page is on its way.
+   */
+  async whileScrolled<T>(look: (seen: () => Promise<void>) => Promise<T>, signal: AbortSignal): Promise<T> {
+    let back!: () => void;
+    this.#held = false;
+    this.#scrolled = new Promise((resolve) => (back = resolve));
+    // What the judge is on already was photographed before the page was scrolled.
+    const settled = () => this.#held || this.#asking > 0;
+    try {
+      return await look(async () => {
+        for (const until = Date.now() + SEEN_MS; !settled() && !signal.aborted && Date.now() < until; ) await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+    } finally {
+      this.#unsure = !settled();
+      this.#scrolled = null;
+      back();
+    }
+  }
+
+  async through(ask: () => PromiseLike<Generated>, signal: AbortSignal | undefined): Promise<Generated> {
+    if (this.#passed !== null) {
+      this.#onTold();
+      return this.#say('holds', this.#passed);
+    }
+    if (this.#scrolled) {
+      this.#held = true;
+      await Promise.race([this.#scrolled, new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true }))]);
+      return this.#notYet();
+    }
+    const unsure = this.#unsure;
+    this.#unsure = false;
+    this.#asking++;
+    try {
+      const result = await ask();
+      const said = judgmentIn(result);
+      if (!said) return result;
+      if (unsure && said.verdict === 'holds') return this.#notYet();
+      this.#last = said;
+      this.#onFirst(said);
+      return result;
+    } finally {
+      this.#asking--;
+    }
+  }
+
+  /** What the judge last said of the page as it was. */
+  #notYet(): Generated {
+    return this.#say('inconclusive', this.#last?.explanation ?? 'The page is still being looked at.');
+  }
+
+  #say(verdict: Judgment['verdict'], explanation: string): Generated {
+    const none = { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 };
+    return {
+      content: [{ type: 'text', text: JSON.stringify({ protocolVersion: 'agent-judgment-2', explanation, verdict }) }],
+      finishReason: { unified: 'stop', raw: undefined },
+      usage: { inputTokens: none, outputTokens: { total: 0, text: 0, reasoning: 0 } },
+      warnings: [],
+    };
+  }
+}

@@ -40,7 +40,8 @@ import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import { writeSettledCheck } from '../../lib/judged.ts';
-import { type DecidedOn, earlyLook, hasMoreBelow, isAnswer, ScreenTrail, secondLook } from '../../lib/second-look.ts';
+import { type DecidedOn, earlyLook, isAnswer, ScreenTrail, secondLook } from '../../lib/second-look.ts';
+import { WaitGate } from '../../lib/wait-gate.ts';
 import {
   continuationTokenFor,
   intentIdFor,
@@ -74,67 +75,31 @@ function isWaitTimeout(err: unknown): boolean {
   return e?.code === 'STEP_TIMEOUT' || (e?.code === 'ACTION_FAILED' && /^\s*operation timed out\.?\s*$/i.test(e.message ?? ''));
 }
 
-/** Looks down the page, and answers with the judging of what it saw, or null when there is nothing to judge. */
-type EarlyLook = (answer: unknown) => Promise<((signal: AbortSignal) => Promise<DecidedOn | null>) | null>;
+/** A look down the page while a wait is on, which can pass the check through the gate of that wait. */
+type EarlyLook = (wait: { gate: WaitGate; until: number; signal: AbortSignal }) => Promise<DecidedOn | null>;
 
 async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false, early?: EarlyLook): Promise<DecidedOn> {
   const params = links ? await readLinkParams(condition) : undefined;
-  const settleMs = Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
-  const until = Date.now() + settleMs;
-  const left = () => Math.max(1_000, until - Date.now());
-  if (early && settleMs > 3 * WAIT_PART_MS && (await hasMoreBelow())) {
-    const on = await settledEarly(agent, condition, vision, early, left);
-    if (on) return on;
-  }
+  const timeout = Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
+  const over = new AbortController();
+  const gate = early && WaitGate.open();
+  const look = gate ? early({ gate, until: Date.now() + timeout, signal: over.signal }).catch(() => null) : null;
+  // Its answer when it passed the check; otherwise it is ended, with the page back where it was.
+  const answer = async () => {
+    if (!gate?.passed) over.abort();
+    const on = await look;
+    gate?.close();
+    return gate?.passed ? (on ?? {}) : null;
+  };
   try {
-    await agent.waitFor(condition, { timeout: left(), vision, ...(params ? { params } : {}) });
+    await agent.waitFor(condition, { timeout, vision, ...(params ? { params } : {}) });
   } catch (err) {
+    const on = await answer();
     if (!isWaitTimeout(err)) throw err;
+    if (on) return on;
     await finalAssert(agent, condition, vision, links);
   }
-  return {};
-}
-
-/**
- * On a page longer than its screen, waiting out the 45 s for something the judge is never shown changes nothing. So
- * when the judge does not pass the first screen, the rest of the page is looked at before the wait goes on. That look
- * can only pass the check: on null the wait runs to its usual end, and nothing is failed sooner than it was.
- */
-async function settledEarly(agent: Fixtures['agent'], condition: string, vision: VisionMode, early: EarlyLook, left: () => number): Promise<DecidedOn | null> {
-  const notYet = (err: unknown) => {
-    if (!isAnswer(err) && !isWaitTimeout(err) && !isPixelUnavailablePolicyDenied(err)) throw err;
-    return err;
-  };
-  let answer: unknown;
-  try {
-    await agent.assert(condition, { vision, timeout: left() });
-    return {};
-  } catch (err) {
-    answer = notYet(err);
-  }
-  const judge = isAnswer(answer) ? await early(answer) : null;
-  if (!judge) return null;
-  const over = new AbortController();
-  const look: { answer?: DecidedOn | null } = {};
-  void judge(over.signal).catch(() => null).then((on) => {
-    look.answer = on;
-  });
-  try {
-    // The page is watched meanwhile. A wait can't be ended from outside, so it is cut in parts until the look has answered.
-    while (look.answer === undefined && left() > 2 * WAIT_PART_MS) {
-      try {
-        await agent.waitFor(condition, { timeout: WAIT_PART_MS, vision });
-        return {};
-      } catch (err) {
-        notYet(err);
-        // Its last picture may have been cut short, or none can be taken now.
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
-    return look.answer ?? null;
-  } finally {
-    over.abort();
-  }
+  return (await answer()) ?? {};
 }
 
 /** The verdict on a settled screen. If the low-cost judge cannot decide, the primary model judges it once. */
@@ -199,8 +164,6 @@ const NO_TRAIL = new Set<PlainStep['type']>(['login', 'signup', 'verify_otp', 'v
 const STEP_LIMIT_MS = Number(process.env.QAARMY_STEP_TIMEOUT_MS ?? 90_000);
 const REPORT_MS = 5_000;
 const LOOK_MS = { least: 10_000, most: 30_000 };
-/** How long a part of the wait is while an early look is being judged (settledEarly()). */
-const WAIT_PART_MS = 8_000;
 
 /**
  * One check, settled. What the judge passes from the screen is passed. What it did not pass gets a second look
@@ -227,7 +190,7 @@ async function checkOnWeb(agent: Fixtures['agent'], check: string, vision: Visio
 async function judgeOnWeb(agent: Fixtures['agent'], check: string, vision: VisionMode, startedAt: number, links: boolean, outDir: string): Promise<DecidedOn> {
   const checkedAt = Date.now();
   // Where a "fails" from the first judge stands, below, no early look may pass the check either.
-  const early: EarlyLook | undefined = links || vision !== 'only' ? undefined : async (answer) => await earlyLook({ ...secondLookModel(process.env, plan), check, answer, outDir, waitedMs: Date.now() - checkedAt });
+  const early: EarlyLook | undefined = links || vision !== 'only' ? undefined : async (wait) => await earlyLook({ ...secondLookModel(process.env, plan), check, outDir, checkedAt, ...wait });
   try {
     return await settledOnWeb(agent, check, vision, links, early);
   } catch (answer) {

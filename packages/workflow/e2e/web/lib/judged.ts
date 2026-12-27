@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
+import { WaitGate } from './wait-gate.ts';
 
 export const JUDGED_DIR = 'judged';
 export const JUDGED_LEDGER = `${JUDGED_DIR}/ledger.jsonl`;
@@ -108,12 +109,15 @@ export function writeSettledCheck(outDir: string, check: Omit<SettledCheck, 'ver
 export function judgedFramesMiddleware(outDir: string, { now = Date.now }: { now?: () => number } = {}): LanguageModelMiddleware {
   return {
     wrapGenerate: async ({ doGenerate, params }) => {
-      const image = judgedImage(params);
-      if (image) {
-        const format = params.responseFormat as { type?: string; name?: string } | undefined;
-        writeFrame(outDir, image, now(), format?.type === 'json' && typeof format.name === 'string' ? format.name : null);
-      }
-      return doGenerate();
+      const format = params.responseFormat as { type?: string; name?: string } | undefined;
+      const schema = format?.type === 'json' && typeof format.name === 'string' ? format.name : null;
+      const ask = () => {
+        const image = judgedImage(params);
+        if (image) writeFrame(outDir, image, now(), schema);
+        return doGenerate();
+      };
+      const gate = schema === 'agent-judgment-2' ? WaitGate.current() : undefined;
+      return gate ? gate.through(ask, params.abortSignal) : ask();
     },
   };
 }
