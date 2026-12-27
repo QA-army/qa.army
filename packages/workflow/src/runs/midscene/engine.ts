@@ -13,6 +13,7 @@ import { previewBuild } from '../../devices/local-chromium/farm.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunJob } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import { liveViewHiddenFor, resolveEffectiveCapturePolicy } from '../e2e/device-engine.ts';
 import { pushNewest, startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startPageLiveFramePublisher } from '../live-frame.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../e2e/evidence.ts';
@@ -372,7 +373,7 @@ export class MidsceneDeviceEngine implements Engine {
         runId: job.runId,
         attempt: context.attempt ?? 1,
       });
-      activityPublisher = startLiveActivityPublisher({
+      if (!liveViewHiddenFor(resolveEffectiveCapturePolicy(job))) activityPublisher = startLiveActivityPublisher({
         read: () => ({ console: consoleLines, network: networkLines }),
         evidence: this.#o.evidence,
         teamId: job.teamId,
