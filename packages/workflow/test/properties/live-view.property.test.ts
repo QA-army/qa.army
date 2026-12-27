@@ -12,7 +12,7 @@ import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../../src/
 import { liveViewReport, startDirLiveFrameForwarder } from '../../src/runs/live-frame.ts';
 import { MidsceneDeviceEngine } from '../../src/runs/midscene/engine.ts';
 import { png } from './support/png.ts';
-import { FakeContext, fakeSessions, WatchedEvidence, webJob } from './support/session.ts';
+import { FakeContext, type FakePage, fakeSessions, WatchedEvidence, webJob } from './support/session.ts';
 
 // Each attempt's own line in the worker's log is checked below; here it would only be noise.
 mock.method(console, 'warn', () => {});
@@ -102,8 +102,8 @@ test('07ca2e0: the stored log and what a viewer gets both end with the newest re
   );
 });
 
-/** A whole Run by the Midscene engine, on a browser that says one thing in its console. */
-async function midsceneRun(job: RunJob, agent: Record<string, unknown> = { aiAct: async () => {}, aiAssert: async () => {} }) {
+/** A whole Run by the Midscene engine. */
+async function midsceneRun(job: RunJob, agent: (page: FakePage) => Record<string, unknown>) {
   const evidence = new WatchedEvidence();
   const context = new FakeContext();
   const browser = { newContext: async (o: unknown) => ((launched = o), context), close: async () => {} };
@@ -113,14 +113,14 @@ async function midsceneRun(job: RunJob, agent: Record<string, unknown> = { aiAct
     env: { MIDSCENE_MODEL_API_KEY: 'k', MIDSCENE_MODEL_NAME: 'm' },
     farm: { preflight: async () => {}, prepare: async () => ({ sessionId: 's', target: 'web', device: { provider: 'local', name: 'Chromium', os: 'linux', kind: 'real' }, appRef: '', env: {}, release: async () => {} }), sweep: async () => {}, collect: async () => {}, scrubEnv: (env: object) => env } as never,
     launcher: { launch: async () => browser } as never,
-    createAgent: () => ({ destroy: async () => {}, ...agent }) as never,
+    createAgent: (page) => ({ destroy: async () => {}, ...agent(page as never) }) as never,
   });
   const result = await engine.execute(job, { attempt: 1, signal: new AbortController().signal, userRef: null, record: async () => {}, onStepResult: async () => {} } as never);
   return { result, evidence, launched: launched as { recordVideo?: unknown } };
 }
 
 const anyJob = fc.tuple(fc.array(fc.constantFrom('act', 'assert', 'screenshot', 'signup', 'verify_otp', 'verify_link'), { minLength: 1, maxLength: 4 }), fc.constantFrom(...policies));
-/** Runs `work` while the page keeps saying things and the clock moves on. */
+/** Waits for `work` while the clock moves on. */
 async function whileFollowed<T>(work: Promise<T>): Promise<T> {
   let over = false;
   const ended = work.finally(() => (over = true));
@@ -136,11 +136,12 @@ async function followed([types, policy]: [string[], WebPlanCapturePolicy | undef
   mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 });
   try {
     const job = jobWith(types, policy);
-    // Long enough for a viewer to be given something.
-    const slow = async () => {
+    // Long enough for a viewer to be given something, on a site that says something.
+    const slow = (page: FakePage) => async () => {
+      page.say('One more line');
       for (let i = 0; i < 8; i++) await new Promise((resolve) => setImmediate(resolve));
     };
-    const run = await whileFollowed(midsceneRun(job, { aiAct: slow, aiAssert: slow }));
+    const run = await whileFollowed(midsceneRun(job, (page) => ({ aiAct: slow(page), aiAssert: slow(page) })));
     return { hidden: liveViewHiddenFor(resolveEffectiveCapturePolicy(job)), ...run };
   } finally {
     mock.timers.reset();
@@ -151,7 +152,8 @@ test('07ca2e0: a protected Run by the fallback runner shows a viewer none of its
   await fc.assert(
     fc.asyncProperty(anyJob, async (job) => {
       const { hidden, evidence } = await followed(job);
-      if (hidden) assert.deepEqual(evidence.activity, []);
+      const quiet = job[0].every((type) => type === 'screenshot');
+      assert.equal(evidence.activity.length > 0, !hidden && !quiet);
     }),
     { numRuns: 30 },
   );
@@ -247,7 +249,7 @@ test('8c55eff: a Run by the fallback runner always leaves both logs, empty ones 
   await fc.assert(
     fc.asyncProperty(fc.array(fc.constantFrom('act', 'assert'), { minLength: 1, maxLength: 3 }), fc.option(fc.string({ maxLength: 20 })), async (types, broken) => {
       const agent = { aiAct: async () => { if (broken !== null) throw new Error(broken); }, aiAssert: async () => {} };
-      const { evidence } = await midsceneRun(jobWith(types), agent);
+      const { evidence } = await midsceneRun(jobWith(types), () => agent);
       for (const file of [CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE]) assert.equal(await evidence.text(file), '');
       assert.equal(await evidence.text(VIDEO_FILE), null);
     }),
@@ -262,7 +264,7 @@ test('bd06bd7, c62fdf6: a step the fallback runner could not carry out never pas
     fc.asyncProperty(fc.nat(2), fc.nat(2), message, async (before, after, words) => {
       let acts = 0;
       const steps = Array.from({ length: before + 1 + after }, (_, i) => ({ type: 'act' as const, title: `Press ${i}` }));
-      const { result } = await midsceneRun(webJob({ steps }), { aiAct: async () => { if (acts++ === before) throw new Error(words); }, aiAssert: async () => {} });
+      const { result } = await midsceneRun(webJob({ steps }), () => ({ aiAct: async () => { if (acts++ === before) throw new Error(words); }, aiAssert: async () => {} }));
       assert.equal((result.output as { result: string }).result, 'BLOCKED');
       const stopped = result.stepResults[before]!;
       assert.equal(stopped.status, 'failed');
@@ -276,7 +278,7 @@ test('bd06bd7, c62fdf6: a step the fallback runner could not carry out never pas
 test('bd06bd7: a step that stopped with only white space for a message says so in words', { todo: 'only an empty message gets words, so " " leaves the step without a reason' }, async () => {
   await fc.assert(
     fc.asyncProperty(fc.stringMatching(/^[ \n\t]{1,3}$/), async (words) => {
-      const { result } = await midsceneRun(webJob(), { aiAct: async () => { throw new Error(words); }, aiAssert: async () => {} });
+      const { result } = await midsceneRun(webJob(), () => ({ aiAct: async () => { throw new Error(words); }, aiAssert: async () => {} }));
       assert.ok(result.stepResults[0]!.error?.trim());
     }),
     { numRuns: 5 },
