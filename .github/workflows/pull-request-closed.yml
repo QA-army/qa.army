@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 QA.army
+#
+# Signals that a pull request closed. It has no permissions, no secrets and runs no repository
+# code. Its completion starts the cleanup job in qualification-publish.yml, which always runs
+# from main and looks the pull request up itself.
+name: Pull request closed
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  closed:
+    name: Signal closed pull request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "Pull request closed"
