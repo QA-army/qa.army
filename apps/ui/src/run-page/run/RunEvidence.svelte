@@ -53,14 +53,14 @@
     if (panelFailure !== null) return 'error';
     if (visiblePanel === 'metrics') {
       if (suppliedMetrics?.length || hasProviderCredits) return 'ready';
-      if (effectiveFallbackMetrics.length > 0 && (metrics !== null || metricsEmpty || terminal || !runs.readActivity)) return 'ready';
+      if (effectiveFallbackMetrics.length > 0 && (metrics !== null || metricsEmpty || terminal || !activitySupported)) return 'ready';
       if (metricsEmpty) return 'not_captured';
-      return !terminal && !runs.readActivity ? 'live_unsupported' : 'loading';
+      return !terminal && !activitySupported ? 'live_unsupported' : 'loading';
     }
     if (visiblePanel === 'console' || visiblePanel === 'network') {
       if (debuggerEmpty[visiblePanel]) return 'not_captured';
       if (records !== null) return terminal ? 'ready' : 'live_streaming';
-      return !terminal && !runs.readActivity ? 'live_unsupported' : 'loading';
+      return !terminal && !activitySupported ? 'live_unsupported' : 'loading';
     }
     if (screengraphFailure) return 'error';
     if (!terminal) return 'awaiting_finalization';
@@ -73,6 +73,8 @@
   let appMapFailure = $state<string | null>(null);
   let screengraphView = $state<{ open: () => Promise<void> } | undefined>();
   let updatesPaused = $state(false);
+  let activityUnavailable = $state(false);
+  let activitySupported = $derived(Boolean(runs.readActivity) && !activityUnavailable);
   let loadedRun: string | null = null;
   let loadedClient: RunClient | null = null;
   let loadedRetry = 0;
@@ -91,7 +93,7 @@
       debuggerFailures = { console: null, network: null }; metricsFailure = null;
       debuggerEmpty = { console: false, network: false }; metricsEmpty = false;
       screengraph = undefined; appMap = undefined;
-      screengraphFailure = null; appMapFailure = null; updatesPaused = false;
+      screengraphFailure = null; appMapFailure = null; updatesPaused = false; activityUnavailable = false;
     }
     if (loadedRetry !== retry) authorityFailure = null;
     loadedRetry = retry;
@@ -129,7 +131,8 @@
         const snapshot = await client.readActivity(id);
         if (!active) return;
         if (snapshot.runId !== id || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) throw new Error('Activity response does not belong to this Run.');
-        if (snapshot.revision > acceptedRevision) {
+        if (snapshot.state === 'unavailable') activityUnavailable = true;
+        else if (snapshot.state !== 'waiting' && snapshot.revision > acceptedRevision) {
           acceptedRevision = snapshot.revision;
           debuggerRecords = untrack(() => ({ console: mergeCapturedRecords(debuggerRecords.console, snapshot.console), network: mergeCapturedRecords(debuggerRecords.network, snapshot.network) }));
           metrics = untrack(() => mergeMetrics(metrics, snapshot.metrics));
@@ -139,7 +142,7 @@
     };
     const poll = async () => {
       await readActivitySnapshot();
-      if (active) timer = setTimeout(() => { void poll(); }, 1500);
+      if (active && !activityUnavailable) timer = setTimeout(() => { void poll(); }, 1500);
     };
     const finalize = async () => {
       await readActivitySnapshot();
@@ -254,15 +257,15 @@
         {:else if item.id === 'metrics'}
           {#if suppliedMetrics?.length}<dl class="browser-metrics">{#each suppliedMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
           {:else if hasProviderCredits && metrics}<dl class="browser-metrics"><div><dt>Total credits</dt><dd>{metrics.creditsUsed ?? 'Not reported'}</dd></div><div><dt>Browser time</dt><dd>{metrics.browserTimeCreditsUsed ?? 'Not reported'}</dd></div><div><dt>Proxy data</dt><dd>{metrics.proxyDataCreditsUsed ?? 'Not reported'}</dd></div></dl>
-          {:else if effectiveFallbackMetrics.length > 0 && (metrics !== null || metricsEmpty || terminal || !runs.readActivity)}<dl class="browser-metrics">{#each effectiveFallbackMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
+          {:else if effectiveFallbackMetrics.length > 0 && (metrics !== null || metricsEmpty || terminal || !activitySupported)}<dl class="browser-metrics">{#each effectiveFallbackMetrics as metric, index (index)}<div><dt>{metric.label}</dt><dd>{metric.value}</dd></div>{/each}</dl>
           {:else if metricsEmpty}<div class="evidence-notice-wrap"><RunDiagnosticNotice tone="empty" title="No browser metrics recorded" detail="This Run did not report provider credit usage." /></div>
-          {:else if !terminal && !runs.readActivity}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
+          {:else if !terminal && !activitySupported}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
           {:else}<p role="status">Loading trusted metrics evidence…</p>{/if}
         {:else if records === null}
-          {#if !terminal && !runs.readActivity}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
-          {:else}<p role="status">Loading trusted {item.label.toLowerCase()} evidence…</p>{/if}
-        {:else if item.id === 'network'}<NetworkPanel rows={networkRows} />
-        {:else}<ConsolePanel {records} />{/if}
+          {#if !terminal && !activitySupported}<div class="evidence-empty"><strong>{awaitingFinalResult ? 'Final evidence pending' : 'Live activity unavailable'}</strong><p>{awaitingFinalResult ? 'The browser stopped before a final Run result was recorded.' : 'Live counts are not reported. Finalized evidence can be read after the Run finishes.'}</p></div>
+          {:else}<p role="status">{terminal ? `Loading trusted ${item.label.toLowerCase()} evidence…` : 'Waiting for browser activity…'}</p>{/if}
+        {:else if item.id === 'network'}<NetworkPanel rows={networkRows} live={!terminal} />
+        {:else}<ConsolePanel {records} live={!terminal} />{/if}
       {/if}
     </div>
   {/each}

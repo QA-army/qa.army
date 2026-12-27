@@ -1,4 +1,5 @@
 import type { BrowserDebuggerRecord } from './model';
+import { byCapture } from './run-activity';
 
 export interface NetworkRequestRow {
   readonly id: string;
@@ -20,7 +21,7 @@ const number = (value: unknown): number | null => typeof value === 'number' && N
 export function projectNetworkRequests(records: readonly BrowserDebuggerRecord[]): readonly NetworkRequestRow[] {
   const groups: { id: string; records: BrowserDebuggerRecord[] }[] = [];
   const active = new Map<string, typeof groups[number]>();
-  for (const [index, record] of [...records].sort((a, b) => a.sequence - b.sequence).entries()) {
+  for (const [index, record] of [...records].sort(byCapture).entries()) {
     if (record.kind !== 'network' && !record.kind.startsWith('network.')) continue;
     const key = record.requestId ? `${record.pageId}:${record.requestId}` : null;
     let group = key ? active.get(key) : undefined;
