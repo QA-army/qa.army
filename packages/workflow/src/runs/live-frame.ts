@@ -8,6 +8,59 @@ import type { EvidenceStore } from './evidence.ts';
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const HEARTBEAT_REFRESH_MS = 5_000;
+/** A browser this old with no picture is a broken Live View, not a slow start. */
+const NO_FRAMES_AFTER_MS = 15_000;
+/** One lost frame is noise; the next one replaces it a second later. */
+const MIN_FAILURES = 3;
+
+/**
+ * Counts what Live View did for one attempt and logs one line when it ends. Publishing stays best-effort and never
+ * breaks a Run, so this line is the only sign of a Run nobody could watch. Alarms match LIVE_VIEW_NO_FRAMES and
+ * LIVE_VIEW_FRAMES_FAILED: keep both spellings.
+ */
+export function liveViewReport(options: {
+  readonly runId: string;
+  readonly attempt: number;
+  readonly expectFrames?: boolean;
+  readonly log?: (line: string) => void;
+  readonly now?: () => number;
+}): { published(stored: void | boolean): void; failed(error: unknown): void; finish(): void } {
+  const { runId, attempt, expectFrames = true, log = console.warn, now = Date.now } = options;
+  const startedAtMs = now();
+  let published = 0;
+  let refused = 0;
+  let failed = 0;
+  let firstFrameMs: number | undefined;
+  let lastError = '';
+  let finished = false;
+  return {
+    // False means the store took no frame, so nobody could see it.
+    published(stored) {
+      if (stored === false) {
+        refused += 1;
+        return;
+      }
+      published += 1;
+      firstFrameMs ??= now() - startedAtMs;
+    },
+    failed(error) {
+      failed += 1;
+      // The name only: a storage error's message can carry a bucket or key.
+      lastError = error instanceof Error ? error.name : 'unknown';
+    },
+    finish() {
+      if (finished) return;
+      finished = true;
+      const watchedMs = now() - startedAtMs;
+      const code = published === 0 && (failed >= MIN_FAILURES || (expectFrames && watchedMs >= NO_FRAMES_AFTER_MS)) ? ' LIVE_VIEW_NO_FRAMES'
+        : failed >= MIN_FAILURES && failed > published ? ' LIVE_VIEW_FRAMES_FAILED'
+        : '';
+      if (published + refused + failed === 0 && !code) return;
+      log(`qa-army worker: run ${runId} attempt ${attempt} live view${code}: published=${published} refused=${refused} failed=${failed} `
+        + `first_frame_ms=${firstFrameMs ?? 'none'} watched_ms=${watchedMs}${lastError ? ` last_error=${lastError}` : ''}`);
+    },
+  };
+}
 
 export function parsePngGeometry(bytes: Uint8Array): { readonly width: number; readonly height: number } | null {
   if (bytes.length < 45) return null;
@@ -63,14 +116,19 @@ export function startDirLiveFrameForwarder(options: {
   readonly runId: string;
   readonly attempt: number;
   readonly pollMs?: number;
+  /** False where the runner writes no frames (a phone the device provider shows itself). */
+  readonly expectFrames?: boolean;
+  readonly log?: (line: string) => void;
 }): { stop(): Promise<void> } {
   const { outDir, evidence, teamId, runId, attempt, pollMs = 600 } = options;
   if (!evidence.putLiveFrame) return { stop: async () => {} };
+  const report = liveViewReport(options);
 
   const metaFile = join(outDir, 'live-frame.meta.json');
   const pngFile = join(outDir, 'live-frame.png');
   let stopped = false;
   let lastSequence = 0;
+  let lastFrameKey = '';
   let inFlight: Promise<void> | null = null;
 
   const tick = async () => {
@@ -83,7 +141,6 @@ export function startDirLiveFrameForwarder(options: {
         if (
           typeof meta.sequence !== 'number'
           || !Number.isSafeInteger(meta.sequence)
-          || meta.sequence <= lastSequence
           || meta.sequence < 1
           || meta.sequence > 900_000
           || typeof meta.offsetMs !== 'number'
@@ -97,15 +154,19 @@ export function startDirLiveFrameForwarder(options: {
         ) {
           return;
         }
+        // A browser restarted inside the attempt counts from 1 again, so a frame is new when it differs, not when its number is higher.
+        const frameKey = `${meta.sequence}/${meta.capturedAt}`;
+        if (frameKey === lastFrameKey) return;
         const bytes = await readFile(pngFile).catch(() => null);
         if (!bytes || stopped || bytes.byteLength < 45 || bytes.byteLength > MAX_FRAME_BYTES) return;
         const geometry = parsePngGeometry(bytes);
         if (!geometry) return;
         const actualSha = createHash('sha256').update(bytes).digest('hex');
         if (actualSha !== meta.sha256) return;
-        await evidence.putLiveFrame!(teamId, runId, {
+        const sequence = Math.min(900_000, Math.max(meta.sequence, lastSequence + 1));
+        const stored = await evidence.putLiveFrame!(teamId, runId, {
           attempt,
-          sequence: meta.sequence,
+          sequence,
           offsetMs: meta.offsetMs,
           width: geometry.width,
           height: geometry.height,
@@ -114,9 +175,12 @@ export function startDirLiveFrameForwarder(options: {
           bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
           capturedAt: meta.capturedAt,
         });
-        lastSequence = meta.sequence;
-      } catch {
+        lastSequence = sequence;
+        lastFrameKey = frameKey;
+        report.published(stored);
+      } catch (error) {
         // Live frame forwarding is best-effort and never breaks test runs.
+        report.failed(error);
       } finally {
         inFlight = null;
       }
@@ -136,6 +200,7 @@ export function startDirLiveFrameForwarder(options: {
       if (inFlight) {
         await Promise.race([inFlight, new Promise((resolve) => setTimeout(resolve, 2_000))]).catch(() => {});
       }
+      report.finish();
     },
   };
 }
@@ -166,6 +231,7 @@ export async function startPageLiveFramePublisher(options: {
   readonly minIntervalMs?: number;
   readonly fallbackDelayMs?: number;
   readonly fallbackIntervalMs?: number;
+  readonly log?: (line: string) => void;
 }): Promise<{ stop(): Promise<void> }> {
   const {
     context,
@@ -181,6 +247,7 @@ export async function startPageLiveFramePublisher(options: {
     fallbackIntervalMs = 1_000,
   } = options;
   if (!evidence.putLiveFrame || !page) return { stop: async () => {} };
+  const report = liveViewReport(options);
 
   const startedAtMs = Date.now();
   let stopped = false;
@@ -215,12 +282,13 @@ export async function startPageLiveFramePublisher(options: {
         bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
         capturedAt: new Date(nowMs).toISOString(),
       })
-      .then(() => {
+      .then((stored) => {
         sequence = nextSeq;
         lastSha = sha256;
         lastUploadedAtMs = nowMs;
+        report.published(stored);
       })
-      .catch(() => {})
+      .catch((error) => report.failed(error))
       .finally(() => {
         inFlight = null;
       });
@@ -307,6 +375,7 @@ export async function startPageLiveFramePublisher(options: {
       if (inFlight) {
         await Promise.race([inFlight, new Promise((resolve) => setTimeout(resolve, 2_000))]).catch(() => {});
       }
+      report.finish();
     },
   };
 }

@@ -154,6 +154,8 @@
       let capabilityProbes = 0;
       const maxCapabilityProbes = 12;
       const maxCapabilityProbeMs = 12_000;
+      // Frames start at once; a slow, missing or broken provider stream must never hold back the picture.
+      if (client.nativeFrames && !untrack(() => cancellationRequested)) { browserFrameFallback = true; mediaStage = 'live_stream'; }
       const issue = async () => {
         try {
           const capability = await client.getLiveView(id);

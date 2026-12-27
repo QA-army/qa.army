@@ -82,7 +82,7 @@ export interface EvidenceStore {
   /** Everything stored for the run, by name, with the sha256 recorded when each was written. */
   list(teamId: string, runId: string): Promise<EvidenceItem[]>;
   /** Publishes an ephemeral live-view frame sidecar outside the finalized evidence manifest. */
-  putLiveFrame?(teamId: string, runId: string, frame: LiveFramePayload): Promise<void>;
+  putLiveFrame?(teamId: string, runId: string, frame: LiveFramePayload): Promise<void | boolean>;
   /** Reads the latest ephemeral live-view frame sidecar, or null when none exists. */
   getLiveFrame?(teamId: string, runId: string): Promise<LiveFramePayload | null>;
   /** Publishes an ephemeral provider live-view capability sidecar outside the finalized evidence manifest. */
