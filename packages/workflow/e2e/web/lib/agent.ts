@@ -73,8 +73,9 @@ const QUOTED_TEXT_RE = /"(?!\/)[^"\n]*"|“(?!\/)[^”\n]*”|`(?!\/)[^`\n]*`|(?
  */
 const SET_CLAIM_RE = new RegExp(
   [
-    // three or more named items: "A, B and C", "A, B, C, or D"
-    String.raw`(?:[^,\n]{1,40},\s*){2,}[^,\n]{0,40}?\b(?:and|or)\s+\S`,
+    // three or more named items: "A, B and C", "A, B, and C", "A, B, C, or D"
+    String.raw`(?:[^,\n\s][^,\n]{0,39},(?:\s+|(?![\d\s]))){2,}[^,\n]{0,40}?\b(?:and|or)\s+\S`,
+    String.raw`[^,\n\s][^,\n]{0,39},(?:\s+|(?![\d\s]))[^,\n\s][^,\n]{0,39}?\s+(?:and|or)\s+\S`,
     // "all (the) five plans", "all plans", "every plan", "each tier"
     String.raw`\b(?:all(?:\s+(?:of\s+)?the)?|every|each)\s+(?:(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:\w+\s+)?(?:plans?|tiers?|options?|items?|products?|cards?|sections?|features?|steps?|links?|entries|rows?|columns?|prices?)\b`,
     // "five plans are listed", "4 tiers appear"

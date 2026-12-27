@@ -442,4 +442,38 @@ test('compileExploreTests compiles multi-route tests, single-route fallback, sev
   assert.ok(firstAssert);
   assert.equal((firstAssert.instruction.match(/"/g) ?? []).length % 2, 0);
   assert.doesNotMatch(firstAssert.instruction, /blank space|could not confirm/i);
+
+  // 4. Rejects "missing from the/this/a page|screen" summaries as inconclusive
+  for (const phrase of [
+    'Save button is missing from the page',
+    'Menu item is missing from the screen',
+    'Checkout CTA is missing from this page',
+    'Banner is missing from a screen',
+    'Badge is missing from page',
+  ]) {
+    const missing = compileExploreTests({
+      targetUrl: 'https://example.com/',
+      updatedAt: '2026-12-15T00:00:00.000Z',
+      result: {
+        ended: 'finished',
+        summary: 'Explored /cart',
+        stepsCompleted: 1,
+        screensPlaced: 1,
+        newScreens: 0,
+        observedSteps: [
+          {
+            title: 'Open the cart',
+            instruction: 'Open the cart',
+            status: 'PASSED',
+            summary: phrase,
+            observedUrl: 'https://example.com/cart',
+          },
+        ],
+        findings: [],
+      },
+    });
+    const assertStep = missing.tests[0]?.steps.find((s) => s.type === 'assert');
+    assert.ok(assertStep, `expected assert step for "${phrase}"`);
+    assert.match(assertStep.title, /^Verify \/cart renders and completes "Open the cart" cleanly$/);
+  }
 });
