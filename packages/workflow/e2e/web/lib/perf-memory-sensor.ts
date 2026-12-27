@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page, BrowserContext } from 'playwright';
 import { attachPerfMemorySensor } from '../../../../runner/perf-memory-sensor.js';
@@ -63,32 +63,82 @@ export async function createE2ePerfMemorySensor(
   const MAX_CONSOLE_LOGS = 2000;
   const MAX_NETWORK_LOGS = 4000;
   const startedAtMs = Date.now();
-  const consoleLogs: Array<{ monotonicMs: number; observedAt: string; payload: { level: string; text: string; source: string } }> = [];
-  const networkLogs: Array<{ requestId: string; monotonicMs: number; observedAt: string; kind: string; payload: Record<string, unknown> }> = [];
+  const consoleLogs: Array<{ sequence: number; pageId: string; monotonicMs: number; observedAt: string; payload: { level: string; text: string; source: string } }> = [];
+  const networkLogs: Array<{ sequence: number; pageId: string; requestId: string; monotonicMs: number; observedAt: string; kind: string; payload: Record<string, unknown> }> = [];
   let reqCounter = 0;
+  let consoleSeq = 0;
+  let networkSeq = 0;
+  let pageCounter = 0;
+  let changed = false;
   const reqIds = new WeakMap<object, { id: string; startedMs: number }>();
   const attachedPages = new WeakSet<object>();
   let primaryPage: Page | undefined = pageHasOn ? (page as Page) : contextPages[0];
   const nextReqId = () => `req_${createHash('sha256').update(`${startedAtMs}:${++reqCounter}`).digest('hex').slice(0, 24)}`;
 
-  const pushConsole = (entry: { monotonicMs: number; observedAt: string; payload: { level: string; text: string; source: string } }) => {
+  const pushConsole = (entry: { pageId: string; monotonicMs: number; observedAt: string; payload: { level: string; text: string; source: string } }) => {
     if (consoleLogs.length >= MAX_CONSOLE_LOGS) consoleLogs.shift();
-    consoleLogs.push(entry);
+    consoleLogs.push({ sequence: ++consoleSeq, ...entry });
+    changed = true;
   };
-  const pushNetwork = (entry: { requestId: string; monotonicMs: number; observedAt: string; kind: string; payload: Record<string, unknown> }) => {
+  const pushNetwork = (entry: { pageId: string; requestId: string; monotonicMs: number; observedAt: string; kind: string; payload: Record<string, unknown> }) => {
     if (networkLogs.length >= MAX_NETWORK_LOGS) networkLogs.shift();
-    networkLogs.push(entry);
+    networkLogs.push({ sequence: ++networkSeq, ...entry });
+    changed = true;
   };
+
+  const consoleRecord = (entry: (typeof consoleLogs)[number]) => ({
+    schema_version: 'browser-debugger-record.v1',
+    stream: 'console',
+    sequence: entry.sequence,
+    observed_at: entry.observedAt,
+    monotonic_ms: entry.monotonicMs,
+    kind: 'console',
+    page_id: entry.pageId,
+    correlation: {},
+    payload: entry.payload,
+  });
+  const networkRecord = (entry: (typeof networkLogs)[number]) => ({
+    schema_version: 'browser-debugger-record.v1',
+    stream: 'network',
+    sequence: entry.sequence,
+    observed_at: entry.observedAt,
+    monotonic_ms: entry.monotonicMs,
+    kind: entry.kind,
+    page_id: entry.pageId,
+    correlation: { request_id: entry.requestId },
+    payload: entry.payload,
+  });
+
+  // The newest records for viewers while the Run is going. The worker redacts them again before it publishes them.
+  const writeLiveActivity = () => {
+    const outputDir = process.env.E2E_OUTPUT;
+    if (!changed || !outputDir) return;
+    changed = false;
+    try {
+      const file = join(outputDir, 'live-activity.json');
+      writeFileSync(`${file}.tmp`, JSON.stringify({
+        console: consoleLogs.slice(-200).map(consoleRecord),
+        network: networkLogs.slice(-400).map(networkRecord),
+      }));
+      renameSync(`${file}.tmp`, file);
+    } catch {
+      // Live activity must never disrupt the Test.
+    }
+  };
+  const liveTimer = process.env.QAARMY_LIVE_VIEW === 'off' ? undefined : setInterval(writeLiveActivity, 1_000);
+  liveTimer?.unref();
 
   const attachPageListeners = (target: unknown) => {
     if (!target || typeof target !== 'object' || typeof (target as { on?: unknown }).on !== 'function') return;
     if (attachedPages.has(target)) return;
     attachedPages.add(target);
     const pwPage = target as Page;
+    const pageId = `page_${++pageCounter}`;
     if (!primaryPage) primaryPage = pwPage;
     pwPage.on('console', (msg) => {
       const loc = typeof msg.location === 'function' ? msg.location() : undefined;
       pushConsole({
+        pageId,
         monotonicMs: Math.max(0, Date.now() - startedAtMs),
         observedAt: new Date().toISOString(),
         payload: { level: msg.type(), text: redact(msg.text()), source: loc?.url ? safePathUrl(loc.url) : 'page' },
@@ -96,6 +146,7 @@ export async function createE2ePerfMemorySensor(
     });
     pwPage.on('pageerror', (err) => {
       pushConsole({
+        pageId,
         monotonicMs: Math.max(0, Date.now() - startedAtMs),
         observedAt: new Date().toISOString(),
         payload: { level: 'error', text: redact((err as Error | undefined)?.message ?? String(err)), source: 'pageerror' },
@@ -106,6 +157,7 @@ export async function createE2ePerfMemorySensor(
       const monotonicMs = Math.max(0, Date.now() - startedAtMs);
       reqIds.set(req, { id, startedMs: monotonicMs });
       pushNetwork({
+        pageId,
         requestId: id,
         monotonicMs,
         observedAt: new Date().toISOString(),
@@ -120,6 +172,7 @@ export async function createE2ePerfMemorySensor(
       const id = tracked?.id ?? nextReqId();
       const headers = typeof res.headers === 'function' ? res.headers() : {};
       pushNetwork({
+        pageId,
         requestId: id,
         monotonicMs,
         observedAt: new Date().toISOString(),
@@ -139,6 +192,7 @@ export async function createE2ePerfMemorySensor(
       const tracked = reqIds.get(req);
       const id = tracked?.id ?? nextReqId();
       pushNetwork({
+        pageId,
         requestId: id,
         monotonicMs,
         observedAt: new Date().toISOString(),
@@ -198,6 +252,7 @@ export async function createE2ePerfMemorySensor(
         await inner.endStep(beginState, { ...info, consoleLogs, networkLogs });
       },
       flushToOutputDir(outputDir = process.env.E2E_OUTPUT) {
+        clearInterval(liveTimer);
         if (!outputDir) return;
         mkdirSync(outputDir, { recursive: true });
         const summary = inner.summary();
@@ -209,43 +264,14 @@ export async function createE2ePerfMemorySensor(
           join(outputDir, 'step-telemetry.ndjson'),
           summary.stepTelemetry.map((s) => JSON.stringify(s)).join('\n') + (summary.stepTelemetry.length ? '\n' : ''),
         );
-        const consoleNdjson = consoleLogs
-          .slice(-MAX_CONSOLE_LOGS)
-          .map((entry, idx) =>
-            JSON.stringify({
-              schema_version: 'browser-debugger-record.v1',
-              stream: 'console',
-              sequence: idx + 1,
-              observed_at: entry.observedAt,
-              monotonic_ms: entry.monotonicMs,
-              kind: 'console',
-              page_id: 'page_1',
-              correlation: {},
-              payload: entry.payload,
-            }),
-          )
-          .join('\n');
+        const consoleNdjson = consoleLogs.map((entry) => JSON.stringify(consoleRecord(entry))).join('\n');
         writeFileSync(join(outputDir, 'console.ndjson'), consoleNdjson ? `${consoleNdjson}\n` : '');
-        const networkNdjson = networkLogs
-          .slice(-MAX_NETWORK_LOGS)
-          .map((entry, idx) =>
-            JSON.stringify({
-              schema_version: 'browser-debugger-record.v1',
-              stream: 'network',
-              sequence: idx + 1,
-              observed_at: entry.observedAt,
-              monotonic_ms: entry.monotonicMs,
-              kind: entry.kind,
-              page_id: 'page_1',
-              correlation: { request_id: entry.requestId },
-              payload: entry.payload,
-            }),
-          )
-          .join('\n');
+        const networkNdjson = networkLogs.map((entry) => JSON.stringify(networkRecord(entry))).join('\n');
         writeFileSync(join(outputDir, 'network.ndjson'), networkNdjson ? `${networkNdjson}\n` : '');
       },
     };
   } catch {
+    clearInterval(liveTimer);
     return NOOP_STEP_SENSOR;
   }
 }
