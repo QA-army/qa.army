@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { RUN_MEDIA_STAGE_MACHINE, type RunMediaStageStatus } from '@qa-army-platform/contracts';
-  import { isAuthFailure, runHistoryOnlyMessage, type RunClient } from './model';
+  import { isAuthFailure, runHistoryOnlyMessage, type RunClient, type RunExploration } from './model';
   import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   import ReplayControls from './ReplayControls.svelte';
   import NativeRunFrame from './NativeRunFrame.svelte';
@@ -12,7 +12,7 @@
   import { clampSeekSeconds, keyframeSeekNeedsCatchUp } from './replay-seek';
   import { missingAttemptRecordingMessage, type RecordingAvailability } from './recording-availability';
 
-  let { runs, runId, attempt = 1, mediaKind = 'unknown', nativeDevice = null, cancellationRequested = false, recording = undefined, evidenceRevision = '', terminal, liveViewReady, awaitingFinalResult = false, selectedOffsetMs, selectedStepId, seekVersion, timeline, totalSteps, elapsedMs, viewport = null, onSelect, onPlayback, onPlayhead, onRecording }: {
+  let { runs, runId, attempt = 1, mediaKind = 'unknown', nativeDevice = null, cancellationRequested = false, recording = undefined, evidenceRevision = '', terminal, liveViewReady, awaitingFinalResult = false, selectedOffsetMs, selectedStepId, seekVersion, timeline, totalSteps, elapsedMs, viewport = null, exploration = null, onSelect, onPlayback, onPlayhead, onRecording }: {
     attempt?: number | null;
     mediaKind?: 'native' | 'browser' | 'unknown';
     nativeDevice?: NativeRunDevice | null;
@@ -22,6 +22,7 @@
     runs: RunClient; runId: string; terminal: boolean; awaitingFinalResult?: boolean; liveViewReady: boolean; selectedOffsetMs: number | null; selectedStepId: string | null; seekVersion: number;
     onRecording?: (value: { runId: string; url: string | null; mediaType: string; error: string | null; omitted?: boolean }) => void;
     viewport?: { width: number; height: number } | null;
+    exploration?: RunExploration | null;
     timeline: readonly RunTimelineStep[]; totalSteps: number; elapsedMs: number | null; onSelect: (id: string) => void; onPlayback: (id: string) => void;
     onPlayhead?: (value: { playing: boolean; positionMs: number; durationMs: number }) => void;
   } = $props();
@@ -339,7 +340,7 @@
 <section class="recording-replay" class:is-native={Boolean(nativeDevice)} aria-labelledby="recording-replay-title" data-qa-media-state={mediaStage}>
         <div class="replay-stage" class:is-pseudo-fullscreen={pseudoFullscreen} bind:this={replayStage}>
         <div class="media-frame-heading">
-          <h2 id="recording-replay-title">{terminal ? 'Replay' : 'Live View'}</h2>
+          <h2 id="recording-replay-title">{terminal ? 'Replay' : exploration && !exploration.active ? 'Last picture' : 'Live View'}</h2>
           <span class="media-frame-heading__viewport" aria-label={mediaKind === 'browser' ? 'Browser viewport' : 'Device viewport'}>{dimensions ? `${dimensions.width} × ${dimensions.height} · ${platformLabel}` : terminal ? platformLabel : 'Viewport pending'}{#if terminal && recordingDuration !== null && elapsedMs !== null && elapsedMs - recordingDuration > 5000} · Recording {formatDuration(recordingDuration)} of {formatDuration(elapsedMs)} run time{/if}</span>
         </div>
         <div class="recording-display" bind:this={display} role="region" aria-label={terminal ? 'Recording display' : 'Live View display'}>
@@ -350,14 +351,14 @@
             {:else if runs.nativeFrames}<NativeRunFrame frames={runs.nativeFrames} {runId} attempt={nativeDevice.attempt} platform={nativeDevice.platform} viewport={nativeDevice.viewport} {liveViewReady} {terminal} {cancellationRequested} />
             {:else}<p class="native-media-status" role="status">Native Live View is unavailable in this environment.</p>{/if}
           {:else if !terminal && browserFrameFallback && runs.nativeFrames}
-            <NativeRunFrame frames={runs.nativeFrames} {runId} attempt={attempt ?? 1} platform="browser" viewport={null} {liveViewReady} {terminal} {cancellationRequested} onViewport={vp => { liveViewport = vp; }} />
+            <NativeRunFrame frames={runs.nativeFrames} {runId} attempt={attempt ?? 1} platform="browser" viewport={null} {liveViewReady} {terminal} {cancellationRequested} still={exploration ? !exploration.active : false} onViewport={vp => { liveViewport = vp; }} />
           {:else if liveUrl || mediaUrl}
           {#if liveUrl}<iframe style:width="{sourceSize.width}px" style:height="{sourceSize.height}px" style:transform="scale({mediaScale})" class="browser-media__live" title="Read-only full-Chrome Live View" src={liveUrl} referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"></iframe>{/if}
           {#if mediaUrl}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video bind:this={video} class="browser-media__video" src={mediaUrl} playsinline disablepictureinpicture preload="metadata" aria-label={mediaKind === 'browser' ? 'Authoritative full-Chrome recording' : `Authoritative ${platformLabel} recording`} onloadedmetadata={event => { const el = event.currentTarget; videoSize = el.videoWidth > 0 && el.videoHeight > 0 ? { width: el.videoWidth, height: el.videoHeight } : null; recordingDuration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : effectiveDurationMs; if (!initialSeekApplied && selectedOffsetMs !== null) { initialSeekApplied = true; seek(el); } else { seek(el); } updateRate(el); }} ondurationchange={event => { const d = event.currentTarget.duration; if (Number.isFinite(d) && d > 0) recordingDuration = d * 1000; }} onplay={() => { playing = true; playbackError = null; }} onpause={() => { playing = false; }} onended={() => { playing = false; }} onerror={() => { playing = false; mediaStage = 'media_error'; mediaErrorCode = 'CODEC_OR_STREAM_ERROR'; playbackError = 'This browser could not decode the recording stream.'; }} onseeking={event => { positionMs = event.currentTarget.currentTime * 1000; updateRate(event.currentTarget); }} onseeked={event => { onSeeked(event.currentTarget); }} ontimeupdate={event => { positionMs = event.currentTarget.currentTime * 1000; updateRate(event.currentTarget); if (!stopCatchUp) follow(positionMs); }}></video>
           {/if}
-        {:else}<div class="recording-replay__empty">{#if mediaFailure}<RunDiagnosticNotice tone={recordingOmitted ? 'info' : 'error'} code={recordingOmitted ? 'OMITTED' : mediaErrorCode} title={recordingOmitted ? 'Recording omitted' : terminal ? 'Recording evidence unavailable' : 'Live View unavailable'} headingLevel={3} detail={mediaFailure} />{:else}<p role="status">{awaitingFinalResult ? 'Live View ended. Replay is unavailable until a final result and recording are recorded.' : mediaStage === 'finalizing_recording' ? 'Finalizing Run video recording…' : terminal ? 'Loading verified replay…' : liveViewReady ? 'Preparing Live View…' : 'Live View is not available yet. It appears only when this Run reports a supported viewer.'}</p>{/if}</div>{/if}
+        {:else}<div class="recording-replay__empty">{#if mediaFailure}<RunDiagnosticNotice tone={recordingOmitted ? 'info' : 'error'} code={recordingOmitted ? 'OMITTED' : mediaErrorCode} title={recordingOmitted ? 'Recording omitted' : terminal ? 'Recording evidence unavailable' : 'Live View unavailable'} headingLevel={3} detail={mediaFailure} />{:else}<p role="status">{exploration ? exploration.detail : awaitingFinalResult ? 'Live View ended. Replay is unavailable until a final result and recording are recorded.' : mediaStage === 'finalizing_recording' ? 'Finalizing Run video recording…' : terminal ? 'Loading verified replay…' : liveViewReady ? 'Preparing Live View…' : 'Live View is not available yet. It appears only when this Run reports a supported viewer.'}</p>{/if}</div>{/if}
         </div>
         </div>
         {#snippet achievementTimeline()}
