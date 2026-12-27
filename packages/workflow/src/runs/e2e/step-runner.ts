@@ -167,7 +167,7 @@ function finalizeE2eActivities(
   return { activities, modelCallCount };
 }
 
-const DEFAULT_STEP_TIMEOUT_MS = 90_000;
+export const DEFAULT_STEP_TIMEOUT_MS = 90_000;
 
 export interface E2eStepRunnerOptions {
   /** Root directory containing `e2e/web` (or `e2e/mobile`). */
