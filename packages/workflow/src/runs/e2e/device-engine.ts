@@ -795,6 +795,7 @@ export class E2eDeviceEngine implements Engine {
             teamId: job.teamId,
             runId: job.runId,
             attempt: context.attempt ?? 1,
+            expectFrames: job.platform === 'web',
           });
       const activityPublisher = hideLiveView
         ? { stop: async () => {} }
