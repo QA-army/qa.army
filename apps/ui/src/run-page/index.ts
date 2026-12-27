@@ -9,7 +9,7 @@ export { default as Transcript } from "./components/Transcript.svelte";
 export { stepKind, stepKinds, type StepKind, type StepMark } from "./components/step-kind.ts";
 export { default as RunPage } from "./run/RunDetail.svelte";
 export { default as RunTitleMenu } from "./run/RunTitleMenu.svelte";
-export type { Run, RunClient, RunEvent, RunHandoffReceipt, RunHandoffMode, RunHandoffCleanupStatus, RunHandoffBlockedCode, RunHandoffTelemetry, RunMetric, RunPageState, RunTest, EvidencePanel, BrowserDebuggerRecord, BrowserMetrics, RunActivitySnapshot } from "./run/model.ts";
+export type { Run, RunClient, RunEvent, RunExploration, RunHandoffReceipt, RunHandoffMode, RunHandoffCleanupStatus, RunHandoffBlockedCode, RunHandoffTelemetry, RunMetric, RunPageState, RunTest, EvidencePanel, BrowserDebuggerRecord, BrowserMetrics, RunActivitySnapshot } from "./run/model.ts";
 export {
   COPILOT_CONTRACT_VERSION,
   COPILOT_AGENT_ID,

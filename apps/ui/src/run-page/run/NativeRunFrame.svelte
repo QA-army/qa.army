@@ -2,9 +2,11 @@
   import { runHistoryOnlyMessage, type NativeFrame, type NativeFrameClient, type NativeFrameViewport } from './model';
   import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
 
-  let { frames, runId, attempt, platform, viewport, liveViewReady, terminal, cancellationRequested, onViewport = undefined }: {
+  let { frames, runId, attempt, platform, viewport, liveViewReady, terminal, cancellationRequested, still = false, onViewport = undefined }: {
     frames: NativeFrameClient; runId: string; attempt: number | null; platform: 'android' | 'ios' | 'desktop' | 'browser';
     viewport: NativeFrameViewport | null; liveViewReady: boolean; terminal: boolean; cancellationRequested: boolean;
+    /** Nothing new is coming: show the last picture and stop asking for more. */
+    still?: boolean;
     onViewport?: (viewport: { width: number; height: number }) => void;
   } = $props();
   const POLL_MS = 1000;
@@ -94,7 +96,7 @@
           previous = frame;
         }
         status = 'live'; message = '';
-        schedule(POLL_MS);
+        if (!still) schedule(POLL_MS);
       } catch (error) {
         if (!active) return;
         const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : '';
@@ -102,6 +104,8 @@
           halt(); status = 'denied'; message = 'You no longer have access to this Live View. Check your sign-in and Workspace access.';
           return;
         }
+        // The browser has closed, so no newer picture is coming: a few tries are enough.
+        if (still && !previous && (code === 'not_found' || failures >= 3)) { status = 'waiting'; message = 'The browser has closed and no picture was kept.'; return; }
         if (code !== 'not_found') goneSince = undefined;
         else if (previous) {
           // The server also answers this way when someone has lost access, so the picture must not outlive the answer.
