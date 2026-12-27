@@ -191,14 +191,14 @@
   .run-evidence-content:not(.is-graph) figure { display: flex; flex-direction: column; width: 100%; margin: 0; border: 1px solid var(--line-soft); background: var(--surface); }
   .run-evidence-content:not(.is-graph) figure > a { order: 1; display: block; background: var(--paper-soft); }
   .run-evidence-content:not(.is-graph) img { display: block; width: 100%; max-height: 200px; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: var(--paper-soft); }
-  .screenshot-placeholder { display: grid; place-items: center; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); background: var(--paper-soft); color: var(--muted); overflow: hidden; }
+  .screenshot-placeholder { position: relative; display: grid; place-items: center; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); background: var(--paper-soft); color: var(--muted); overflow: hidden; }
   .screenshot-placeholder.viewport-unreported { min-height: 120px; }
-  .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, var(--paper-soft) 30%, var(--surface) 50%, var(--paper-soft) 70%); background-size: 200% 100%; animation: screenshot-shimmer 1.6s ease-in-out infinite; }
+  .screenshot-placeholder.is-waiting::before { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 25%, var(--surface) 50%, transparent 75%); transform: translateX(-100%); animation: screenshot-shimmer 1.6s ease-in-out infinite; will-change: transform; pointer-events: none; }
   .is-graph .screenshot-placeholder { background: #0b0b0e; }
-  .is-graph .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, #0b0b0e 30%, #22232a 50%, #0b0b0e 70%); background-size: 200% 100%; }
+  .is-graph .screenshot-placeholder.is-waiting::before { background: linear-gradient(100deg, transparent 25%, #22232a 50%, transparent 75%); }
   .screenshot-placeholder svg { position: relative; z-index: 1; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: square; stroke-linejoin: miter; }
-  @keyframes screenshot-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
-  @media (prefers-reduced-motion: reduce) { .screenshot-placeholder.is-waiting { animation: none; } }
+  @keyframes screenshot-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  @media (prefers-reduced-motion: reduce) { .screenshot-placeholder.is-waiting::before { display: none; animation: none; } }
   .run-evidence-content:not(.is-graph) figcaption { order: 2; display: flex; flex-direction: column; align-items: stretch; gap: 2px; text-align: left; padding: 8px 8px 0; border-top: 1px solid var(--line-soft); }
   .run-evidence-content:not(.is-graph) figcaption strong { overflow-wrap: anywhere; font-size: 12px; font-weight: 600; line-height: 1.35; }
   .run-evidence-content:not(.is-graph) figcaption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }

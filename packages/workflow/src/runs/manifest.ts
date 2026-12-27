@@ -5,6 +5,7 @@
 import { type EvidenceItem, EvidenceIntegrityError, type EvidenceStore } from './evidence.ts';
 
 export const MANIFEST_FILE = 'manifest.json';
+export const DEFAULT_CHECK_CONCURRENCY = 16;
 
 export interface EvidenceManifest {
   version: 1;
@@ -25,8 +26,15 @@ export interface EvidenceCheck {
 }
 
 /** Writes manifest.json from what the store holds now (the manifest itself left out). */
-export async function writeManifest(evidence: EvidenceStore, teamId: string, runId: string, now: () => Date = () => new Date()): Promise<EvidenceManifest> {
-  const items = (await evidence.list(teamId, runId))
+export async function writeManifest(
+  evidence: EvidenceStore,
+  teamId: string,
+  runId: string,
+  now: () => Date = () => new Date(),
+  listed?: readonly EvidenceItem[],
+): Promise<EvidenceManifest> {
+  const source = listed ?? (await evidence.list(teamId, runId));
+  const items = source
     .filter((i) => i.name !== MANIFEST_FILE)
     .map(({ name, mediaType, sha256, byteSize, capturedAt }) => ({ name, mediaType, sha256, byteSize, capturedAt }));
   const manifest: EvidenceManifest = { version: 1, runId, writtenAt: now().toISOString(), items };
@@ -34,25 +42,62 @@ export async function writeManifest(evidence: EvidenceStore, teamId: string, run
   return manifest;
 }
 
+type ItemCheckOutcome =
+  | { kind: 'ok'; byteSize: number }
+  | { kind: 'missing'; name: string }
+  | { kind: 'damaged'; name: string };
+
 /** Reads every manifest item back: present, the recorded hash, and bytes that still match it. */
-export async function checkEvidence(evidence: EvidenceStore, teamId: string, runId: string, now: () => Date = () => new Date()): Promise<EvidenceCheck> {
+export async function checkEvidence(
+  evidence: EvidenceStore,
+  teamId: string,
+  runId: string,
+  now: () => Date = () => new Date(),
+  concurrency: number = DEFAULT_CHECK_CONCURRENCY,
+): Promise<EvidenceCheck> {
   const checkedAt = now().toISOString();
   const stored = await evidence.get(teamId, runId, MANIFEST_FILE).catch(() => null);
   if (!stored) return { complete: false, items: 0, bytes: 0, missing: [MANIFEST_FILE], damaged: [], checkedAt };
   const manifest = JSON.parse(new TextDecoder().decode(stored.bytes)) as EvidenceManifest;
+  const total = manifest.items.length;
+  const outcomes = new Array<ItemCheckOutcome>(total);
+  const rawLimit = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : DEFAULT_CHECK_CONCURRENCY;
+  const limit = Math.min(rawLimit, total);
+  let next = 0;
+  let aborted = false;
+
+  const worker = async (): Promise<void> => {
+    while (!aborted) {
+      const index = next++;
+      if (index >= total) return;
+      const item = manifest.items[index]!;
+      try {
+        const got = await evidence.get(teamId, runId, item.name);
+        if (!got) outcomes[index] = { kind: 'missing', name: item.name };
+        else if (got.sha256 !== item.sha256) outcomes[index] = { kind: 'damaged', name: item.name };
+        else outcomes[index] = { kind: 'ok', byteSize: got.byteSize };
+      } catch (err) {
+        if (err instanceof EvidenceIntegrityError) {
+          outcomes[index] = { kind: 'damaged', name: item.name };
+        } else {
+          aborted = true;
+          throw err;
+        }
+      }
+    }
+  };
+
+  if (total > 0) {
+    await Promise.all(Array.from({ length: limit }, () => worker()));
+  }
+
   const missing: string[] = [];
   const damaged: string[] = [];
   let bytes = 0;
-  for (const item of manifest.items) {
-    try {
-      const got = await evidence.get(teamId, runId, item.name);
-      if (!got) missing.push(item.name);
-      else if (got.sha256 !== item.sha256) damaged.push(item.name);
-      else bytes += got.byteSize;
-    } catch (err) {
-      if (err instanceof EvidenceIntegrityError) damaged.push(item.name);
-      else throw err;
-    }
+  for (const outcome of outcomes) {
+    if (outcome.kind === 'missing') missing.push(outcome.name);
+    else if (outcome.kind === 'damaged') damaged.push(outcome.name);
+    else bytes += outcome.byteSize;
   }
-  return { complete: missing.length === 0 && damaged.length === 0, items: manifest.items.length, bytes, missing, damaged, checkedAt };
+  return { complete: missing.length === 0 && damaged.length === 0, items: total, bytes, missing, damaged, checkedAt };
 }

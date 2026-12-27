@@ -619,7 +619,7 @@ export function createActivities(deps: ActivityDeps) {
       if (!deps.evidence) return;
       const items = await deps.evidence.list(ref.teamId, ref.runId);
       if (items.length === 0) return; // nothing was kept: a run that never reached a device
-      await writeManifest(deps.evidence, ref.teamId, ref.runId, now);
+      await writeManifest(deps.evidence, ref.teamId, ref.runId, now, items);
       const evidenceCheck = await checkEvidence(deps.evidence, ref.teamId, ref.runId, now);
       await store.patchRun(ref.teamId, ref.runId, { evidenceCheck });
     },
