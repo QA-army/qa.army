@@ -104,8 +104,8 @@
           halt(); status = 'denied'; message = 'You no longer have access to this Live View. Check your sign-in and Workspace access.';
           return;
         }
-        // An exploration that ended without a picture will never get one.
-        if (still && !previous && code === 'not_found') { status = 'waiting'; message = 'The browser has closed and no picture was kept.'; return; }
+        // The browser has closed, so no newer picture is coming: a few tries are enough.
+        if (still && !previous && (code === 'not_found' || failures >= 3)) { status = 'waiting'; message = 'The browser has closed and no picture was kept.'; return; }
         if (code !== 'not_found') goneSince = undefined;
         else if (previous) {
           // The server also answers this way when someone has lost access, so the picture must not outlive the answer.
