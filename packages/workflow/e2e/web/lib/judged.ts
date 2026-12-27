@@ -25,6 +25,7 @@ import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } f
 
 export const JUDGED_DIR = 'judged';
 export const JUDGED_LEDGER = `${JUDGED_DIR}/ledger.jsonl`;
+export const SETTLED_CHECKS = `${JUDGED_DIR}/checks.jsonl`;
 
 /** One judgment call that carried an image: what backend/src/runs/e2e/judged.ts reads. */
 export interface JudgedFrame {
@@ -77,6 +78,29 @@ export function writeFrame(outDir: string, image: { bytes: Uint8Array; mediaType
     return frame;
   } catch {
     return null;
+  }
+}
+
+/** How a check ended, with everything that judged it: what backend/src/runs/e2e/judged.ts reads. */
+export interface SettledCheck {
+  version: 1;
+  /** When its first judgment began and its last one ended (ISO), on the clock e2e's report times its steps on. */
+  from: string;
+  to: string;
+  check: string;
+  verdict: 'holds' | 'fails' | 'inconclusive';
+  reason: string | null;
+  /** The frame a second look decided it on, relative to E2E_OUTPUT. */
+  decidedOn: string | null;
+}
+
+/** Notes how a check ended. e2e reports each judgment of a check as a step of its own, the ones overruled too. */
+export function writeSettledCheck(outDir: string, check: Omit<SettledCheck, 'version'>): void {
+  try {
+    mkdirSync(join(outDir, JUDGED_DIR), { recursive: true });
+    appendFileSync(join(outDir, SETTLED_CHECKS), `${JSON.stringify({ version: 1, ...check } satisfies SettledCheck)}\n`);
+  } catch {
+    // The rows then show each judgment as e2e reported it; the verdict is the same.
   }
 }
 

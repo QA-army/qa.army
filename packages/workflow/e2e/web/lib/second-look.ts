@@ -27,22 +27,29 @@ import { getActiveWebSurface } from './live-frame-capture.ts';
 /** One screen of this Run, as the second look is shown it. */
 export interface SeenScreen {
   jpeg: Uint8Array;
-  /** The page's address as it was then. */
-  url: string;
-  /** What the Run was doing, or where on the current page this is. */
+  /** The address of the page in the picture; null when the browser can't tell for certain. */
+  url: string | null;
+  /** When in the Run this was, or where on the current page. */
   when: string;
   current: boolean;
+  /** Taken between two actions: where one ended and the next began. Never left out for a passing screen. */
+  between?: boolean;
   /** How long it stayed on screen before it changed. */
   heldMs?: number;
 }
 
 /** A screen that stays this long is one the Run stopped on, not a transition. */
 const SETTLED_MS = 300;
+/** The browser's times for a paint and for the frame that shows it differ by up to a frame or so, either way. */
+const SAME_PAINT_MS = 50;
 /** On a page that never stops moving, a screen is still kept this often. */
 const MOVING_MS = 2_000;
 const MAX_KEPT = 40;
 /** A page has had time to load after this long. */
 const LOADED_MS = 15_000;
+/** How long the page may take to answer a question about itself, and to draw its first screen for the screencast. */
+const ASK_MS = 3_000;
+const FIRST_FRAME_MS = 1_000;
 /** Bedrock takes at most 20 images in a request. */
 export const MAX_EARLIER = 9;
 export const MAX_CURRENT = 9;
@@ -56,24 +63,80 @@ function livePage(): Page | undefined {
   }
 }
 
-const held = (s: SeenScreen): number => s.heldMs ?? 0;
-/** The one seen for the shortest time, never the last. */
-const shortest = (screens: readonly SeenScreen[]): number => screens.slice(0, -1).reduce((at, s, i) => (held(s) < held(screens[at]!) ? i : at), 0);
+/** The page's answer, or `otherwise` when it fails or takes too long: a page can hang. */
+async function ask<T>(answer: Promise<T>, otherwise: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(otherwise), ASK_MS);
+  });
+  try {
+    return await Promise.race([answer.catch(() => otherwise), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
+/** The Test Account's password and passcode, when the Run has one. */
+const runSecrets = (): string[] => [process.env.QAARMY_USER_PASSWORD, process.env.QAARMY_USER_OTP].filter((s): s is string => !!s && s.length >= 4);
+
+/** Whether the page, or a frame in it, shows one of the Run's secrets in the clear, as after "Show password". */
+async function showsSecret(page: Page): Promise<boolean> {
+  const secrets = runSecrets();
+  if (secrets.length === 0) return false;
+  const answers = page.frames().map((frame) => ask(frame.evaluate((values) => {
+    const shows = (text: string | null | undefined) => values.some((v) => !!text && text.includes(v));
+    const roots: Array<Document | ShadowRoot> = [document];
+    for (const root of roots) {
+      if (root !== document && shows(root.textContent)) return true;
+      for (const el of root.querySelectorAll('*')) {
+        if (((el instanceof HTMLInputElement && el.type !== 'password') || el instanceof HTMLTextAreaElement) && shows(el.value)) return true;
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+      }
+    }
+    return shows(document.body?.innerText);
+  }, secrets), true));
+  return (await Promise.all(answers)).some(Boolean);
+}
+
+/**
+ * The screen as it is now with its address, or null when it can't be kept: the page shows a secret before or after
+ * the picture is taken, or moved on while it was taken.
+ */
+async function shoot(page: Page, timeout: number): Promise<{ jpeg: Uint8Array; url: string } | null> {
+  for (let tries = 0; tries < 2; tries++) {
+    const url = page.url();
+    if (await showsSecret(page)) return null;
+    const jpeg = await page.screenshot({ type: 'jpeg', quality: 80, timeout, mask: [page.locator('input[type="password"]')], maskColor: '#000000' }).catch(() => null);
+    if (!jpeg || (await showsSecret(page))) return null;
+    if (page.url() === url) return { jpeg: new Uint8Array(jpeg), url };
+  }
+  return null;
+}
+
+const held = (s: SeenScreen): number => s.heldMs ?? 0;
 const digest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 /**
- * The screens the Run passes through while its actions run, taken from the browser's own screencast so that
- * nothing waits for them and a replayed action leaves them too. The trail covers the actions since the last
- * check: the first action after a check starts it again.
+ * The screens the Run passes through while its actions run. Between two actions it is a screenshot. During an
+ * action it is the browser's own screencast, so that nothing waits for it and a replayed action leaves its screens
+ * too. The trail covers the actions since the last check: the first action after a check starts it again.
+ *
+ * A Run with a Test Account has no screencast: its frames can't be checked for the password before they are taken.
+ * It keeps only the screenshots between actions, each checked before and after (shoot()).
  */
 export class ScreenTrail {
   #kept: SeenScreen[] = [];
+  #leftOut = 0;
   #checked = false;
   #stop: (() => Promise<void>) | null = null;
 
   get screens(): readonly SeenScreen[] {
     return this.#kept;
+  }
+
+  /** How many screens it saw and did not keep. */
+  get leftOut(): number {
+    return this.#leftOut;
   }
 
   /** A check has run: the next action starts a new trail. */
@@ -83,53 +146,95 @@ export class ScreenTrail {
 
   async start(doing: string): Promise<void> {
     await this.stop();
-    if (this.#checked) this.#kept = [];
+    if (this.#checked) this.clear();
     this.#checked = false;
-    const add = (jpeg: Uint8Array, url: string, heldMs: number) => {
-      this.#kept.push({ jpeg, url, when: doing, current: false, heldMs });
-      if (this.#kept.length > MAX_KEPT) this.#kept.splice(shortest(this.#kept), 1);
-    };
-    const stopCast = await this.#cast(add);
+    const page = livePage();
+    // Where the action before ended is where this one begins. After a check there is none, so it is taken here.
+    if (page && this.#kept.length === 0 && page.url() !== 'about:blank') await this.#between(page, `before the run did "${doing}"`);
+    const stopCast = page && runSecrets().length === 0 ? await this.#cast(page, `while the run did "${doing}"`) : null;
     this.#stop = async () => {
-      await stopCast();
-      const page = livePage();
-      if (!page) return;
-      if (await showsSecret(page)) return this.clear();
+      await stopCast?.();
       // Where the action ended, always: a page that has only just loaded may not have been drawn for the screencast yet.
-      const end = await page.screenshot({ type: 'jpeg', quality: 80, timeout: 3_000 }).catch(() => null);
-      if (end) add(new Uint8Array(end), page.url(), SETTLED_MS);
+      const end = livePage();
+      if (end) await this.#between(end, `after the run did "${doing}"`);
     };
   }
 
-  /** Follows the page's own screencast. Before the Run's first page is open there is none to follow. */
-  async #cast(add: (jpeg: Uint8Array, url: string, heldMs: number) => void): Promise<() => Promise<void>> {
-    const page = livePage();
+  async #between(page: Page, when: string): Promise<void> {
+    const shot = await shoot(page, 3_000);
+    if (shot) this.#add({ ...shot, when, current: false, between: true, heldMs: SETTLED_MS });
+    else this.#leftOut++;
+  }
+
+  #add(screen: SeenScreen): void {
+    this.#kept.push(screen);
+    if (this.#kept.length <= MAX_KEPT) return;
+    // The passing screen seen for the shortest time goes first; with none left, the oldest.
+    const passing = this.#kept.flatMap((s, i) => (s.between || s === screen ? [] : [i]));
+    this.#kept.splice(passing.length > 0 ? passing.reduce((at, i) => (held(this.#kept[i]!) < held(this.#kept[at]!) ? i : at)) : 0, 1);
+    this.#leftOut++;
+  }
+
+  async #cast(page: Page, when: string): Promise<(() => Promise<void>) | null> {
     let cdp: CDPSession;
     try {
-      cdp = await page!.context().newCDPSession(page!);
+      cdp = await page.context().newCDPSession(page);
     } catch {
-      return async () => {};
+      return null;
     }
-    let latest: { data: string; at: number; url: string } | null = null;
+    interface Frame { data: string; at: number; paintedAt: number; url: string; of?: Promise<string | null> }
+    let latest: Frame | null = null;
     let keptAt = 0;
+    let acting = false;
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    let drawn = () => {};
+    const first = new Promise<boolean>((resolve) => {
+      drawn = () => resolve(true);
+    });
+    const asked: Promise<void>[] = [];
     const keep = (now: number) => {
       if (!latest || (now - latest.at < SETTLED_MS && now - keptAt < MOVING_MS)) return;
       keptAt = now;
-      add(new Uint8Array(Buffer.from(latest.data, 'base64')), latest.url, now - latest.at);
+      const screen: SeenScreen = { jpeg: new Uint8Array(Buffer.from(latest.data, 'base64')), url: null, when, current: false, heldMs: now - latest.at };
+      this.#add(screen);
+      asked.push((latest.of ?? pageOf(page, latest)).then((url) => {
+        screen.url = url;
+      }));
     };
-    cdp.on('Page.screencastFrame', (frame: { data: string; sessionId: number }) => {
+    cdp.on('Page.screencastFrame', (frame: { data: string; sessionId: number; metadata: { timestamp?: number } }) => {
       void cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
+      drawn();
+      // The screencast opens with the screen already there, which is the one before the action.
+      if (!acting) return;
       const now = Date.now();
       keep(now);
-      latest = { data: frame.data, at: now, url: page!.url() };
+      const next: Frame = { data: frame.data, at: now, paintedAt: (frame.metadata.timestamp ?? Number.NaN) * 1_000, url: page.url() };
+      latest = next;
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        next.of = pageOf(page, next, SAME_PAINT_MS);
+      }, SETTLED_MS);
     });
-    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 80 }).catch(() => {});
-    return async () => {
+    const stop = async () => {
+      clearTimeout(settle);
       keep(Date.now());
       latest = null;
       await cdp.send('Page.stopScreencast').catch(() => {});
       await cdp.detach().catch(() => {});
+      await Promise.all(asked);
     };
+    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 80 }).catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const came = await Promise.race([first, new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), FIRST_FRAME_MS);
+    })]);
+    clearTimeout(timer);
+    if (!came) {
+      await stop();
+      return null;
+    }
+    acting = true;
+    return stop;
   }
 
   async stop(): Promise<void> {
@@ -138,84 +243,85 @@ export class ScreenTrail {
     await stop?.();
   }
 
-  /** Forgets everything, for a page that shows one of the Run's secrets. */
   clear(): void {
     this.#kept = [];
+    this.#leftOut = 0;
   }
 }
 
 /**
- * At most `max` of the screens, in order and without repeats: the last one of each address, which is that page once
- * it had loaded, then the ones that stayed longest. A screen caught between two others stays only a moment.
+ * The address of the page a frame shows, or null. The browser goes on showing the page before until the next one is
+ * first painted, when the address is already the next one's. So the page there now is the frame's only when it was
+ * first painted before the frame was, and its address is still the one the frame came with. `slack` is for a frame
+ * that stayed: had the page been painted just after it, another frame would have followed at once.
  */
-export function pickScreens(screens: readonly SeenScreen[], max: number): SeenScreen[] {
-  const byImage = new Map<string, SeenScreen>();
-  for (const s of screens) {
-    const id = digest(s.jpeg);
-    const before = byImage.get(id);
-    byImage.set(id, before ? { ...before, heldMs: held(before) + held(s) } : s);
-  }
-  const unique = [...byImage.values()];
-  const lastOf = unique.flatMap((s, i) => (unique[i + 1]?.url === s.url ? [] : [i]));
-  const longest = unique.map((_, i) => i).sort((a, b) => held(unique[b]!) - held(unique[a]!));
-  const chosen = new Set(lastOf.slice(-max));
-  for (const i of longest) if (chosen.size < max) chosen.add(i);
-  return [...chosen].sort((a, b) => a - b).map((i) => unique[i]!);
+async function pageOf(page: Page, frame: { paintedAt: number; url: string }, slack = 0): Promise<string | null> {
+  const now = await ask(page.evaluate(() => ({ url: location.href, paintedAt: performance.timeOrigin + (performance.getEntriesByType('paint')[0]?.startTime ?? Number.NaN) })), null);
+  return now && now.url === frame.url && now.paintedAt <= frame.paintedAt + slack ? frame.url : null;
 }
 
-/** Whether a field on the page shows one of the Run's secrets in the clear, as after "Show password". */
-async function showsSecret(page: Page): Promise<boolean> {
-  const secrets = [process.env.QAARMY_USER_PASSWORD, process.env.QAARMY_USER_OTP].filter((s): s is string => !!s && s.length >= 4);
-  if (secrets.length === 0) return false;
-  return page
-    .evaluate((values) => {
-      const shown = [...document.querySelectorAll('input')].filter((el) => el.type !== 'password').map((el) => el.value);
-      return values.some((v) => shown.some((s) => s.includes(v)) || document.body.innerText.includes(v));
-    }, secrets)
-    .catch(() => true);
+/**
+ * At most `max` of the screens, in order: the ones between actions, latest first, then the last one of each address,
+ * which is that page once it had loaded, then the ones that stayed longest. Only a screen that repeats the one just
+ * before it is dropped: one that comes back later is the page going back to how it was, which is evidence.
+ */
+export function pickScreens(screens: readonly SeenScreen[], max: number): { screens: SeenScreen[]; leftOut: number } {
+  const seen: SeenScreen[] = [];
+  let id = '';
+  for (const s of screens) {
+    const before = seen.at(-1);
+    const same = id === (id = digest(s.jpeg));
+    if (before && same) seen[seen.length - 1] = { ...before, ...(s.between ? s : {}), url: s.url ?? before.url, heldMs: held(before) + held(s) };
+    else seen.push(s);
+  }
+  const all = seen.map((_, i) => i);
+  const between = all.filter((i) => seen[i]!.between).reverse();
+  const lastOf = all.filter((i) => seen[i + 1]?.url !== seen[i]!.url).reverse();
+  const longest = [...all].sort((a, b) => held(seen[b]!) - held(seen[a]!));
+  const chosen = new Set<number>();
+  for (const i of [...between, ...lastOf, ...longest]) if (chosen.size < max) chosen.add(i);
+  return { screens: [...chosen].sort((a, b) => a - b).map((i) => seen[i]!), leftOut: seen.length - chosen.size };
 }
 
 /** The current screen, then the rest of its page from top to bottom. The page is left where it was. */
 export async function scanPage(until = Infinity, max = MAX_CURRENT): Promise<{ screens: SeenScreen[]; whole: boolean }> {
   const page = livePage();
-  if (!page || (await showsSecret(page))) return { screens: [], whole: false };
-  const shoot = async (when: string): Promise<SeenScreen> => ({
-    jpeg: await page.screenshot({ type: 'jpeg', quality: 80, timeout: 5_000, mask: [page.locator('input[type="password"]')] }),
-    url: page.url(),
-    when,
-    current: true,
-  });
-  const screens = [await shoot('the screen as the check was judged')];
+  const now = page && (await shoot(page, 5_000));
+  if (!now) return { screens: [], whole: false };
+  const screens: SeenScreen[] = [{ ...now, when: 'the screen as the check was judged', current: true }];
   // The page itself, or the largest scrolling area on it. An open dialog is scanned only inside itself:
   // moving the page behind it could close it.
-  const area = await page.evaluateHandle(() => {
+  const area = await ask(page.evaluateHandle(() => {
     const dialog = [...document.querySelectorAll('dialog[open], [aria-modal="true"]')].find((el) => el.getClientRects().length > 0);
     const scrolls = (el: Element) => el.scrollHeight > el.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(el).overflowY) && el.clientHeight * el.clientWidth > innerHeight * innerWidth * 0.3;
     const root = document.scrollingElement;
     if (!dialog && root && root.scrollHeight > innerHeight + 40) return root;
     const inside = dialog ? [dialog, ...dialog.querySelectorAll('*')] : [...document.querySelectorAll('body *')];
     return inside.filter(scrolls).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0] ?? null;
-  });
+  }), null);
+  if (!area) return { screens, whole: false };
+  const scrollTo = (y: number) => ask(area.evaluate((el, top) => (el?.scrollTo({ top, behavior: 'instant' }), true), y), false);
   let from = 0;
   try {
-    const size = await area.evaluate((el) => (el ? { top: el.scrollTop, view: Math.min(el.clientHeight, innerHeight), all: el.scrollHeight } : null));
-    if (!size) return { screens, whole: true };
+    const size = await ask(area.evaluate((el) => (el ? { top: el.scrollTop, view: Math.min(el.clientHeight, innerHeight), all: el.scrollHeight } : null)), undefined);
+    if (!size) return { screens, whole: size === null };
     from = size.top;
     const tops: number[] = [];
     for (let top = 0; top < size.all - size.view * 0.1; top += Math.floor(size.view * 0.9)) tops.push(Math.min(top, size.all - size.view));
     const stops = [...new Set(tops)].filter((top) => Math.abs(top - size.top) > 40);
     let reached = 0;
     for (const top of stops.slice(0, max - 1)) {
-      if (Date.now() > until) break;
-      reached++;
-      await area.evaluate((el, y) => el?.scrollTo({ top: y, behavior: 'instant' }), top);
+      if (Date.now() > until || !(await scrollTo(top))) break;
       // Lazy images and sections that fade in as they are reached.
       await page.waitForTimeout(350);
-      screens.push(await shoot(`the same page, scrolled ${Math.round((top / Math.max(1, size.all - size.view)) * 100)}% of the way down`));
+      const shot = await shoot(page, 5_000);
+      if (!shot) break;
+      reached++;
+      screens.push({ ...shot, when: `the same page, scrolled ${Math.round((top / Math.max(1, size.all - size.view)) * 100)}% of the way down`, current: true });
     }
     return { screens, whole: reached === stops.length };
   } finally {
-    await area.evaluate((el, y) => el?.scrollTo({ top: y, behavior: 'instant' }), from).catch(() => {});
+    await scrollTo(from);
     await area.dispose().catch(() => {});
   }
 }
@@ -239,7 +345,7 @@ Rules:
 - A claim about how things are now, or how they ended up, is decided by the "now" screens. An earlier screen never outweighs them: when the page is blank, broken or showing an error now, a claim that it works or shows content is "missing" or "fails", even if it looked right a moment earlier.
 - An earlier screen is one moment, and may have been caught while it was still loading.
 - A claim about sound, timing, downloads, the browser console or anything else a screenshot cannot show is "unknown" unless the page itself says so.
-- A security or bot check, a region block, a page still loading, or this test's own tool getting in the way says nothing about the site: "unknown".
+- A security or bot check, a region block, a page still loading (unless you are told it is stuck), or this test's own tool getting in the way says nothing about the site: "unknown".
 - A black or blank box over a password field is this test hiding it, not a fault of the site.`;
 
 const ANSWER = z.object({
@@ -299,6 +405,8 @@ export interface Look {
   screens: readonly SeenScreen[];
   /** The "now" screens cover the whole page. */
   whole: boolean;
+  /** How many earlier screens are not among them. */
+  leftOut: number;
   /** How long the Run had waited for the check to hold when the "now" screens were taken. */
   waitedMs: number;
   /** Where the page's links go (lib/link-targets.ts), for a check about that. */
@@ -311,14 +419,14 @@ export interface FirstAnswer {
   reason: string;
 }
 
-export function secondLookMessages({ check, first, screens, whole, waitedMs, links }: Look): ModelMessage[] {
+export function secondLookMessages({ check, first, screens, whole, leftOut, waitedMs, links }: Look): ModelMessage[] {
   return [
     {
       role: 'user',
       content: [
-        { type: 'text', text: `<check>\n${check}\n</check>\n\nThe first judge, from the first "now" screen alone, ${first.failed ? 'said it fails' : 'could not decide'}: ${first.reason}\n\nThe run waited ${Math.round(waitedMs / 1_000)} seconds for this check to hold before the "now" screens were taken.${waitedMs >= LOADED_MS ? ' A page that is blank after that long is blank, not loading.' : ''}\n\n${screens.length} screens, in order.${whole ? ' The "now" screens cover the whole page.' : ' The page is longer than the "now" screens show.'}${links ? `\n\nWhere the links on the page go now; a claim this list settles names the first "now" screen: ${JSON.stringify(links)}` : ''}` },
+        { type: 'text', text: `<check>\n${check}\n</check>\n\nThe first judge, from the first "now" screen alone, ${first.failed ? 'said it fails' : 'could not decide'}: ${first.reason}\n\nThe run waited ${Math.round(waitedMs / 1_000)} seconds for this check to hold before the "now" screens were taken.${waitedMs >= LOADED_MS ? ' A page that is blank after that long is blank, and one that still shows only a loading sign is stuck: neither is loading, so what had to be there is "missing".' : ''}\n\n${screens.length} screens, in order.${leftOut > 0 ? ` ${leftOut} more earlier ${leftOut === 1 ? 'screen is' : 'screens are'} not shown: a claim they could decide is "unknown".` : ''}${whole ? ' The "now" screens cover the whole page.' : ' The page is longer than the "now" screens show.'}${links ? `\n\nWhere the links on the page go now; a claim this list settles names the first "now" screen: ${JSON.stringify(links)}` : ''}` },
         ...screens.flatMap((s, k) => [
-          { type: 'text' as const, text: `Screen ${k + 1}, ${s.current ? 'now' : 'earlier'}: ${s.current ? s.when : `while the run did "${s.when.slice(0, 600)}"`}. Address: ${shownAddress(s.url, check)}` },
+          { type: 'text' as const, text: `Screen ${k + 1}, ${s.current ? 'now' : 'earlier'}: ${s.when.slice(0, 600)}. Address: ${s.url === null ? 'not known' : shownAddress(s.url, check)}` },
           { type: 'file' as const, data: s.jpeg, mediaType: 'image/jpeg' },
         ]),
       ],
@@ -378,8 +486,9 @@ export async function secondLook(o: {
     // Most of the time goes to the model: its answer takes 6 s, at times 18 s.
     const now = await scanPage(Date.now() + o.budgetMs / 3);
     if (now.screens.length === 0) throw o.answer;
-    screens = [...pickScreens(o.trail.screens, MAX_EARLIER), ...now.screens];
-    settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole: now.whole, waitedMs: o.waitedMs, links: o.links }, { signal: deadline });
+    const earlier = pickScreens(o.trail.screens, MAX_EARLIER);
+    screens = [...earlier.screens, ...now.screens];
+    settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole: now.whole, leftOut: o.trail.leftOut + earlier.leftOut, waitedMs: o.waitedMs, links: o.links }, { signal: deadline });
   } catch (err) {
     if (err !== o.answer) console.error(`qaarmy: the second look at this check did not finish (${String((err as Error).message).slice(0, 160)})`);
     throw o.answer;

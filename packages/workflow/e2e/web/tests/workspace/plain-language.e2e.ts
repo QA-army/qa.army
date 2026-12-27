@@ -39,6 +39,7 @@ import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, re
 import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
+import { writeSettledCheck } from '../../lib/judged.ts';
 import { type DecidedOn, isAnswer, ScreenTrail, secondLook } from '../../lib/second-look.ts';
 import {
   continuationTokenFor,
@@ -152,6 +153,23 @@ const LOOK_MS = { least: 10_000, most: 30_000 };
  * is: the judge was given the page's own text or link addresses too, and a screenshot can't answer those.
  */
 async function checkOnWeb(agent: Fixtures['agent'], check: string, vision: VisionMode, startedAt: number, links = false): Promise<DecidedOn> {
+  const from = new Date().toISOString();
+  const outDir = process.env.E2E_OUTPUT ?? '.e2e';
+  const note = (verdict: 'holds' | 'fails' | 'inconclusive', reason: string | null, on: DecidedOn) =>
+    writeSettledCheck(outDir, { from, to: new Date().toISOString(), check, verdict, reason, decidedOn: on.decidedOn ?? null });
+  try {
+    const on = await judgeOnWeb(agent, check, vision, startedAt, links, outDir);
+    note('holds', null, on);
+    return on;
+  } catch (err) {
+    if (isAnswer(err)) note((err as { code?: string }).code === 'ASSERTION_FAILED' ? 'fails' : 'inconclusive', (err as Error).message, err as DecidedOn);
+    throw err;
+  } finally {
+    trail.checked();
+  }
+}
+
+async function judgeOnWeb(agent: Fixtures['agent'], check: string, vision: VisionMode, startedAt: number, links: boolean, outDir: string): Promise<DecidedOn> {
   const checkedAt = Date.now();
   try {
     await settledOnWeb(agent, check, vision, links);
@@ -166,12 +184,10 @@ async function checkOnWeb(agent: Fixtures['agent'], check: string, vision: Visio
       answer,
       ...(links ? { links: await readLinkParams(check) } : {}),
       trail,
-      outDir: process.env.E2E_OUTPUT ?? '.e2e',
+      outDir,
       waitedMs: Date.now() - checkedAt,
       budgetMs,
     });
-  } finally {
-    trail.checked();
   }
 }
 

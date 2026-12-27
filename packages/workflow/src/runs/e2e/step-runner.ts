@@ -4,7 +4,7 @@
 // streams `@@QAARMY_SUBSTEP@@` stderr lines into `run-event.v2` under `correlation.stepId` + `attempt`,
 // and returns a compact `StepAttemptSummary` distinguishing `NOT_ACTIONABLE` / `STEP_BUDGET_EXHAUSTED`
 // from evaluated `ASSERTION_FAILED` verdicts (D16).
-import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -43,6 +43,7 @@ import { classifyModelInfrastructureError } from './model-errors.ts';
 import { classify, isRunnerTimeout, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
 import { scrubText, secretPatterns } from './substeps.ts';
 import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
+import { jpegToPng } from './judged.ts';
 import { withModelTier } from './model-tier.ts';
 
 const VALID_STEP_TYPES: ReadonlySet<string> = new Set<PlainStepType>([
@@ -485,18 +486,6 @@ interface StepServerResponse {
 
 /** A judged frame's path as the step server gives it; nothing else is read from disk on its word. */
 const JUDGED_FRAME_RE = /^judged\/[0-9a-f]{64}\.jpg$/;
-
-/**
- * A judged frame as PNG, the only image a verdict's screenshot may be. Null when it couldn't be converted: the
- * step then keeps the screenshot taken as it ended.
- */
-async function jpegToPng(file: string): Promise<Buffer | null> {
-  return await new Promise((resolve) => {
-    execFile('ffmpeg', ['-v', 'error', '-i', file, '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', '-'],
-      { encoding: 'buffer', timeout: 10_000, maxBuffer: 32 * 1024 * 1024 },
-      (error, stdout) => resolve(!error && stdout.byteLength > 0 ? stdout : null));
-  });
-}
 
 interface PersistentE2eSession {
   readonly sessionId: string;
