@@ -43,6 +43,7 @@ import { classifyModelInfrastructureError } from './model-errors.ts';
 import { classify, isRunnerTimeout, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
 import { scrubText, secretPatterns } from './substeps.ts';
 import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
+import { jpegToPng } from './judged.ts';
 import { withModelTier } from './model-tier.ts';
 
 const VALID_STEP_TYPES: ReadonlySet<string> = new Set<PlainStepType>([
@@ -406,6 +407,16 @@ export function classifyE2eStepFailure(input: {
     return { status: 'BLOCKED', failureCode: 'NOT_ACTIONABLE', ...(message ? { reason: message } : {}) };
   }
 
+  // Any other code on a check is the runner's own trouble (a screen it could not read, a browser that went
+  // away). The product was never found wrong, so it is no failure of the product.
+  if (input.stepType === 'assert' && code) {
+    return {
+      status: 'BLOCKED',
+      failureCode: 'ASSERTION_INCONCLUSIVE',
+      reason: `This check could not be settled, so it is not counted against the site. ${message || code}`,
+    };
+  }
+
   // D16: For an assert step without an explicit non-assertion error code, NEVER let freeform
   // message regexes (e.g. "Verify no 'Request timed out' banner appears") reclassify FAILED as BLOCKED.
   if (input.stepType === 'assert') {
@@ -469,7 +480,12 @@ interface StepServerResponse {
   readonly durationMs?: number;
   readonly errorCode?: string;
   readonly errorMessage?: string;
+  /** The frame a second look decided the check on, relative to the session's output (e2e/web/lib/second-look.ts). */
+  readonly decidedOn?: string;
 }
+
+/** A judged frame's path as the step server gives it; nothing else is read from disk on its word. */
+const JUDGED_FRAME_RE = /^judged\/[0-9a-f]{64}\.jpg$/;
 
 interface PersistentE2eSession {
   readonly sessionId: string;
@@ -629,6 +645,7 @@ export class E2eStepRunner implements StepRunnerPort {
         QAARMY_VIDEO: 'off',
         QAARMY_LIVE_VIEW: 'off',
         QAARMY_JOURNEY_TIMEOUT_MS: '900000',
+        QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
         E2E_OUTPUT: outDir,
         ...(params.user
           ? {
@@ -870,6 +887,17 @@ export class E2eStepRunner implements StepRunnerPort {
       }
     }
 
+    // A check decided on a screen from earlier in the Run, or further down the page, shows that screen.
+    if (response.decidedOn && JUDGED_FRAME_RE.test(response.decidedOn)) {
+      const frame = await jpegToPng(join(entry.outDir, response.decidedOn));
+      const key = `step-${stepOrdinal}-a${attempt}-judged.png`;
+      if (frame) {
+        await this.#o.evidence.put(job.teamId, job.runId, key, frame, { mediaType: 'image/png' }).then(() => {
+          screenshotKey = key;
+        }).catch(() => {});
+      }
+    }
+
     const observedUrl = (response.observedUrl ?? (typeof livePage?.url === 'function' ? livePage.url() : undefined)) || undefined;
     let status: StepAttemptStatus = 'PASSED';
     let failureCode: StepAttemptFailureCode | undefined;
@@ -888,7 +916,8 @@ export class E2eStepRunner implements StepRunnerPort {
       }
       const outcome = classifyE2eStepFailure({
         stepType: step.type,
-        error: { code: response.errorCode ?? '', message: response.errorMessage ?? '' },
+        // The step server passes on every code e2e gives, so an error without one is an exception of the runner's.
+        error: { code: response.errorCode ?? 'E2E_STEP_ERROR', message: response.errorMessage ?? '' },
         message: response.errorMessage,
       });
       status = outcome.status;
@@ -1182,6 +1211,7 @@ export class E2eStepRunner implements StepRunnerPort {
           QAARMY_VIDEO: 'off',
           QAARMY_LIVE_VIEW: 'off',
           QAARMY_JOURNEY_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+          QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
           E2E_OUTPUT: outDir,
           ...(user
             ? {

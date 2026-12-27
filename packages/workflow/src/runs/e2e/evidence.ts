@@ -13,6 +13,7 @@ import { SCREENS_INDEX } from '../plain-language.ts';
 import { CONSOLE_FILE, logcatRecords, planTitles, STEPS_FILE, stepTypeOf, type StoredStep, type StoredSteps } from '../steps.ts';
 import type { ParsedStep } from './report.ts';
 import { scrubAiTrace } from './ai-trace.ts';
+import { jpegToPng } from './judged.ts';
 import { screenTreeOf } from './screen-tree.ts';
 import { emailPatterns, scrubText, secretPatterns } from './substeps.ts';
 
@@ -296,9 +297,11 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
     const names: string[] = [];
     // A check's deciding frame, the image its judge was sent (judged.ts), comes first: it is the row's
     // screenshot, and its failure screenshot when it failed. Every other screenshot is an extra after it.
-    const judged = step.judgedScreenshot ? await readFile(join(a.reportDir, step.judgedScreenshot)).catch(() => null) : null;
+    // One from a second look is a JPEG, kept as PNG: a verdict's screenshot may be nothing else.
+    const jpeg = !!step.judgedScreenshot && extname(step.judgedScreenshot) === '.jpg';
+    const judged = !step.judgedScreenshot ? null : jpeg ? await jpegToPng(join(a.reportDir, step.judgedScreenshot)) : await readFile(join(a.reportDir, step.judgedScreenshot)).catch(() => null);
     if (judged && step.judgedScreenshot) {
-      const ext = extname(step.judgedScreenshot).slice(1) || 'png';
+      const ext = jpeg ? 'png' : extname(step.judgedScreenshot).slice(1) || 'png';
       const name = `step-${i + 1}-judged.${ext}`;
       await put(name, judged, JUDGED_MEDIA_TYPES[ext] ?? 'image/png');
       names.push(name);
@@ -314,7 +317,7 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
     const startedAtMs = Date.parse(step.startedAt);
     // With no verdict, the step that stopped the attempt judged nothing: ERROR, and so is its check's
     // verdict. An earlier step keeps its own status (a wait that timed out before its assert is FAILED).
-    const stopped = !!a.noVerdict && !!step.stopped;
+    const stopped = step.unsettled || (!!a.noVerdict && !!step.stopped);
     const status = stopped ? 'ERROR' : step.status === 'passed' ? 'PASSED' : step.status === 'cancelled' ? 'SKIPPED' : 'FAILED';
     const activities = step.activities ?? [];
     stored.push({
