@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readLiveActivity } from '../../../src/runs/e2e/evidence.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from './perf-memory-sensor.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,6 +50,12 @@ test('createE2ePerfMemorySensor captures console and network logs even without n
       status: () => 200,
       headers: () => ({ 'content-type': 'application/json; charset=utf-8' }),
     });
+    // The worker reads what the browser has reported so far, redacted, while the Run is still going.
+    process.env.E2E_OUTPUT = outDir;
+    for (let i = 0; i < 30 && !existsSync(join(outDir, 'live-activity.json')); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    const live = await readLiveActivity(outDir, ['hello from browser console']);
+    assert.equal(live?.console.length, 2);
+    assert.doesNotMatch(JSON.stringify(live), /hello from browser console/);
     await sensor.endStep(begin, { stepSequence: 1, stepLabel: 'Open page', status: 'passed', observed: 'ok' });
     sensor.flushToOutputDir(outDir);
 
@@ -67,7 +74,10 @@ test('createE2ePerfMemorySensor captures console and network logs even without n
     assert.equal(networkLines[1].kind, 'network.response');
     assert.equal(networkLines[1].payload.status, 200);
     assert.equal(networkLines[1].correlation.request_id, networkLines[0].correlation.request_id);
+    // The stored log is the same records, so the run page can join the two.
+    assert.deepEqual(live!.network.map((line) => JSON.parse(line)), networkLines);
   } finally {
+    delete process.env.E2E_OUTPUT;
     rmSync(outDir, { recursive: true, force: true });
   }
 });

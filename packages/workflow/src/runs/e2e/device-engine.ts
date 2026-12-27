@@ -17,12 +17,13 @@ import { buildContains, type CommitGraph, type Containment, type Outcome, Proven
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunBuildPin, type RunJob, type WebPlanCapturePolicy } from '../engine.ts';
 import type { EvidenceStore } from '../evidence.ts';
+import { startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../live-frame.ts';
 import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
-import { DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
-import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
+import { CHECK_APIS, DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
+import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, readLiveActivity, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
-import { readJudgedFrames, withJudgedFrames } from './judged.ts';
+import { readJudgedFrames, readSettledChecks, type SettledCheck, withJudgedFrames } from './judged.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
 import { scrubSecrets, scrubText, secretPatterns } from './substeps.ts';
 import { readWatches, withWatches } from './watch.ts';
@@ -143,6 +144,36 @@ export function foldSettleRetries(rows: readonly ParsedStep[]): ParsedStep[] {
     const previous = out.at(-1);
     if (previous && isSettleRetry(previous, row)) out[out.length - 1] = settledRow(previous, row);
     else out.push(row);
+  }
+  return out;
+}
+
+/**
+ * A check's rows as one, with the verdict it ended on. The generic test may ask again after a judge did not pass a
+ * check (the arbiter, then a second look, which is no e2e step), and e2e reports every judgment as a step. Without
+ * this, a check that passed in the end leaves a failed row. Applied after foldSettleRetries.
+ */
+export function withSettledChecks(rows: readonly ParsedStep[], checks: readonly SettledCheck[], toReportPath: (file: string) => string): ParsedStep[] {
+  const out = [...rows];
+  for (const c of checks) {
+    const of = out.flatMap((row, i) => {
+      const at = Date.parse(row.startedAt);
+      return row.api && CHECK_APIS.has(row.api) && sameWords(row.label, c.check) && at >= c.fromMs && at <= c.toMs ? [i] : [];
+    });
+    if (of.length === 0) continue;
+    const row = of.map((i) => out[i]!).reduce(settledRow);
+    const activities = (row.activities ?? []).filter((a) => a.kind !== 'assertion' || c.verdict !== 'holds' || a.status === 'PASSED');
+    out[of[0]!] = {
+      ...row,
+      status: c.verdict === 'holds' ? 'passed' : row.status,
+      error: c.verdict === 'holds' ? null : (c.reason ?? row.error),
+      activities,
+      ...(c.verdict === 'inconclusive' ? { unsettled: true as const } : {}),
+      ...(c.decidedOn
+        ? { judgedScreenshot: toReportPath(c.decidedOn.file), screenshots: [...(row.judgedScreenshot ? [row.judgedScreenshot] : []), ...row.screenshots] }
+        : {}),
+    };
+    for (const i of of.slice(1).reverse()) out.splice(i, 1);
   }
   return out;
 }
@@ -650,7 +681,7 @@ export class E2eDeviceEngine implements Engine {
       const executedSteps = plan ? resolveExecutedPlanSteps(plan) : undefined;
       const planned = plan && executedSteps ? withWatches(plainLanguageRows(record.steps, executedSteps), await readWatches(outDir), artifact) : record.steps;
       const judged = withJudgedFrames(planned, await readJudgedFrames(outDir), artifact);
-      const rows = plan ? foldExploreAsserts(foldSettleRetries(judged)) : judged;
+      const rows = plan ? withSettledChecks(foldExploreAsserts(foldSettleRetries(judged)), (await readSettledChecks(outDir)).map((c) => ({ ...c, reason: c.reason && scrubText(c.reason, ledgerPatterns) })), artifact) : judged;
       return keepE2eEvidence(this.#o.evidence, job, {
         reportDir,
         flow,
@@ -766,6 +797,14 @@ export class E2eDeviceEngine implements Engine {
             attempt: context.attempt ?? 1,
             expectFrames: job.platform === 'web',
           });
+      const activityPublisher = hideLiveView
+        ? { stop: async () => {} }
+        : startLiveActivityPublisher({
+            read: () => readLiveActivity(outDir, secrets),
+            evidence: this.#o.evidence,
+            teamId: job.teamId,
+            runId: job.runId,
+          });
       let exit: number;
       try {
         exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
@@ -801,7 +840,7 @@ export class E2eDeviceEngine implements Engine {
           },
         });
       } finally {
-        await liveForwarder.stop().catch(() => {});
+        await Promise.all([liveForwarder.stop().catch(() => {}), activityPublisher.stop()]);
       }
       if (context.signal.aborted) throw new EngineError('CANCELLED', 'The run was cancelled', { stage: 'execute' });
       // The watchdog interrupted a child that had stopped making progress: the run's failure, retried.

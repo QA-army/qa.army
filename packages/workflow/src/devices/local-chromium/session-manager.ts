@@ -22,6 +22,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from '@qa-army
 import { EngineError, type RunJob } from '../../runs/engine.ts';
 import { type EvidenceStore, redactLogLine } from '../../runs/evidence.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../../runs/e2e/evidence.ts';
+import { pushNewest, startLiveActivityPublisher } from '../../runs/live-activity.ts';
 import { startPageLiveFramePublisher } from '../../runs/live-frame.ts';
 import {
   assertSafeSessionHandle,
@@ -87,6 +88,7 @@ interface ActiveLocalSession {
   cdpBrowser?: Browser;
   livePage?: Page;
   livePublisher?: { stop(): Promise<void> };
+  activityPublisher?: { stop(): Promise<void> };
   readonly consoleLines: string[];
   readonly networkLines: string[];
   readonly fallbackFrames: Buffer[];
@@ -310,6 +312,15 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
         });
       }
 
+      if (!hideLiveView) {
+        entry.activityPublisher = startLiveActivityPublisher({
+          read: () => ({ console: entry.consoleLines, network: entry.networkLines }),
+          evidence: this.#o.evidence,
+          teamId: job.teamId,
+          runId: job.runId,
+        });
+      }
+
       this.#byEndpointRef.set(endpointRef, entry);
       this.#bySessionId.set(sessionId, entry);
       return handle;
@@ -458,6 +469,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     let consoleSeq = 0;
     let networkSeq = 0;
     let reqCounter = 0;
+    let pageCounter = 0;
     const reqTrack = new WeakMap<object, { id: string; startedMs: number }>();
     const nextReqId = () =>
       `req_${createHash('sha256').update(`${runStartMs}:${++reqCounter}`).digest('hex').slice(0, 24)}`;
@@ -466,11 +478,12 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       if (!targetPage || typeof targetPage.on !== 'function' || attached.has(targetPage)) return;
       attached.add(targetPage);
       entry.livePage = targetPage;
+      const pageId = `page_${++pageCounter}`;
 
       targetPage.on('console', (msg) => {
-        if (entry.consoleLines.length >= MAX_CONSOLE_RECORDS) return;
         const loc = typeof msg.location === 'function' ? msg.location() : undefined;
-        entry.consoleLines.push(
+        pushNewest(
+          entry.consoleLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'console',
@@ -478,7 +491,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: Math.max(0, this.#now() - runStartMs),
             kind: 'console',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: {},
             payload: {
               level: msg.type(),
@@ -486,12 +499,13 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               source: loc?.url ? safePathUrl(loc.url) : 'page',
             },
           }),
+          MAX_CONSOLE_RECORDS,
         );
       });
 
       targetPage.on('pageerror', (err) => {
-        if (entry.consoleLines.length >= MAX_CONSOLE_RECORDS) return;
-        entry.consoleLines.push(
+        pushNewest(
+          entry.consoleLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'console',
@@ -499,7 +513,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: Math.max(0, this.#now() - runStartMs),
             kind: 'console',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: {},
             payload: {
               level: 'error',
@@ -507,15 +521,16 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               source: 'pageerror',
             },
           }),
+          MAX_CONSOLE_RECORDS,
         );
       });
 
       targetPage.on('request', (req) => {
-        if (entry.networkLines.length >= MAX_NETWORK_RECORDS) return;
         const id = nextReqId();
         const monotonicMs = Math.max(0, this.#now() - runStartMs);
         reqTrack.set(req, { id, startedMs: monotonicMs });
-        entry.networkLines.push(
+        pushNewest(
+          entry.networkLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
@@ -523,7 +538,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.request',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(req.url()),
@@ -531,17 +546,18 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               resource_type: req.resourceType(),
             },
           }),
+          MAX_NETWORK_RECORDS,
         );
       });
 
       targetPage.on('response', (res) => {
-        if (entry.networkLines.length >= MAX_NETWORK_RECORDS) return;
         const req = res.request();
         const monotonicMs = Math.max(0, this.#now() - runStartMs);
         const tracked = reqTrack.get(req);
         const id = tracked?.id ?? nextReqId();
         const headers = res.headers();
-        entry.networkLines.push(
+        pushNewest(
+          entry.networkLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
@@ -549,7 +565,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.response',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(res.url()),
@@ -560,15 +576,16 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
             },
           }),
+          MAX_NETWORK_RECORDS,
         );
       });
 
       targetPage.on('requestfailed', (req) => {
-        if (entry.networkLines.length >= MAX_NETWORK_RECORDS) return;
         const monotonicMs = Math.max(0, this.#now() - runStartMs);
         const tracked = reqTrack.get(req);
         const id = tracked?.id ?? nextReqId();
-        entry.networkLines.push(
+        pushNewest(
+          entry.networkLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
@@ -576,7 +593,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.failed',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(req.url()),
@@ -587,6 +604,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
             },
           }),
+          MAX_NETWORK_RECORDS,
         );
       });
     };
@@ -608,8 +626,9 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     let networkKey: string | undefined;
 
     try {
-      await entry.livePublisher?.stop().catch(() => {});
+      await Promise.all([entry.livePublisher?.stop().catch(() => {}), entry.activityPublisher?.stop()]);
       entry.livePublisher = undefined;
+      entry.activityPublisher = undefined;
 
       // Upload host-owned continuous console & network debugger logs.
       const consoleBody = entry.consoleLines.length > 0 ? `${entry.consoleLines.join('\n')}\n` : '';
