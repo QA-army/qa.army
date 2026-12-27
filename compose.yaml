@@ -181,10 +181,11 @@ services:
     # the loopback relay reaches the sample app (apps/worker/healthcheck.mjs).
     healthcheck:
       test: ["CMD", "node", "apps/worker/healthcheck.mjs"]
-      interval: 3s
+      interval: 30s
       timeout: 5s
-      retries: 60
-      start_period: 20s
+      retries: 6
+      start_period: 60s
+      start_interval: 3s
     volumes:
       - worker-scratch:/var/lib/qa-army/scratch
     shm_size: 1gb
