@@ -265,8 +265,13 @@ export class MidsceneDeviceEngine implements Engine {
       });
     }
 
+    const capturePolicy = resolveEffectiveCapturePolicy(job);
+    const hideLiveView = liveViewHiddenFor(capturePolicy);
+    const disableVideo = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const session: FarmSession = await this.#o.farm.prepare(job, previewBuild(job));
-    await publishSessionLiveCapability(this.#o.evidence, job, context, session);
+    if (!hideLiveView) {
+      await publishSessionLiveCapability(this.#o.evidence, job, context, session);
+    }
     const device = session.device;
     const backend = this.#o.backend ?? 'PR preview';
     const attemptStartedMs = Date.now();
@@ -360,25 +365,27 @@ export class MidsceneDeviceEngine implements Engine {
         browser = await launcher.launch({ headless: true });
         browserContext = await browser.newContext({
           viewport: job.viewport ?? { width: 1440, height: 900 },
-          recordVideo: { dir: videoDir, size: { width: 800, height: 450 } },
+          ...(!disableVideo ? { recordVideo: { dir: videoDir, size: { width: 800, height: 450 } } } : {}),
           ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
         });
         page = await browserContext.newPage();
       }
-      livePublisher = await startPageLiveFramePublisher({
-        context: browserContext as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['context'],
-        page: page as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['page'],
-        evidence: this.#o.evidence,
-        teamId: job.teamId,
-        runId: job.runId,
-        attempt: context.attempt ?? 1,
-      });
-      if (!liveViewHiddenFor(resolveEffectiveCapturePolicy(job))) activityPublisher = startLiveActivityPublisher({
-        read: () => ({ console: consoleLines, network: networkLines }),
-        evidence: this.#o.evidence,
-        teamId: job.teamId,
-        runId: job.runId,
-      });
+      if (!hideLiveView) {
+        livePublisher = await startPageLiveFramePublisher({
+          context: browserContext as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['context'],
+          page: page as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['page'],
+          evidence: this.#o.evidence,
+          teamId: job.teamId,
+          runId: job.runId,
+          attempt: context.attempt ?? 1,
+        });
+        activityPublisher = startLiveActivityPublisher({
+          read: () => ({ console: consoleLines, network: networkLines }),
+          evidence: this.#o.evidence,
+          teamId: job.teamId,
+          runId: job.runId,
+        });
+      }
       const attachedPages = new WeakSet<object>();
       const attachPageListeners = (targetPage: Page) => {
         if (!targetPage || typeof targetPage.on !== 'function' || attachedPages.has(targetPage)) return;
@@ -614,7 +621,7 @@ export class MidsceneDeviceEngine implements Engine {
             if (!matched) {
               failureScreenshotName = screenshotName;
               stoppedExecution = true;
-              haltedFailure = judgeReason || title;
+              haltedFailure = judgeReason.trim() || title;
             }
             summary = matched ? title : haltedFailure!;
             activities.push({
@@ -680,10 +687,12 @@ export class MidsceneDeviceEngine implements Engine {
           // evaluated, so the Run is BLOCKED, as MidsceneStepRunner reports it. Only a judged assertion is FAILED.
           status = 'ERROR';
           stoppedExecution = true;
-          // An error with an empty message must still stop the Run: an empty reason would read as PASS below.
-          haltedFailure = reason || `Step ${position} stopped without an error message`;
+          // An error with an empty or whitespace-only message must still stop the Run with words:
+          // an empty reason would read as PASS below, and whitespace would leave the step without a reason.
+          const message = reason.trim() || `Step ${position} stopped without an error message`;
+          haltedFailure = message;
           haltedVerdict = 'BLOCKED';
-          summary = reason;
+          summary = message;
         }
 
         const durationMs = Math.max(0, Date.now() - startedAtMs);
@@ -721,7 +730,9 @@ export class MidsceneDeviceEngine implements Engine {
         browser = undefined;
       }
 
-      await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
+      if (!disableVideo) {
+        await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
+      }
       await uploadDebuggerLogs();
       const stepsDoc: StoredSteps = {
         version: 1,

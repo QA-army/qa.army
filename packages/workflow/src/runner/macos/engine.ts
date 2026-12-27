@@ -36,7 +36,7 @@ export interface MacosHermesEngineOptions {
   }) => Promise<{ verdict?: 'PASS' | 'FAILED' | 'BLOCKED' | 'PASSED'; stepResults?: StepResult[]; modelCalls?: number; telemetry?: Record<string, unknown> }>;
 }
 
-function defaultDesktopStoredSteps(job: RunJob, status: 'PASSED' | 'FAILED' = 'PASSED'): StoredStep[] {
+function defaultDesktopStoredSteps(job: RunJob, status: 'PASSED' | 'FAILED' | 'ERROR' = 'PASSED'): StoredStep[] {
   return job.steps.map((step, index) => ({
     position: index + 1,
     type: step.type === 'assert' ? 'ASSERT' : step.type === 'screenshot' ? 'SCREENSHOT' : 'ACT',
@@ -148,7 +148,23 @@ export class MacosHermesEngine implements Engine {
         });
       }
 
-      const defaultStored = defaultDesktopStoredSteps(job, outcome.verdict === 'FAILED' ? 'FAILED' : 'PASSED');
+      let verdict: TestOutput['result'];
+      if (outcome.verdict === 'PASS' || outcome.verdict === 'PASSED') {
+        verdict = 'PASS';
+      } else if (outcome.verdict === 'FAILED') {
+        verdict = 'FAILED';
+      } else if (outcome.verdict === 'BLOCKED') {
+        verdict = 'BLOCKED';
+      } else {
+        throw new EngineError('MACOS_RUNNER_ERROR', `Unexpected macOS desktop verdict: ${String(outcome.verdict)}`, {
+          stage: 'execute',
+          retryable: false,
+        });
+      }
+
+      const defaultStepStatus: 'PASSED' | 'FAILED' | 'ERROR' =
+        verdict === 'PASS' ? 'PASSED' : verdict === 'FAILED' ? 'FAILED' : 'ERROR';
+      const defaultStored = defaultDesktopStoredSteps(job, defaultStepStatus);
       const stepResults = (outcome.stepResults.length ? outcome.stepResults : toStepResults(defaultStored, null)) as StepResult[];
       for (const stepResult of stepResults) {
         await context.onStepResult(stepResult);
@@ -157,10 +173,15 @@ export class MacosHermesEngine implements Engine {
         facts: farmFacts(session.device, modelCalls, session.network),
       });
 
-      const verdict: TestOutput['result'] = outcome.verdict === 'FAILED' ? 'FAILED' : 'PASS';
+      const description =
+        verdict === 'PASS'
+          ? 'All desktop steps passed.'
+          : verdict === 'FAILED'
+            ? 'One or more desktop assertions failed.'
+            : 'Desktop run was blocked before completing all assertions.';
       const output: TestOutput = {
         featureName: job.testTitle,
-        description: verdict === 'PASS' ? 'All desktop steps passed.' : 'One or more desktop assertions failed.',
+        description,
         result: verdict,
         issues: [],
         screenshots: [],

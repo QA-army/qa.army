@@ -90,9 +90,9 @@ const MAX_GOAL_CHARS = 2000;
 const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
 const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g;
-const POSTHOG_TOKEN_PATTERN = /\bph[cxs]_[A-Za-z0-9_-]{8,}\b/gi;
+const POSTHOG_TOKEN_PATTERN = /\bph[cxs]_[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/gi;
 const VENDOR_KEY_PATTERN = /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16})\b/g;
-const DASH_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
+const DASH_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/g;
 const SENSITIVE_QUERY_PARAM_PATTERN =
   /([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|pwd|auth|code|session|session_id|signature|sig|email)=)[^&\s"'<>]+/gi;
 const SECRET_ASSIGNMENT_PATTERN =

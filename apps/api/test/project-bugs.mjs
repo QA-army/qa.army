@@ -148,4 +148,44 @@ test("Project bugs: Plane intake/state groups, fingerprint dedup, regression reo
 
   // Cross-workspace negative check
   await call(otherUrl, "GET", `/v1/projects/${project.id}/bugs`, 404);
+
+  // Re-ingesting an IGNORED bug (ignore / snooze / mark_duplicate) suppresses duplicates and keeps it IGNORED
+  for (const [idx, action] of ["ignore", "snooze", "mark_duplicate"].entries()) {
+    const ignoredPacket = {
+      ...assertPacket,
+      fingerprint: String(idx + 1).repeat(64),
+      title: `Ignored bug (${action})`,
+    };
+    const [created] = await ingestBugCandidates(store, {
+      workspaceId,
+      projectId: project.id,
+      projectName: project.name,
+      runId: `run_ign_1_${action}`,
+      attempt: 1,
+      testId: "tst_analytics",
+      source: "MAIN_RUN",
+      candidates: [ignoredPacket],
+    });
+    const triaged = await call(baseUrl, "PATCH", `/v1/projects/${project.id}/bugs/${created.id}`, 200, { action });
+    assert.equal(triaged.stateGroup, "IGNORED");
+
+    const [reingested] = await ingestBugCandidates(store, {
+      workspaceId,
+      projectId: project.id,
+      projectName: project.name,
+      runId: `run_ign_2_${action}`,
+      attempt: 1,
+      testId: "tst_analytics",
+      source: "MAIN_RUN",
+      candidates: [ignoredPacket],
+    });
+    assert.equal(reingested.id, created.id);
+    assert.equal(reingested.projectKey, created.projectKey);
+    assert.equal(reingested.stateGroup, "IGNORED");
+    assert.equal(reingested.occurrencesCount, 2);
+  }
+  const allBugs = await call(baseUrl, "GET", `/v1/projects/${project.id}/bugs`, 200);
+  // 2 initial bugs + 3 ignored bugs = 5 total (no duplicates created)
+  assert.equal(allBugs.items.length, 5);
+  assert.equal(allBugs.counts.ignored, 3);
 });

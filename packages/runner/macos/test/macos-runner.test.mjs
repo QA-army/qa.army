@@ -73,6 +73,21 @@ test("runMacosDesktopRun executes e2e/Midscene/Hermes and always runs odr sweep 
   assert.equal(errRun.verdict, "ERROR");
   assert.equal(errRun.closureStatus, "verified");
   assert.equal(swept, 2);
+
+  for (const runner of ["e2e", "midscene", "hermes"]) {
+    const missingVerdict = await runMacosDesktopRun({
+      runId: `run_macos_missing_${runner}`,
+      runner,
+      [`${runner}Executor`]: async () => ({}),
+      sweepFn: async () => {
+        swept += 1;
+        return { closureStatus: "verified", swept: 0, unverified: 0 };
+      },
+    });
+    assert.equal(missingVerdict.verdict, "ERROR");
+    assert.match(missingVerdict.error, /no verdict/i);
+  }
+  assert.equal(swept, 5);
 });
 
 test("detectMacosHost and sweepOdrMacosSessions parse real command outputs cleanly", async () => {

@@ -262,7 +262,7 @@ export function resolveLocalBrowserSlots(
     if (!Number.isFinite(parsed) || parsed < 0) {
       throw new Error(`Invalid QA_ARMY_LOCAL_BROWSER_SLOTS: ${raw}`);
     }
-    return Math.floor(parsed);
+    return Math.max(0, Math.min(50, Math.floor(parsed)));
   }
   if (hasSpilloverPools) {
     return DEFAULT_LOCAL_SLOTS_WITH_SPILLOVER;

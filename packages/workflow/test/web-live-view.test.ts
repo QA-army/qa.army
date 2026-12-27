@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
-import { HybridBrowserFarm } from '../src/devices/hybrid-browser/farm.ts';
+import { HybridBrowserFarm, resolveLocalBrowserSlots } from '../src/devices/hybrid-browser/farm.ts';
 import { previewBuild } from '../src/devices/local-chromium/farm.ts';
 import type { RunJob } from '../src/runs/engine.ts';
 import { screenshotReplayFilter } from '../src/runs/web-viewport.ts';
@@ -378,4 +378,14 @@ test('an attempt nobody could watch says so once, without the storage error text
   clock += 20_000;
   refused.finish();
   assert.match(lines[3]!, /LIVE_VIEW_NO_FRAMES: published=0 refused=1/);
+});
+
+test('resolveLocalBrowserSlots caps QA_ARMY_LOCAL_BROWSER_SLOTS at 50 just like LOCAL_CHROMIUM_CONCURRENCY', () => {
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '0' }, true), 0);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '12' }, true), 12);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '50' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '51' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '500' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { LOCAL_CHROMIUM_CONCURRENCY: '75', QA_ARMY_LOCAL_BROWSER_SLOTS: '4' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { LOCAL_CHROMIUM_CONCURRENCY: '4', QA_ARMY_LOCAL_BROWSER_SLOTS: '99' }, true), 4);
 });

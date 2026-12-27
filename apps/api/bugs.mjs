@@ -132,6 +132,30 @@ export async function ingestBugCandidates(
       continue;
     }
 
+    const ignored = (
+      await db.query(
+        "SELECT * FROM qa_project_bugs WHERE project_id=$1 AND fingerprint=$2 AND state_group='IGNORED' ORDER BY updated_at DESC LIMIT 1",
+        [projectId, packet.fingerprint],
+      )
+    ).rows[0];
+
+    if (ignored) {
+      const updated = (
+        await db.query(
+          `UPDATE qa_project_bugs
+           SET occurrences_count=occurrences_count+1, last_seen_run_id=$2, latest_evidence=$3, pr_number=COALESCE($4,pr_number), updated_at=now()
+           WHERE id=$1 RETURNING *`,
+          [ignored.id, runId, JSON.stringify(packet), prNumber],
+        )
+      ).rows[0];
+      await db.query(
+        `INSERT INTO qa_project_bug_occurrences(id,bug_id,run_id,attempt,pr_number,commit_sha,evidence) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [`bgo_${randomBytes(16).toString("hex")}`, ignored.id, runId, attempt, prNumber, commitSha, JSON.stringify(packet)],
+      );
+      ingested.push(rowToBug(updated));
+      continue;
+    }
+
     const seqRow = (
       await db.query(
         `UPDATE qa_project_bug_counters SET next_seq=next_seq+1 WHERE workspace_id=$1 AND project_id=$2 RETURNING bug_prefix, next_seq-1 AS seq`,
