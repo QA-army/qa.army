@@ -210,7 +210,8 @@
   .screenshot-actions a:hover { border-color: var(--accent-strong); color: var(--text); }
   .screenshot-actions a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
   @media (max-width: 900px) {
-    .screenshot-actions a, .run-evidence-content:not(.is-graph) .screenshot-actions a { min-height: 44px; display: inline-flex; align-items: center; }
+    .screenshot-actions a { min-height: 44px; display: inline-flex; align-items: center; }
+    .run-evidence-content:not(.is-graph) .screenshot-actions a { min-height: 32px; }
     .run-evidence-content:not(.is-graph) .screenshot-actions { padding: 0 8px; }
   }
 </style>

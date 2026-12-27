@@ -395,9 +395,9 @@
     --text: #e5e3de;
     --muted: #a9a9b0;
     /* The stage is dark in both themes, so its notices need the dark palette too. */
-    --qa-error-fg: #ffb4ae;
-    --qa-error-bg: #2c1514;
-    --qa-error-border: #7d3630;
+    --qa-error-fg: #c99b96;
+    --qa-error-bg: #1b1c21;
+    --qa-error-border: #34363e;
     --qa-warn-fg: #f2c166;
     --qa-warn-bg: #2c2112;
     --qa-warn-border: #705121;
