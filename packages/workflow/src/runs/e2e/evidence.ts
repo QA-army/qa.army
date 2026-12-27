@@ -8,6 +8,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import type { RunJob } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import type { LiveActivityLines } from '../live-activity.ts';
 import type { ScreensFile } from '@qa-army-platform/contracts';
 import { SCREENS_INDEX } from '../plain-language.ts';
 import { CONSOLE_FILE, logcatRecords, planTitles, STEPS_FILE, stepTypeOf, type StoredStep, type StoredSteps } from '../steps.ts';
@@ -29,6 +30,8 @@ export const STEP_TELEMETRY_FILE = 'step-telemetry.ndjson';
 export const CONSOLE_NDJSON_FILE = 'console.ndjson';
 /** Browser network debugger records (<output>/network.ndjson). */
 export const NETWORK_NDJSON_FILE = 'network.ndjson';
+/** The newest console and network records while the browser runs (<output>/live-activity.json). Never kept. */
+export const LIVE_ACTIVITY_FILE = 'live-activity.json';
 /** A trace over this is not kept: it is a record beside the verdict, not worth a run's storage. */
 export const AI_TRACE_MAX_BYTES = 20 * 1024 * 1024;
 /** screens.json is cut to this by dropping trees from the end. */
@@ -203,6 +206,27 @@ async function keepStepTelemetry(
   return keepDebuggerNdjson(evidence, job, STEP_TELEMETRY_FILE, file, secrets);
 }
 
+function scrubDebuggerLines(lines: readonly string[], secrets: readonly (string | undefined)[]): string[] {
+  const patterns = scrubPatternsFor(secrets);
+  return lines.map((line) => {
+    try {
+      const parsed: unknown = JSON.parse(line);
+      return JSON.stringify(scrubTelemetryValue(parsed, patterns));
+    } catch {
+      return scrubTelemetryString(line, patterns);
+    }
+  });
+}
+
+/** The newest console and network records the runner has written so far, redacted like the stored logs. */
+export async function readLiveActivity(outDir: string, secrets: readonly (string | undefined)[]): Promise<LiveActivityLines | null> {
+  const raw = await readBoundedText(join(outDir, LIVE_ACTIVITY_FILE));
+  if (raw === null) return null;
+  const { console: consoleRecords, network } = JSON.parse(raw) as { console: unknown[]; network: unknown[] };
+  const lines = (records: unknown[]) => scrubDebuggerLines(records.map((record) => JSON.stringify(record)), secrets);
+  return { console: lines(consoleRecords), network: lines(network) };
+}
+
 async function keepDebuggerNdjson(
   evidence: EvidenceStore,
   job: RunJob,
@@ -213,18 +237,7 @@ async function keepDebuggerNdjson(
   try {
     const raw = await readBoundedText(file);
     if (raw === null) return false;
-    const patterns = scrubPatternsFor(secrets);
-    const lines = raw
-      .split('\n')
-      .filter((line) => line.trim() !== '')
-      .map((line) => {
-        try {
-          const parsed: unknown = JSON.parse(line);
-          return JSON.stringify(scrubTelemetryValue(parsed, patterns));
-        } catch {
-          return scrubTelemetryString(line, patterns);
-        }
-      });
+    const lines = scrubDebuggerLines(raw.split('\n').filter((line) => line.trim() !== ''), secrets);
     const body = lines.length > 0 ? `${lines.join('\n')}\n` : '';
     await evidence.put(job.teamId, job.runId, targetName, new TextEncoder().encode(body), {
       mediaType: 'application/x-ndjson',

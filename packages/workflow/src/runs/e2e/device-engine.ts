@@ -17,10 +17,11 @@ import { buildContains, type CommitGraph, type Containment, type Outcome, Proven
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunBuildPin, type RunJob, type WebPlanCapturePolicy } from '../engine.ts';
 import type { EvidenceStore } from '../evidence.ts';
+import { startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../live-frame.ts';
 import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
 import { CHECK_APIS, DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
-import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
+import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, readLiveActivity, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
 import { readJudgedFrames, readSettledChecks, type SettledCheck, withJudgedFrames } from './judged.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
@@ -795,6 +796,14 @@ export class E2eDeviceEngine implements Engine {
             runId: job.runId,
             attempt: context.attempt ?? 1,
           });
+      const activityPublisher = hideLiveView
+        ? { stop: async () => {} }
+        : startLiveActivityPublisher({
+            read: () => readLiveActivity(outDir, secrets),
+            evidence: this.#o.evidence,
+            teamId: job.teamId,
+            runId: job.runId,
+          });
       let exit: number;
       try {
         exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
@@ -830,7 +839,7 @@ export class E2eDeviceEngine implements Engine {
           },
         });
       } finally {
-        await liveForwarder.stop().catch(() => {});
+        await Promise.all([liveForwarder.stop().catch(() => {}), activityPublisher.stop()]);
       }
       if (context.signal.aborted) throw new EngineError('CANCELLED', 'The run was cancelled', { stage: 'execute' });
       // The watchdog interrupted a child that had stopped making progress: the run's failure, retried.
