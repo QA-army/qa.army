@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS qa_runs (
 );
 -- A completed adapter outcome survives worker interruption before receipt finalization.
 ALTER TABLE qa_runs ADD COLUMN IF NOT EXISTS outcome jsonb;
+CREATE INDEX IF NOT EXISTS qa_runs_project_created_idx
+  ON qa_runs (workspace_id, project_id, (snapshot->>'createdAt') DESC, run_id ASC);
+CREATE INDEX IF NOT EXISTS qa_runs_project_test_created_idx
+  ON qa_runs (workspace_id, project_id, (snapshot->'admission'->>'testId'), (snapshot->>'createdAt') DESC, run_id ASC);
 CREATE TABLE IF NOT EXISTS qa_events (
   run_id text REFERENCES qa_runs(run_id),
   sequence bigint NOT NULL CHECK (sequence > 0),

@@ -55,6 +55,121 @@ function runScope(p) { return [...scopeOf(p), p.runId]; }
 const belongs = "workspace_id=$1 AND project_id=$2";
 const scopedRun = belongs + " AND run_id=$3";
 
+function parseBeforeCursor(before) {
+  const sep = before.lastIndexOf("|");
+  return [before.slice(0, sep), before.slice(sep + 1)];
+}
+
+function buildRunQuery(p, summary) {
+  const params = [...scopeOf(p)];
+  const addParam = (value) => {
+    params.push(value);
+    return "$" + params.length;
+  };
+  const latestPerTest = p.latestPerTest === "true" && !p.idempotencyKey;
+  if (latestPerTest) {
+    let testFilter = "";
+    if (p.testId) {
+      testFilter = " AND id=" + addParam(p.testId);
+    }
+    let outerWhere = "";
+    if (p.before) {
+      const [createdAt, runId] = parseBeforeCursor(p.before);
+      const cParam = addParam(createdAt);
+      const rParam = addParam(runId);
+      outerWhere = summary
+        ? ` WHERE s."createdAt"<=${cParam} AND (s."createdAt"<${cParam} OR r.run_id>${rParam})`
+        : ` WHERE (r.snapshot->>'createdAt')<=${cParam} AND ((r.snapshot->>'createdAt')<${cParam} OR r.run_id>${rParam})`;
+    }
+    let tail = summary
+      ? ` ORDER BY s."createdAt" DESC, r.run_id ASC`
+      : ` ORDER BY (r.snapshot->>'createdAt') DESC, r.run_id ASC`;
+    if (p.limit !== undefined) tail += " LIMIT " + addParam(p.limit);
+    if (p.offset !== undefined) tail += " OFFSET " + addParam(p.offset);
+    if (!summary) {
+      return {
+        sql: `SELECT r.snapshot
+          FROM (SELECT DISTINCT id AS test_id FROM qa_tests WHERE workspace_id=$1 AND project_id=$2${testFilter}) t
+          JOIN LATERAL (
+            SELECT run_id, snapshot FROM qa_runs
+            WHERE workspace_id=$1 AND project_id=$2 AND (snapshot->'admission'->>'testId')=t.test_id
+            ORDER BY (snapshot->>'createdAt') DESC, run_id ASC
+            LIMIT 1
+          ) r ON true${outerWhere}${tail}`,
+        params,
+      };
+    }
+    return {
+      sql: `SELECT
+          r.run_id,
+          t.test_id,
+          (s.admission->>'testRevision')::bigint AS test_revision,
+          s.state,
+          s."createdAt" AS created_at,
+          s."updatedAt" AS updated_at,
+          s.admission->'candidate' AS candidate,
+          jsonb_array_length(s.steps)::int AS total_steps,
+          (SELECT count(*)::int FROM jsonb_array_elements(s.steps) el WHERE el->>'status' IN ('passed','failed','error')) AS reported_steps
+        FROM (SELECT DISTINCT id AS test_id FROM qa_tests WHERE workspace_id=$1 AND project_id=$2${testFilter}) t
+        JOIN LATERAL (
+          SELECT run_id, snapshot FROM qa_runs
+          WHERE workspace_id=$1 AND project_id=$2 AND (snapshot->'admission'->>'testId')=t.test_id
+          ORDER BY (snapshot->>'createdAt') DESC, run_id ASC
+          LIMIT 1
+        ) r ON true
+        CROSS JOIN LATERAL jsonb_to_record(r.snapshot) AS s(
+          admission jsonb,
+          state text,
+          "createdAt" text,
+          "updatedAt" text,
+          steps jsonb
+        )${outerWhere}${tail}`,
+      params,
+    };
+  }
+
+  const clauses = [belongs];
+  if (p.idempotencyKey) clauses.push("idempotency_key=" + addParam(p.idempotencyKey));
+  if (p.testId) clauses.push("(snapshot->'admission'->>'testId')=" + addParam(p.testId));
+  if (p.before) {
+    const [createdAt, runId] = parseBeforeCursor(p.before);
+    const cParam = addParam(createdAt);
+    const rParam = addParam(runId);
+    clauses.push(`(snapshot->>'createdAt')<=${cParam} AND ((snapshot->>'createdAt')<${cParam} OR run_id>${rParam})`);
+  }
+  let innerTail = " ORDER BY (snapshot->>'createdAt') DESC, run_id ASC";
+  if (p.limit !== undefined) innerTail += " LIMIT " + addParam(p.limit);
+  if (p.offset !== undefined) innerTail += " OFFSET " + addParam(p.offset);
+  const where = clauses.join(" AND ");
+  if (!summary) {
+    return { sql: `SELECT snapshot FROM qa_runs WHERE ${where}${innerTail}`, params };
+  }
+  return {
+    sql: `SELECT
+        r.run_id,
+        s.admission->>'testId' AS test_id,
+        (s.admission->>'testRevision')::bigint AS test_revision,
+        s.state,
+        s."createdAt" AS created_at,
+        s."updatedAt" AS updated_at,
+        s.admission->'candidate' AS candidate,
+        jsonb_array_length(s.steps)::int AS total_steps,
+        (SELECT count(*)::int FROM jsonb_array_elements(s.steps) el WHERE el->>'status' IN ('passed','failed','error')) AS reported_steps
+      FROM (
+        SELECT run_id, snapshot FROM qa_runs WHERE ${where}${innerTail}
+      ) r
+      CROSS JOIN LATERAL jsonb_to_record(r.snapshot) AS s(
+        admission jsonb,
+        state text,
+        "createdAt" text,
+        "updatedAt" text,
+        steps jsonb
+      )
+      ORDER BY s."createdAt" DESC, r.run_id ASC`,
+    params,
+  };
+}
+
 async function workspace(db, p, lock = false) {
   const row = await first(db, "SELECT document FROM qa_workspaces WHERE id=$1" + (lock ? " FOR UPDATE" : ""), [p.workspaceId]);
   if (!row) throw notFound();
@@ -613,7 +728,25 @@ export function operations(store, workspaceId, env) {
     },
     async listRuns(p) {
       await project(store, p);
-      return (await store.query("SELECT snapshot FROM qa_runs WHERE " + belongs + " AND ($3::text IS NULL OR idempotency_key=$3) ORDER BY snapshot->>'createdAt' DESC,run_id", [...scopeOf(p), p.idempotencyKey ?? null])).rows.map((r) => r.snapshot);
+      const { sql, params } = buildRunQuery(p, false);
+      return (await store.query(sql, params)).rows.map((r) => r.snapshot);
+    },
+    async listRunSummaries(p) {
+      await project(store, p);
+      const { sql, params } = buildRunQuery(p, true);
+      return (await store.query(sql, params)).rows.map((r) => ({
+        workspaceId: p.workspaceId,
+        projectId: p.projectId,
+        runId: r.run_id,
+        testId: r.test_id,
+        testRevision: Number(r.test_revision),
+        state: r.state,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        candidate: r.candidate,
+        reportedSteps: Number(r.reported_steps),
+        totalSteps: Number(r.total_steps),
+      }));
     },
     admitRun: (p, body) => store.transaction((tx) => admit(tx, p, body, engines)),
     getRun: async (p) => (await getRun(store, p)).snapshot,

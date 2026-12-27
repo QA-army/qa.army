@@ -76,10 +76,13 @@ function readParams(route, match, op, search) {
     }
     const schema = resolveSchema(p.schema);
     if (schema.type === "integer") {
-      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < schema.minimum) {
+      const numeric = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(numeric) ||
+          (schema.minimum !== undefined && numeric < schema.minimum) ||
+          (schema.maximum !== undefined && numeric > schema.maximum)) {
         throw new Problem(400, "invalid_parameter", "Invalid integer parameter.");
       }
-      params[p.name] = Number(value);
+      params[p.name] = numeric;
     } else if (Array.isArray(schema.enum)) {
       if (!schema.enum.includes(value)) throw new Problem(400, "invalid_parameter", "Invalid enum parameter.");
       params[p.name] = value;

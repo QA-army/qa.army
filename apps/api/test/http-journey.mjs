@@ -146,6 +146,29 @@ test("HTTP journey binds one admission to its scoped evidence, context and cance
   assert.deepEqual(await request("GET", checkpointPath + "/events?after=" + before.lastSequence, 200), []);
   const observed = await store.query("SELECT cancel_requested,outcome FROM qa_runs WHERE run_id=$1", [another.runId]);
   assert.deepEqual(observed.rows[0], { cancel_requested: false, outcome: checkpoint });
+  // Paginated Runs, slim Run summaries, latestPerTest, and parameter validation.
+  const allRuns = await request("GET", base + "/runs", 200);
+  assert.equal(allRuns.length, 2);
+  const firstPage = await request("GET", base + "/runs?limit=1", 200);
+  assert.deepEqual(firstPage, [allRuns[0]]);
+  const cursor = encodeURIComponent(firstPage[0].createdAt + "|" + firstPage[0].runId);
+  assert.deepEqual(await request("GET", base + "/runs?limit=1&before=" + cursor, 200), [allRuns[1]]);
+  assert.deepEqual(await request("GET", base + "/runs?limit=1&offset=1", 200), [allRuns[1]]);
+  assert.deepEqual(await request("GET", base + "/runs?testId=" + saved.id, 200), allRuns);
+  assert.deepEqual(await request("GET", base + "/runs?testId=missing-test", 200), []);
+  assert.deepEqual(await request("GET", base + "/runs?latestPerTest=true", 200), [allRuns[0]]);
+  const summaries = await request("GET", base + "/runs/summaries?limit=1", 200);
+  assert.deepEqual(summaries, [{
+    workspaceId, projectId: project.id, runId: allRuns[0].runId,
+    testId: saved.id, testRevision: 1, state: allRuns[0].state,
+    createdAt: allRuns[0].createdAt, updatedAt: allRuns[0].updatedAt,
+    candidate: allRuns[0].admission.candidate, reportedSteps: 0, totalSteps: 1,
+  }]);
+  assert.deepEqual(await request("GET", base + "/runs/summaries?latestPerTest=true", 200), summaries);
+  await request("GET", base + "/runs?limit=0", 400);
+  await request("GET", base + "/runs?limit=501", 400);
+  await request("GET", base + "/runs/summaries?before=bad", 400);
+  await other("GET", base + "/runs/summaries", 404);
   await request("GET", run + "/events?after=-1", 400);
   await request("GET", run + "/events?after=1&after=2", 400);
   // These generated 16x16 media fixtures exercise playback transport independently of the recorder.

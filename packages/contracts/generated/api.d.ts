@@ -213,6 +213,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspaceId}/projects/{projectId}/runs/summaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listRunSummaries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspaceId}/projects/{projectId}/runs/{runId}": {
         parameters: {
             query?: never;
@@ -846,6 +862,22 @@ export interface components {
             /** @description Exact immutable Memory documents supplied when this worker claimed the Run. Older Runs may omit this record. */
             suppliedMemory?: components["schemas"]["Memory"][];
             handoff?: components["schemas"]["RunHandoffReceipt"];
+        };
+        RunSummary: {
+            workspaceId: string;
+            projectId: string;
+            runId: string;
+            testId: string;
+            testRevision: number;
+            /** @enum {string} */
+            state: "queued" | "running" | "passed" | "failed" | "error" | "cancelled" | "unknown";
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            candidate: components["schemas"]["Candidate"];
+            reportedSteps: number;
+            totalSteps: number;
         };
         RunEvent: {
             workspaceId: string;
@@ -1744,6 +1776,11 @@ export interface operations {
         parameters: {
             query?: {
                 idempotencyKey?: string;
+                testId?: string;
+                limit?: number;
+                offset?: number;
+                before?: string;
+                latestPerTest?: "true" | "false";
             };
             header?: never;
             path: {
@@ -1797,6 +1834,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listRunSummaries: {
+        parameters: {
+            query?: {
+                testId?: string;
+                limit?: number;
+                offset?: number;
+                before?: string;
+                latestPerTest?: "true" | "false";
+            };
+            header?: never;
+            path: {
+                workspaceId: string;
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunSummary"][];
                 };
             };
             /** @description Request failed */
