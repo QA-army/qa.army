@@ -69,7 +69,7 @@ const PAGES = {
   "/short": `${text("Basket", "Adding…")}<p id="short"></p><div style="height:2600px"></div><script>setTimeout(async () => { await fetch("/shown?short"); short.textContent = "Added to your basket."; setTimeout(async () => { await fetch("/gone?short"); short.textContent = ""; }, 3500); }, 12000)</script>`,
   // Its prices are just below the screen, and tell when they are scrolled into view.
   "/near": `${text("Plans", "Pick one.")}<div style="height:1000px"></div><h2>Prices</h2><p>$39 a month.</p><div style="height:900px"></div><script>addEventListener("scroll", () => fetch(scrollY > 40 ? "/shown?near" : "/gone?near"))</script>`,
-  "/heavy": `${text("Invoice", "Preparing…")}<p id="heavy"></p>${Array.from({ length: 40 }, (_, k) => `<div style="position:absolute;left:${k * 9}px;top:${200 + k * 4}px;width:900px;height:700px;filter:blur(40px) saturate(2);mix-blend-mode:multiply;background:conic-gradient(red,blue,lime,red)"></div>`).join("")}<div style="height:2600px"></div><script>addEventListener("scroll", () => fetch("/moved?scroll")); setTimeout(async () => { await fetch("/shown?heavy"); heavy.textContent = "Your invoice is ready."; }, 20000)</script>`,
+  "/heavy": `${text("Invoice", "Preparing…")}<p id="heavy"></p>${Array.from({ length: 40 }, (_, k) => `<div style="position:absolute;left:${k * 9}px;top:${200 + k * 4}px;width:900px;height:700px;filter:blur(40px) saturate(2);mix-blend-mode:multiply;background:conic-gradient(red,blue,lime,red)"></div>`).join("")}<div style="height:2600px"></div><script>addEventListener("scroll", () => fetch("/moved?scroll")); fetch("/when?text-heavy").then(() => setTimeout(async () => { await fetch("/shown?heavy"); heavy.textContent = "Your invoice is ready."; }, 15000))</script>`,
   "/error": text("500 Internal Server Error", "Something went wrong on our side."),
 };
 // Every page has a color of its own, so that a picture can be matched with the address it was sent with.
@@ -375,12 +375,18 @@ try {
     form: ["/form1", { title: "Press Next", selector: "#next" }],
     beside: ["/plan2", { title: "Press Next", selector: "#box" }],
   };
-  const waits = Promise.all([runCheck("belowSoon", ["/long"], patient), ...(live ? [] : ["late", "toast", "later", "heavy", "short", "quick", "during", "stale", "partial", "near"].map((name) => runCheck(name, [`/${name}`], patient)))]);
   const freezes = live ? null : trailOfFrozenPage();
   const r = {};
   const whole = live ? {} : Object.fromEntries(["pages", "brokenPages", "unseen"].map((name) => [name, wholeJourney(name, plan[name])]));
   const names = Object.keys(plan);
   await Promise.all(Array.from({ length: 3 }, async () => { for (let name; (name = names.shift()); ) r[name] = await runCheck(name, plan[name]); }));
+  const frozen = await freezes;
+  await Promise.all(Object.values(whole));
+  // These depend on what a page shows when. They run by themselves and four at a time: with a dozen browsers on the four
+  // cores of the CI machine, a message is gone before the browser has drawn it.
+  const timed = ["stale", "partial", "near", "heavy", "later", "toast", "late", "short", "quick", "during"].filter(() => !live);
+  timed.push("belowSoon");
+  await Promise.all(Array.from({ length: 4 }, async () => { for (let name; (name = timed.shift()); ) r[name] = await runCheck(name, [name === "belowSoon" ? "/long" : `/${name}`], patient); }));
 
   check(r.pages.status === "PASSED", `a check about two pages passes on the screens of both ${got(r.pages)}`);
   check(r.brokenPages.status === "FAILED" && r.brokenPages.failureCode === "ASSERTION_FAILED", `an error on the page in between still fails it ${got(r.brokenPages)}`);
@@ -399,7 +405,7 @@ try {
   check(r.form.status === "FAILED" && r.form.failureCode === "ASSERTION_FAILED", `and so is one that only loads the page again ${got(r.form)}`);
   check(undecided(r.missed), `a press that missed the button is not held against the site ${got(r.missed)}`);
   check(undecided(r.beside), `nor is a press beside it, on the box around it ${got(r.beside)}`);
-  const [soon, late, toast, later, heavy, short, quick, during, stale, partial, near] = await waits;
+  const { belowSoon: soon, late, toast, later, heavy, short, quick, during, stale, partial, near } = r;
   check(soon.status === "PASSED" && soon.durationMs < 30_000, `what is further down a page that has loaded is found without the full wait (${Math.round(soon.durationMs / 1_000)} s) ${got(soon)}`);
   check([r.pages, r.below, soon].every((x) => x.assertions.every((s) => s === "PASSED")), "a check that passed leaves no failed row");
   if (!live) {
@@ -415,7 +421,6 @@ check(looks.toast?.screens.length > 1, "and that look was made");
     check(near.status === "FAILED" && looks.near && near.durationMs > 40_000, `what is only in view while the page is scrolled for the look is not taken for in view, nor failed sooner (${Math.round(near.durationMs / 1_000)} s) ${got(near)}`);
     check(heavy.status === "PASSED", `a page that is slow to draw is waited for as long as before (${Math.round(heavy.durationMs / 1_000)} s) ${got(heavy)}`);
     check(asked.heavy === 1 && !looks.heavy && !onPage.has("scroll"), "and is not scrolled while its text does not have what the check asks for");
-    const frozen = await freezes;
     check(frozen.stop < 20_000 && frozen.start < 20_000, `a page that stops answering does not hold up the step (${frozen.stop} ms, ${frozen.start} ms)`);
     check(undecided(r.unproven), `"fails" that names no screen is not FAILED ${got(r.unproven)}`);
     check(undecided(r.loading), `something missing from an earlier screen alone is not FAILED ${got(r.loading)}`);
