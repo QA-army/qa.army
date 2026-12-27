@@ -43,6 +43,7 @@ services:
       timeout: 3s
       retries: 40
       start_period: 10s
+      start_interval: 500ms
     restart: unless-stopped
     logging: *logging
 
@@ -80,6 +81,8 @@ services:
       DBNAME: temporal
       VISIBILITY_DBNAME: temporal_visibility
       BIND_ON_IP: 0.0.0.0
+      # Single-node Compose: keep cluster_membership stable across container restarts/IP changes.
+      TEMPORAL_BROADCAST_ADDRESS: "127.0.0.1"
       TEMPORAL_VERSION_CHECK_DISABLED: "true"
     configs:
       - source: temporal-dynamic-config
@@ -90,6 +93,7 @@ services:
       timeout: 3s
       retries: 60
       start_period: 10s
+      start_interval: 500ms
     restart: unless-stopped
     logging: *logging
 
@@ -153,6 +157,7 @@ services:
       timeout: 3s
       retries: 40
       start_period: 5s
+      start_interval: 500ms
     restart: unless-stopped
     logging: *logging
 
@@ -185,7 +190,7 @@ services:
       timeout: 5s
       retries: 6
       start_period: 60s
-      start_interval: 3s
+      start_interval: 1s
     volumes:
       - worker-scratch:/var/lib/qa-army/scratch
     shm_size: 1gb
@@ -213,6 +218,8 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 5s
+      start_interval: 500ms
     restart: unless-stopped
     logging: *logging
 

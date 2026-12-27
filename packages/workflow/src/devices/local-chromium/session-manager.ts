@@ -21,6 +21,7 @@ import {
 import { chromium, type Browser, type BrowserContext, type Page } from '@qa-army/runner/midscene';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
 import { type EvidenceStore, redactLogLine } from '../../runs/evidence.ts';
+import { liveViewHiddenFor, resolveEffectiveCapturePolicy } from '../../runs/e2e/device-engine.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../../runs/e2e/evidence.ts';
 import { pushNewest, startLiveActivityPublisher } from '../../runs/live-activity.ts';
 import { startPageLiveFramePublisher } from '../../runs/live-frame.ts';
@@ -196,11 +197,13 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
         }
       : undefined;
 
-    const disableVideo = input.disableVideo ?? job.capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
+    const capturePolicy = resolveEffectiveCapturePolicy(job);
+    const hideByPolicy = liveViewHiddenFor(capturePolicy);
+    const disableVideo = input.disableVideo ?? capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const hideLiveView =
       input.hideLiveView ??
-      // Same rule as the device engine: only a Run with no video hides Live View.
-      job.capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
+      // Same rule as the device engine: only a Run with no video (explicit or via verify_link) hides Live View.
+      hideByPolicy;
 
     const sessionId = `sess_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
     const attemptId = input.attemptId ?? sessionId;

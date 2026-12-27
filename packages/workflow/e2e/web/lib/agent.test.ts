@@ -276,10 +276,17 @@ test('applyAnthropicPromptCacheControl never exceeds Anthropic\'s four breakpoin
 
 test('visionFor reads the page for a claim about a whole set, which one screenshot may not hold', () => {
   assert.equal(visionFor({ type: 'assert', title: 'The page lists Free, Hobby, Startup, Boost and Enterprise' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The page lists Free, Hobby and Startup' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The page lists Free, Hobby or Startup' }), true);
+  assert.equal(visionFor({ type: 'assert', title: 'The page lists Free, Hobby, and Startup' }), true);
   assert.equal(visionFor({ type: 'assert', title: 'All five plans are shown' }), true);
   assert.equal(visionFor({ type: 'assert', title: 'Every pricing plan has a Start button' }), true);
   assert.equal(visionFor({ type: 'assert', title: 'Five plans are listed on the pricing page' }), true);
   assert.equal(visionFor({ type: 'assert', title: 'The Hobby plan shows $39/mo' }), 'only');
+  assert.equal(visionFor({ type: 'assert', title: 'The price is $1,000 and includes support' }), 'only');
+  assert.equal(visionFor({ type: 'assert', title: 'The heading is visible, and the CTA is visible' }), 'only');
+  assert.equal(visionFor({ type: 'assert', title: 'Free and Hobby plans are visible' }), 'only');
   assert.equal(visionFor({ type: 'assert', title: 'Pricing heading is visible' }), 'only');
   assert.equal(visionFor({ type: 'act', title: 'Click Free, Hobby, Startup and Boost tabs' }), 'only');
+  assert.equal(visionFor({ type: 'act', title: 'Click Free, Hobby and Startup tabs' }), 'only');
 });

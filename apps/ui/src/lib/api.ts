@@ -120,8 +120,8 @@ export const api = {
         ? `/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`
         : `/v1/workspaces/${seg(account.workspaceId)}/test-accounts/${seg(account.id)}`,
       { method: "DELETE" }),
-  listTestGroups: (workspaceId: string, projectId: string) => request<TestGroup[]>(
-    `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`),
+  listTestGroups: (workspaceId: string, projectId: string, signal?: AbortSignal) => request<TestGroup[]>(
+    `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`, {}, signal),
   saveTestGroup: (project: Project, id: string, body: Schemas["TestGroupInput"]) => request<TestGroup>(
     `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/test-groups/${seg(id)}`, { method: "PUT", body: JSON.stringify(body) }),
   assignTestGroup: (project: Project, testId: string, groupId: string, previousGroupId: string, previousRevision: number) => request<Schemas["TestGroupAssignment"]>(
@@ -130,6 +130,9 @@ export const api = {
   listTests: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests`, {}, signal),
+  getTestVersion: (workspaceId: string, projectId: string, testId: string, revision: number, signal?: AbortSignal) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests/{testId}/versions/{revision}", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests/${seg(testId)}/versions/${revision}`, {}, signal),
   saveMemory: (memory: Memory) => request<Memory>(
     memory.projectId
       ? `/v1/workspaces/${seg(memory.workspaceId)}/projects/${seg(memory.projectId)}/memory/${seg(memory.id)}/versions/${memory.revision}`

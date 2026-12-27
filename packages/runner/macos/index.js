@@ -203,6 +203,15 @@ export async function runMacosDesktopRun({
   let telemetry = {};
   let sweepResult = { closureStatus: "failed", swept: 0, unverified: 1 };
 
+  const readExecutorVerdict = (res) => {
+    const raw = typeof res?.verdict === "string" ? res.verdict.trim() : "";
+    if (!raw) {
+      executionError = new RunnerError("macOS desktop executor returned no verdict.");
+      return "ERROR";
+    }
+    return raw;
+  };
+
   try {
     signal?.throwIfAborted();
     if (runner === "e2e") {
@@ -210,7 +219,7 @@ export async function runMacosDesktopRun({
         throw new RunnerError("e2eExecutor is required for macOS e2e runs.");
       }
       const res = await e2eExecutor({ runId, target: resolvedTarget, steps, signal });
-      verdict = res?.verdict ?? "PASSED";
+      verdict = readExecutorVerdict(res);
       stepResults = Array.isArray(res?.stepResults) ? res.stepResults : [];
       telemetry = res?.telemetry ?? {};
     } else if (runner === "midscene") {
@@ -218,7 +227,7 @@ export async function runMacosDesktopRun({
         throw new RunnerError("midsceneExecutor is required for macOS Midscene runs.");
       }
       const res = await midsceneExecutor({ runId, target: resolvedTarget, steps, signal });
-      verdict = res?.verdict ?? "PASSED";
+      verdict = readExecutorVerdict(res);
       stepResults = Array.isArray(res?.stepResults) ? res.stepResults : [];
       telemetry = res?.telemetry ?? {};
     } else {
@@ -226,7 +235,7 @@ export async function runMacosDesktopRun({
         throw new RunnerError("hermesExecutor is required for macOS Hermes runs.");
       }
       const res = await hermesExecutor({ runId, target: resolvedTarget, steps, signal });
-      verdict = res?.verdict ?? "PASSED";
+      verdict = readExecutorVerdict(res);
       stepResults = Array.isArray(res?.stepResults) ? res.stepResults : [];
       telemetry = res?.telemetry ?? {};
     }

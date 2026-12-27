@@ -43,6 +43,30 @@ test('scrubPostHogExcerpt strips emails, bearer tokens, JWTs, PostHog keys, and 
   assert.ok(!scrubbed.includes('[REDACTED_KEY]'));
 });
 
+test('scrubPostHogExcerpt redacts base64url sk- and PostHog tokens ending in a trailing hyphen', () => {
+  const trailingTokens = [
+    'sk--_0_00a0_-A-',
+    'sk-proj-abc123456789-',
+    'sk-ant-api03-abcdefghijk-',
+    'phc_abcdefgh-',
+    'phx_12345678-',
+    'phs_AbCdEfGh-',
+  ];
+  for (const token of trailingTokens) {
+    const midSentence = scrubPostHogExcerpt(`Request failed with ${token} on /checkout`);
+    assert.ok(!midSentence.includes(token), `mid-sentence leaked ${token}: ${midSentence}`);
+    assert.match(midSentence, /\[redacted-token\]/);
+
+    const atEnd = scrubPostHogExcerpt(`token=${token}`);
+    assert.ok(!atEnd.includes(token), `end-of-string leaked ${token}: ${atEnd}`);
+    assert.match(atEnd, /\[redacted-token\]|\[redacted\]/);
+
+    const beforePunct = scrubPostHogExcerpt(`(${token}), retry`);
+    assert.ok(!beforePunct.includes(token), `before-punctuation leaked ${token}: ${beforePunct}`);
+    assert.equal(beforePunct, '([redacted-token]), retry');
+  }
+});
+
 test('normalizePostHogErrorIssue handles Error Tracking issues and $exception events deterministically', () => {
   const issue = normalizePostHogErrorIssue({
     id: 'err_issue_123',

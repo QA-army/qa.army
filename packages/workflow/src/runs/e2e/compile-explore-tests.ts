@@ -94,7 +94,7 @@ function routeDisplayName(route: string): string {
 }
 
 const INCONCLUSIVE_SUMMARY =
-  /\b(?:could\s+not\s+(?:confirm|verify|determine)|unable\s+to\s+(?:confirm|verify)|cannot\s+(?:confirm|verify)|inconclusive|blank\s+space|stray\s+dots|did\s+not\s+render|failed\s+to\s+(?:render|load)|not\s+visible|missing\s+from\s+(?:screen|page))\b/i;
+  /\b(?:could\s+not\s+(?:confirm|verify|determine)|unable\s+to\s+(?:confirm|verify)|cannot\s+(?:confirm|verify)|inconclusive|blank\s+space|stray\s+dots|did\s+not\s+render|failed\s+to\s+(?:render|load)|not\s+visible|missing\s+from\s+(?:(?:the|this|a)\s+)?(?:screen|page))\b/i;
 
 function trimAssertionCleanly(text: string, maxChars = 220): string {
   const normalized = text.replace(/\s+/g, ' ').trim();
