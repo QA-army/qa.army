@@ -153,3 +153,79 @@ test('MacosHermesEngine routes e2e/Midscene/Hermes and sweeps on pass and error'
   );
   assert.ok(sweeps.includes('run_mac_missing_exec'));
 });
+
+test('MacosHermesEngine passes only on explicit PASS/PASSED and never turns BLOCKED or missing verdicts into PASS', async () => {
+  const sweeps = [];
+  const farm = new MacosDesktopFarm({
+    workDir: '/tmp/qa-macos-verdicts',
+    allowHostPlatformMismatch: true,
+    detectHost: async () => ({
+      platform: 'darwin',
+      arch: 'arm64',
+      appleSilicon: true,
+      macosVersion: '15.4',
+      hermesAvailable: true,
+      hermesVersion: '0.21.1',
+      odrAvailable: true,
+      probeDurationMs: 1,
+    }),
+    sweepOdr: async ({ runId }) => {
+      sweeps.push(runId);
+      return { closureStatus: 'verified', swept: 0, unverified: 0 };
+    },
+  });
+
+  const baseJob = (runId, runner) => ({
+    runId,
+    teamId: 'wsp_1',
+    projectId: 'prj_1',
+    testId: 'tst_1',
+    testTitle: 'Mac verdict check',
+    steps: [{ id: 'stp_1', type: 'act', title: 'Open app', instruction: 'Open app', disabled: false }],
+    platform: 'desktop',
+    deviceModel: 'desktop-macos-arm64',
+    executionMode: 'fast',
+    targetUrl: null,
+    runner,
+    desktopTarget: { profileId: 'desktop-macos-arm64' },
+  });
+
+  for (const runner of ['e2e', 'midscene', 'hermes']) {
+    const blockedEngine = new MacosHermesEngine({
+      farm,
+      workDir: '/tmp/qa-macos-verdicts',
+      [`${runner}Executor`]: async () => ({ verdict: 'BLOCKED' }),
+    });
+    const blockedRes = await blockedEngine.execute(baseJob(`run_blocked_${runner}`, runner), {
+      signal: new AbortController().signal,
+      onStepResult: async () => {},
+    });
+    assert.equal(blockedRes.output.result, 'BLOCKED');
+    assert.ok(sweeps.includes(`run_blocked_${runner}`));
+
+    const missingEngine = new MacosHermesEngine({
+      farm,
+      workDir: '/tmp/qa-macos-verdicts',
+      [`${runner}Executor`]: async () => ({}),
+    });
+    await assert.rejects(
+      missingEngine.execute(baseJob(`run_missing_${runner}`, runner), {
+        signal: new AbortController().signal,
+        onStepResult: async () => {},
+      }),
+      (err) => err.code === 'MACOS_RUNNER_ERROR',
+    );
+    assert.ok(sweeps.includes(`run_missing_${runner}`));
+
+    const passedEngine = new MacosHermesEngine({
+      farm,
+      workDir: '/tmp/qa-macos-verdicts',
+      [`${runner}Executor`]: async () => ({ verdict: 'PASSED' }),
+    });
+    const passedRes = await passedEngine.execute(baseJob(`run_passed_${runner}`, runner), {
+      signal: new AbortController().signal,
+      onStepResult: async () => {},
+    });
+    assert.equal(passedRes.output.result, 'PASS');
+  }
+});
