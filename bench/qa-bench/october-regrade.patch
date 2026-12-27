@@ -1,0 +1,43 @@
+diff --git a/src/evals/grading.ts b/src/evals/grading.ts
+index 72754b8..5a6a2df 100644
+--- a/src/evals/grading.ts
++++ b/src/evals/grading.ts
+@@ -53,6 +53,8 @@ const RUNNERS: Record<Agent, BenchmarkAgent> = {
+     name: "claude-agent-browser",
+     reportDirectory: "claude-agent-browser",
+   },
++  // QA.army saves report.json and cost.json in the Codex runner's format.
++  "qa-army": { ...codexRunner, name: "qa-army", reportDirectory: "qa-army" },
+ };
+ 
+ export async function gradeFixture(
+diff --git a/src/evals/scores.ts b/src/evals/scores.ts
+index 2343a3d..19df37f 100644
+--- a/src/evals/scores.ts
++++ b/src/evals/scores.ts
+@@ -11,6 +11,8 @@ export const AgentSchema = z.enum([
+   "claude-playwright-mcp",
+   "codex-agent-browser",
+   "claude-agent-browser",
++  // QA.army runs on the current harness (bench/qa-bench in QA-army/qa.army); this commit only regrades its saved reports.
++  "qa-army",
+ ]);
+ export type Agent = z.infer<typeof AgentSchema>;
+ export const AGENTS = AgentSchema.options;
+diff --git a/src/tasks/full-app/main.ts b/src/tasks/full-app/main.ts
+index 5462c71..c8d4cb2 100644
+--- a/src/tasks/full-app/main.ts
++++ b/src/tasks/full-app/main.ts
+@@ -44,7 +44,11 @@ export async function runFullAppEval(options: FullAppOptions): Promise<void> {
+           "agent-browser",
+           options.claudeModel,
+         ),
+-      }[agent],
++        "qa-army": undefined as never,
++      }[agent] ??
++        (() => {
++          throw new Error("qa-army runs on the current harness; use --grade-only here to regrade its saved reports.");
++        })(),
+       options,
+       runId,
+       fixtures,

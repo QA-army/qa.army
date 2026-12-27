@@ -40,7 +40,9 @@
     "pr:test": "node apps/cli/pr-diff.mjs",
     "pr:select": "node apps/cli/select-regression.mjs",
     "verify:pr-diff": "node apps/cli/verify-pr-diff.mjs",
-    "mcp:local": "node apps/cli/local-mcp.mjs"
+    "mcp:local": "node apps/cli/local-mcp.mjs",
+    "test:hunt": "npm test --prefix packages/hunt",
+    "hunt": "node packages/hunt/bin/qa-army-hunt.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",

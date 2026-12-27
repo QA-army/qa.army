@@ -1,0 +1,18 @@
+{
+  "name": "@qa-army/hunt",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "Self-hosted bug hunt: plans charters, fans out e2e explore sessions with QA.army personas, merges findings and confirms each one with a failing repro test.",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "bin": {
+    "qa-army-hunt": "./bin/qa-army-hunt.mjs"
+  },
+  "engines": {
+    "node": ">=22.22.3"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
