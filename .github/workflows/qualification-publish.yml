@@ -8,12 +8,12 @@ name: Qualification Publish
 
 on:
   workflow_run:
-    workflows: ["CI"]
+    # GitHub blocks pull_request_target on public repositories by default, so a closed pull request
+    # reaches the cleanup job through the unprivileged "Pull request closed" workflow. workflow_run
+    # always uses this file from main, which also satisfies the main-only branch policy on the
+    # qualification-publish environment. No job here checks out pull request code.
+    workflows: ["CI", "Pull request closed"]
     types: [completed]
-  # pull_request_target runs against the base branch (main) so cleanup satisfies the
-  # main-only deployment branch protection on qualification-publish without checking out PR code.
-  pull_request_target:
-    types: [closed]
 
 permissions:
   actions: read
@@ -226,38 +226,63 @@ jobs:
   cleanup:
     name: Clean up closed PR receiver stack and deployments
     if: >-
-      github.event_name == 'pull_request_target' &&
-      github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/pull-request-closed.yml' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
     runs-on: ubuntu-24.04
     environment: qualification-publish
     timeout-minutes: 10
     concurrency:
-      group: qualification-${{ github.event.pull_request.head.repo.id }}-${{ github.event.pull_request.head.ref }}
+      group: qualification-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
     steps:
+      - name: Resolve the closed same-repo PR from the GitHub API
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
+          pr_number="$(gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" -f state=closed -f per_page=100 \
+            -f head="${GITHUB_REPOSITORY_OWNER}:${HEAD_BRANCH}" \
+            | jq -sr --arg sha "$HEAD_SHA" '[.[][] | select(.head.sha == $sha and .head.repo.id == .base.repo.id)]
+              | sort_by(.closed_at) | last | .number // empty')"
+          if [ -z "$pr_number" ]; then
+            echo "Skipping cleanup: no closed same-repo PR at head $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number: $pr_number" >&2; exit 1; }
+          echo "number=$pr_number" >> "$GITHUB_OUTPUT"
+
       - name: Checkout trusted main cleanup script
+        if: steps.pr.outputs.number != ''
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Configure AWS credentials via OIDC
+        if: steps.pr.outputs.number != ''
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
         with:
           role-to-assume: ${{ vars.RECEIVER_DEPLOY_ROLE_ARN }}
           aws-region: us-west-2
 
       - name: Tear down PR stacks on receiver host via SSM
+        if: steps.pr.outputs.number != ''
         env:
           INSTANCE_ID: ${{ vars.RECEIVER_INSTANCE_ID }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: bash .github/qualification/receiver-command.sh Cleanup
 
       - name: Mark PR qualification deployments inactive
+        if: steps.pr.outputs.number != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
           set -euo pipefail
           prefix="qualification/pr-${PR_NUMBER}/"
