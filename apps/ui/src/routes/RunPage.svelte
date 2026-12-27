@@ -7,6 +7,7 @@
   import { follow, router, runHref, workspaceHref } from '../lib/router.svelte';
   import RunDetail from '../run-page/run/RunDetail.svelte';
   import RunReceipt from '../run/RunReceipt.svelte';
+  import RunFacts from '../run/RunFacts.svelte';
   import { createLocalRunClient, localPageState, localRunMetrics } from '../run-page/local-run';
   import type { RunConnection } from '../run-page/run/model';
 
@@ -83,28 +84,9 @@
       </nav>
     {/if}
   {/snippet}
-  {#snippet issues()}
+  {#snippet summaryExtra()}
     {#if run}
-      {#if run.admission.memoryRevisions.length}
-        <section class="panel" aria-labelledby="memory-heading">
-          <div class="panel__head">
-            <h2 id="memory-heading">Project Memory</h2>
-          </div>
-          <div class="panel__body memory-supply">
-            {#if run.suppliedMemory}
-              {#each run.suppliedMemory as fact (`${fact.id}@${fact.revision}`)}
-                <p class="memory-fact"><span class="mono">{fact.kind === 'hermes_skill' ? 'Hermes skill · ' : ''}{fact.id} · revision {fact.revision}</span><span>{fact.text}</span></p>
-              {/each}
-              <p class="small muted">Supplied to this Run’s worker</p>
-            {:else}
-              {#each run.admission.memoryRevisions as pin (`${pin.id}@${pin.revision}`)}
-                <p class="mono">{pin.id} · revision {pin.revision}</p>
-              {/each}
-              <p class="small muted">Pinned at admission. Worker supply has not been recorded.</p>
-            {/if}
-          </div>
-        </section>
-      {/if}
+      <RunFacts {run} />
       {#if location}<RunReceipt {run} {location} />{/if}
     {/if}
   {/snippet}
@@ -112,6 +94,4 @@
 
 <style>
   .crumbs a { color: inherit; }
-  .memory-supply { display: grid; gap: 8px; }
-  .memory-fact { display: grid; gap: 4px; margin: 0; font-size: 13px; }
 </style>

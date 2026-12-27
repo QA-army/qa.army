@@ -34,8 +34,9 @@
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 
+/* The page theme (<html data-theme>) wins over the device setting. Keep both dark blocks identical. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:where(:not([data-theme="light"])) {
     color-scheme: dark;
     --primary: #a7a9ff;
     --primary-pressed: #8a8dff;
@@ -60,6 +61,31 @@
     --neutral: #a9a9b0;
     --neutral-surface: #24252b;
   }
+}
+:root:where([data-theme="dark"]) {
+  color-scheme: dark;
+  --primary: #a7a9ff;
+  --primary-pressed: #8a8dff;
+  --focus: #a7a9ff;
+  --background: #0b0b0e;
+  --surface: #16171b;
+  --surface-raised: #1e1f24;
+  --surface-subtle: #101115;
+  --ink: #f4f1eb;
+  --text: #e5e3de;
+  --muted: #a9a9b0;
+  --line: #f4f1eb;
+  --line-soft: #44464f;
+  --progress-ink: #b9afff;
+  --progress-surface: #28213f;
+  --success: #54d49e;
+  --success-surface: #163529;
+  --error: #ff786f;
+  --error-surface: #351b1b;
+  --warning: #f2c166;
+  --warning-surface: #372918;
+  --neutral: #a9a9b0;
+  --neutral-surface: #24252b;
 }
 
 *, *::before, *::after { box-sizing: border-box; border-radius: 0 !important; }

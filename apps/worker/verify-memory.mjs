@@ -182,6 +182,7 @@ try {
   if (out) await page.screenshot({path:join(out,"project-memory.png"),fullPage:true});
   await page.getByRole("link",{name:"Supplied to Run "+first.runId}).click();
   await page.reload();
+  await page.locator("summary").filter({hasText:"Facts linked to this Run"}).click();
   await page.getByText(baseFact,{exact:false}).waitFor();
   assert.equal(await page.getByText(correctedFact,{exact:true}).count(),0);
   if (out) await page.screenshot({path:join(out,"original-run.png"),fullPage:true});
