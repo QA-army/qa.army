@@ -7,6 +7,7 @@
   import { follow, router, runHref, workspaceHref } from '../lib/router.svelte';
   import RunDetail from '../run-page/run/RunDetail.svelte';
   import RunReceipt from '../run/RunReceipt.svelte';
+  import RunDisclosure from '../components/RunDisclosure.svelte';
   import { createLocalRunClient, localPageState, localRunMetrics } from '../run-page/local-run';
   import type { RunConnection } from '../run-page/run/model';
 
@@ -54,6 +55,15 @@
   const shareUrl = $derived(typeof window === 'undefined' ? null : window.location.href);
   const metrics = $derived(run ? localRunMetrics(run) : undefined);
 
+  const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
+  // Pinned is not used: only a recorded supply says what the worker received.
+  const memoryStatus = $derived.by(() => {
+    if (!run?.suppliedMemory) return `${run?.admission.memoryRevisions.length ?? 0} pinned · use not recorded`;
+    const skills = run.suppliedMemory.filter((item) => item.kind === 'hermes_skill').length;
+    const facts = run.suppliedMemory.length - skills;
+    return [facts || !skills ? count(facts, 'fact') : '', skills ? count(skills, 'skill') : ''].filter(Boolean).join(' · ');
+  });
+
   // Closing returns to the Test in its Workspace and leaves the Run executing.
   function close() { router.go(closeHref); }
   async function cancel() {
@@ -83,14 +93,12 @@
       </nav>
     {/if}
   {/snippet}
-  {#snippet issues()}
+  {#snippet summaryExtra()}
     {#if run}
       {#if run.admission.memoryRevisions.length}
-        <section class="panel" aria-labelledby="memory-heading">
-          <div class="panel__head">
-            <h2 id="memory-heading">Project Memory</h2>
-          </div>
-          <div class="panel__body memory-supply">
+        <RunDisclosure title={run.suppliedMemory ? 'Memory used' : 'Project Memory'}>
+          {#snippet status()}{memoryStatus}{/snippet}
+          <div class="memory-supply">
             {#if run.suppliedMemory}
               {#each run.suppliedMemory as fact (`${fact.id}@${fact.revision}`)}
                 <p class="memory-fact"><span class="mono">{fact.kind === 'hermes_skill' ? 'Hermes skill · ' : ''}{fact.id} · revision {fact.revision}</span><span>{fact.text}</span></p>
@@ -103,7 +111,7 @@
               <p class="small muted">Pinned at admission. Worker supply has not been recorded.</p>
             {/if}
           </div>
-        </section>
+        </RunDisclosure>
       {/if}
       {#if location}<RunReceipt {run} {location} />{/if}
     {/if}
@@ -112,6 +120,7 @@
 
 <style>
   .crumbs a { color: inherit; }
-  .memory-supply { display: grid; gap: 8px; }
-  .memory-fact { display: grid; gap: 4px; margin: 0; font-size: 13px; }
+  .memory-supply { display: grid; gap: 8px; font-size: 12px; }
+  .memory-supply p { margin: 0; overflow-wrap: anywhere; }
+  .memory-fact { display: grid; gap: 4px; font-size: 13px; }
 </style>
