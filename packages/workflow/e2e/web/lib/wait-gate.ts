@@ -124,18 +124,24 @@ export class WaitGate {
     }
     const unsure = this.#unsure;
     this.#unsure = false;
-    return unsure ? this.#judgeNow(ask) : this.#judge(ask, picture);
+    if (unsure) return this.#judgeNow(ask);
+    return this.#repeated(picture) ?? this.#judge(ask, picture);
   }
 
-  /**
-   * The wait would look again only after 3 s, and a message can be gone by then. The same goes for the seconds that the
-   * judge takes, so it is not asked again about the very picture that it judged last.
-   */
+  /** The wait would look again only after 3 s, and a message can be gone by then. */
   async #judgeNow(ask: Ask): Promise<Generated> {
     const png = await this.#picture();
     if (!png) return this.#notYet();
-    if (this.#last && this.#lastPicture && Buffer.compare(png, this.#lastPicture) === 0) return this.#say(this.#last.verdict, this.#last.explanation);
-    return this.#judge(() => ask(png), png);
+    return this.#repeated(png) ?? this.#judge(() => ask(png), png);
+  }
+
+  /**
+   * The judge's last answer, when this is the very picture that it was about. The judge takes seconds in which the wait
+   * sees nothing, and after a look the page is often as it was before.
+   */
+  #repeated(picture: Uint8Array | null): Generated | null {
+    if (!picture || !this.#last || !this.#lastPicture || Buffer.compare(picture, this.#lastPicture) !== 0) return null;
+    return this.#say(this.#last.verdict, this.#last.explanation);
   }
 
   async #judge(ask: Ask, picture: Uint8Array | null): Promise<Generated> {
