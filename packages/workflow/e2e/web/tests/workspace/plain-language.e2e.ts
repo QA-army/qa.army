@@ -40,7 +40,7 @@ import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import { writeSettledCheck } from '../../lib/judged.ts';
-import { type DecidedOn, earlyLook, isAnswer, ScreenTrail, secondLook } from '../../lib/second-look.ts';
+import { type DecidedOn, earlyLook, isAnswer, pictureNow, ScreenTrail, secondLook } from '../../lib/second-look.ts';
 import { WaitGate } from '../../lib/wait-gate.ts';
 import {
   continuationTokenFor,
@@ -83,7 +83,7 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
   const until = Date.now() + Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
   const wait = () => agent.waitFor(condition, { timeout: Math.max(1_000, until - Date.now()), vision, ...(params ? { params } : {}) });
   const over = new AbortController();
-  const gate = early && WaitGate.open();
+  const gate = early && WaitGate.open(pictureNow);
   const look = gate ? early({ gate, until, signal: over.signal }).catch(() => null) : null;
   // Its answer when it passed the check; otherwise it is ended, with the page back where it was.
   const answer = async () => {

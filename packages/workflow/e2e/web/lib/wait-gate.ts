@@ -1,7 +1,8 @@
 // The judge of a wait, with a gate in front of it. agent.waitFor watches a page until its judge passes a condition, and
 // can't be paused or ended from outside. The gate does both through the judge's answers, so that a page can be looked
 // down while the wait for it goes on (second-look.ts, earlyLook()): what the judge is sent while the page is scrolled
-// is never judged, and once the look has passed the check the wait is told so. All else goes to the judge as it was.
+// is never judged but the page as it is right after, and once the look has passed the check the wait is told so. All else
+// goes to the judge as it was.
 
 import type { LanguageModelMiddleware } from 'ai';
 
@@ -9,6 +10,9 @@ type Generated = Awaited<ReturnType<NonNullable<LanguageModelMiddleware['wrapGen
 
 /** e2e's judgment, as its judge answers it (agent-judgment-2). */
 export interface Judgment { protocolVersion: string; verdict: 'holds' | 'fails' | 'inconclusive'; explanation: string }
+
+/** Asks the judge what the wait asks it, about this picture (PNG) instead of the wait's own when there is one. */
+type Ask = (png?: Uint8Array) => PromiseLike<Generated>;
 
 /** The config that builds the judge and the test that waits can load this file separately. */
 const OPEN = Symbol.for('qa-army.wait-gate');
@@ -36,20 +40,23 @@ export class WaitGate {
   #onTold!: () => void;
   #last: Judgment | null = null;
   #asking = 0;
+  readonly #picture: () => Promise<Uint8Array | null>;
   #scrolled: Promise<void> | null = null;
   #held = false;
   /** The next picture may still be of the scrolled page. */
   #unsure = false;
   #passed: { explanation: string; still: () => Promise<boolean> } | null = null;
 
-  constructor() {
+  /** `picture` is the screen as it is now, or null when none can be taken or kept. */
+  constructor(picture: () => Promise<Uint8Array | null>) {
+    this.#picture = picture;
     this.first = new Promise((resolve) => (this.#onFirst = resolve));
     this.told = new Promise((resolve) => (this.#onTold = resolve));
   }
 
   /** The gate in front of the judge from now until close(). */
-  static open(): WaitGate {
-    return (held[OPEN] = new WaitGate());
+  static open(picture: () => Promise<Uint8Array | null>): WaitGate {
+    return (held[OPEN] = new WaitGate(picture));
   }
 
   static current(): WaitGate | undefined {
@@ -74,7 +81,7 @@ export class WaitGate {
   /**
    * Runs `look`, which scrolls the page and puts it back. It has to call `seen` before it does: the wait takes its next
    * picture only when its judge has answered, so once it is held here no picture of the scrolled page is on its way.
-   * The cost: a message that comes and goes within these seconds can be missed, when the look does not pass the check.
+   * A message that comes and goes before the page is back can be missed, when the look does not pass the check.
    */
   async whileScrolled<T>(look: (seen: () => Promise<void>) => Promise<T>, signal: AbortSignal): Promise<T> {
     let back!: () => void;
@@ -93,7 +100,7 @@ export class WaitGate {
     }
   }
 
-  async through(ask: () => PromiseLike<Generated>, signal: AbortSignal | undefined): Promise<Generated> {
+  async through(ask: Ask, signal: AbortSignal | undefined): Promise<Generated> {
     const passed = await this.passed();
     if (passed !== null) {
       this.#onTold();
@@ -102,16 +109,25 @@ export class WaitGate {
     if (this.#scrolled) {
       this.#held = true;
       await Promise.race([this.#scrolled, new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true }))]);
-      return this.#notYet();
+      return signal?.aborted ? this.#notYet() : this.#judgeNow(ask);
     }
     const unsure = this.#unsure;
     this.#unsure = false;
+    return unsure ? this.#judgeNow(ask) : this.#judge(ask);
+  }
+
+  /** The wait would look again only after 3 s, and a message can be gone by then. */
+  async #judgeNow(ask: Ask): Promise<Generated> {
+    const png = await this.#picture();
+    return png ? this.#judge(() => ask(png)) : this.#notYet();
+  }
+
+  async #judge(ask: Ask): Promise<Generated> {
     this.#asking++;
     try {
       const result = await ask();
       const said = judgmentIn(result);
       if (!said) return result;
-      if (unsure && said.verdict === 'holds') return this.#notYet();
       this.#last = said;
       this.#onFirst(said);
       return result;

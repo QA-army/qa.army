@@ -216,15 +216,21 @@ async function showsSecret(page: Page): Promise<boolean> {
  * The screen as it is now with its address, or null when it can't be kept: the page shows a secret before or after
  * the picture is taken, or moved on while it was taken.
  */
-async function shoot(page: Page, timeout: number): Promise<{ jpeg: Uint8Array; url: string } | null> {
+async function shoot(page: Page, timeout: number, format: { type: 'jpeg'; quality: number } | { type: 'png' } = { type: 'jpeg', quality: 80 }): Promise<{ jpeg: Uint8Array; url: string } | null> {
   for (let tries = 0; tries < 2; tries++) {
     const url = page.url();
     if (await showsSecret(page)) return null;
-    const jpeg = await page.screenshot({ type: 'jpeg', quality: 80, timeout, mask: [page.locator('input[type="password"]')], maskColor: '#000000' }).catch(() => null);
+    const jpeg = await page.screenshot({ ...format, timeout, mask: [page.locator('input[type="password"]')], maskColor: '#000000' }).catch(() => null);
     if (!jpeg || (await showsSecret(page))) return null;
     if (page.url() === url) return { jpeg: new Uint8Array(jpeg), url };
   }
   return null;
+}
+
+/** The screen as it is now, as a PNG, for the judge of a wait. */
+export async function pictureNow(): Promise<Uint8Array | null> {
+  const page = livePage();
+  return (page && (await shoot(page, 5_000, { type: 'png' }))?.jpeg) || null;
 }
 
 const held = (s: SeenScreen): number => s.heldMs ?? 0;

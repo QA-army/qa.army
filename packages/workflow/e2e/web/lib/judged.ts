@@ -65,6 +65,16 @@ export function judgedImage(params: Pick<CallParams, 'prompt'>): { bytes: Uint8A
   return found;
 }
 
+/** The prompt with `png` for the image judgedImage() finds in it. */
+function withPicture(prompt: CallParams['prompt'], png: Uint8Array): CallParams['prompt'] {
+  const at = prompt.map((message) => message.role === 'user' && message.content.some((part) => imageBytes(part) !== null)).lastIndexOf(true);
+  return prompt.map((message, i) => {
+    if (i !== at || message.role !== 'user') return message;
+    const last = message.content.map((part) => imageBytes(part) !== null).lastIndexOf(true);
+    return { ...message, content: message.content.map((part, k) => (k === last && part.type === 'file' ? { ...part, mediaType: 'image/png', data: { type: 'data' as const, data: png } } : part)) };
+  });
+}
+
 const extension = (mediaType: string) => (mediaType === 'image/jpeg' ? 'jpg' : mediaType === 'image/webp' ? 'webp' : 'png');
 
 /** Writes the frame and its ledger line; null when it couldn't. */
@@ -108,13 +118,14 @@ export function writeSettledCheck(outDir: string, check: Omit<SettledCheck, 'ver
 /** The middleware: each call's image is written before the call goes out, then the call runs as it was. */
 export function judgedFramesMiddleware(outDir: string, { now = Date.now }: { now?: () => number } = {}): LanguageModelMiddleware {
   return {
-    wrapGenerate: async ({ doGenerate, params }) => {
+    wrapGenerate: async ({ doGenerate, params, model }) => {
       const format = params.responseFormat as { type?: string; name?: string } | undefined;
       const schema = format?.type === 'json' && typeof format.name === 'string' ? format.name : null;
-      const ask = () => {
-        const image = judgedImage(params);
+      const ask = (png?: Uint8Array) => {
+        const asked = png ? { ...params, prompt: withPicture(params.prompt, png) } : params;
+        const image = judgedImage(asked);
         if (image) writeFrame(outDir, image, now(), schema);
-        return doGenerate();
+        return png ? model.doGenerate(asked) : doGenerate();
       };
       const gate = schema === 'agent-judgment-2' ? WaitGate.current() : undefined;
       return gate ? gate.through(ask, params.abortSignal) : ask();

@@ -52,11 +52,13 @@ const PAGES = {
   // Two long pages. One shows its message for 6 s only, and its text is taken to have what the check asks for, so it
   // is looked at early. The other does not have it yet, tells when it is scrolled, and is slow to draw, so that a part
   // of the wait can end while a picture is taken.
-  "/toast": `${text("Order", "Saving…")}<p id="toast"></p><div style="height:2600px"></div><script>setTimeout(async () => { await fetch("/shown?toast"); toast.textContent = "Order saved."; setTimeout(async () => { await fetch("/gone?toast"); toast.textContent = ""; }, 6000); }, 11000)</script>`,
+  "/toast": `${text("Order", "Saving…")}<p id="toast"></p><div style="height:2600px"></div><script>fetch("/when?look-toast").then(() => setTimeout(async () => { await fetch("/shown?toast"); toast.textContent = "Order saved."; setTimeout(async () => { await fetch("/gone?toast"); toast.textContent = ""; }, 6000); }, 3000))</script>`,
   // It breaks while the look at it is being judged.
   "/stale": `${text("Plans", "Pick one.")}<div style="height:2600px"></div><h2>Refunds</h2><p>Within 14 days.</p><script>addEventListener("scroll", () => setTimeout(() => { document.body.innerHTML = "<h1>Something went wrong</h1><div style='height:2600px'></div>"; }, 6000), { once: true })</script>`,
   // Its message comes and goes while the page's text is being read.
-  "/quick": `${text("Basket", "Adding…")}<p id="quick"></p><div style="height:2600px"></div><script>setTimeout(async () => { await fetch("/shown?quick"); quick.textContent = "Added to your basket."; setTimeout(async () => { await fetch("/gone?quick"); quick.textContent = ""; }, 3500); }, 1700)</script>`,
+  "/quick": `${text("Basket", "Adding…")}<p id="quick"></p><div style="height:2600px"></div><script>fetch("/when?text-quick").then(async () => { await fetch("/shown?quick"); quick.textContent = "Added to your basket."; setTimeout(async () => { await fetch("/gone?quick"); quick.textContent = ""; }, 3500); })</script>`,
+  // Its message comes while the page is scrolled for the look, and is gone 2 s after the page is back.
+  "/during": `${text("Basket", "Adding…")}<p id="during" style="position:fixed;top:300px"></p><div style="height:2600px"></div><script>let on = 0; addEventListener("scroll", async () => { if (!on && scrollY > 40) { on = 1; during.textContent = "Added to your basket."; await fetch("/shown?during"); } else if (on === 1 && scrollY === 0) { on = 2; setTimeout(async () => { during.textContent = ""; await fetch("/gone?during"); }, 2000); } })</script>`,
   // Next leads on to a second page with a Next of its own.
   "/next1": text("Size", "Step 1 of 3") + `<button onclick="location.href='/next2'">Next</button>`,
   "/next2": text("Color", "Step 2 of 3") + `<button onclick="location.href='/next3'">Next</button>`,
@@ -68,8 +70,11 @@ const PAGES = {
   "/error": text("500 Internal Server Error", "Something went wrong on our side."),
 };
 // Every page has a color of its own, so that a picture can be matched with the address it was sent with.
-const COLORS = { "/": "#ffffff", "/privacy": "#ff0000", "/terms": "#00ff00", "/long": "#0000ff", "/cart": "#ffff00", "/account": "#ff00ff", "/error": "#00ffff", "/reveal": "#800000", "/tour": "#008000", "/slow": "#000080", "/spinner": "#808000", "/off": "#808080", "/on": "#ff8000", "/step1": "#0080ff", "/plan1": "#80ff00", "/late": "#8000ff", "/plan2": "#ff80c0", "/toast": "#c0ff80", "/heavy": "#80c0ff", "/form1": "#c080ff", "/short": "#c0c0c0", "/near": "#404040", "/quick": "#c04000", "/stale": "#00c040", "/next1": "#0040c0", "/next2": "#40c000" };
+const COLORS = { "/": "#ffffff", "/privacy": "#ff0000", "/terms": "#00ff00", "/long": "#0000ff", "/cart": "#ffff00", "/account": "#ff00ff", "/error": "#00ffff", "/reveal": "#800000", "/tour": "#008000", "/slow": "#000080", "/spinner": "#808000", "/off": "#808080", "/on": "#ff8000", "/step1": "#0080ff", "/plan1": "#80ff00", "/late": "#8000ff", "/plan2": "#ff80c0", "/toast": "#c0ff80", "/heavy": "#80c0ff", "/form1": "#c080ff", "/short": "#c0c0c0", "/near": "#404040", "/quick": "#c04000", "/during": "#4000c0", "/stale": "#00c040", "/next1": "#0040c0", "/next2": "#40c000" };
 let notifications = false;
+const moments = {};
+const moment = (name) => (moments[name] ??= Promise.withResolvers());
+const when = (name) => moment(name).promise;
 const site = createServer((req, res) => {
   const path = new URL(req.url, "http://site").pathname;
   const page = (color, body) => `<!doctype html><title>Candle shop</title><body style="font:20px sans-serif;background:${COLORS[color] ?? "#ffffff"}">${body}`;
@@ -79,6 +84,8 @@ const site = createServer((req, res) => {
     return void res.writeHead(302, { location: "/settings" }).end();
   }
   if (path === "/settings") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page(notifications ? "/on" : "/off", text("Settings", `Notifications: ${notifications ? "on" : "off"}`)));
+  // Answered when the judge is asked that, however slow the machine is.
+  if (path === "/when") return void when(req.url.split("?")[1]).then(() => res.writeHead(204).end());
   if (["/shown", "/gone", "/moved"].includes(path)) {
     const what = req.url.split("?")[1];
     if (path === "/gone") onPage.delete(what);
@@ -125,6 +132,7 @@ const CHECKS = {
   beside: "Pressing Next leads to the second plan.",
   form: "Pressing Next leads to the second step of the address.",
   stale: "The page gives the time for refunds, which is 14 days.",
+  during: "The page tells that the basket has been filled.",
   quick: "The basket confirms that the candle is in it.",
   short: "The page says that the candle was added to the basket.",
   near: "The prices are in view without scrolling.",
@@ -169,6 +177,7 @@ const ANSWERS = {
   form: { first: "inconclusive", second: deadButton },
   late: seesIt("late"),
   stale: { first: "fails", second: (s) => (s.every((x) => x.when === "now") && (passed.stale = true) ? one("holds", s.filter((x) => x.scrolled === 100).map((x) => x.n), "The Refunds section says 14 days.") : one("missing", at(s, "/stale", "now"), "It shows an error.")) },
+  during: seesIt("during"),
   quick: seesIt("quick"),
   short: seesIt("short"),
   near: { ...seesIt("near"), second: (s) => one("fails", at(s, "/near", "now").slice(0, 1), "The first screen does not show them.") },
@@ -193,8 +202,10 @@ const judge = createServer(async (req, res) => {
   let answer = { protocolVersion: "agent-judgment-2", explanation: "It is not visible on this screen.", verdict: (typeof ANSWERS[key]?.first === "function" ? ANSWERS[key].first() : ANSWERS[key]?.first) ?? "holds" };
   if (said.includes("<page-text>")) {
     asked[key] = (asked[key] ?? 0) + 1;
+    moment(`text-${key}`).resolve();
     answer = { onPage: !["heavy", "short"].includes(key) };
   }
+  if (screens.length > 0) moment(`look-${key}`).resolve();
   // As slow as the real models are, where the wait has to go on meanwhile.
   if (["toast", "short", "quick", "stale"].includes(key)) await new Promise((done) => setTimeout(done, screens.length > 0 ? 8_000 : key === "toast" && !said.includes("<page-text>") ? 5_000 : 2_500));
   if (screens.length > 0) {
@@ -357,7 +368,7 @@ try {
     form: ["/form1", { title: "Press Next", selector: "#next" }],
     beside: ["/plan2", { title: "Press Next", selector: "#box" }],
   };
-  const waits = Promise.all([runCheck("belowSoon", ["/long"], patient), ...(live ? [] : ["late", "toast", "heavy", "short", "quick", "stale", "near"].map((name) => runCheck(name, [`/${name}`], patient)))]);
+  const waits = Promise.all([runCheck("belowSoon", ["/long"], patient), ...(live ? [] : ["late", "toast", "heavy", "short", "quick", "during", "stale", "near"].map((name) => runCheck(name, [`/${name}`], patient)))]);
   const freezes = live ? null : trailOfFrozenPage();
   const r = {};
   const whole = live ? {} : Object.fromEntries(["pages", "brokenPages", "unseen"].map((name) => [name, wholeJourney(name, plan[name])]));
@@ -381,7 +392,7 @@ try {
   check(r.form.status === "FAILED" && r.form.failureCode === "ASSERTION_FAILED", `and so is one that only loads the page again ${got(r.form)}`);
   check(undecided(r.missed), `a press that missed the button is not held against the site ${got(r.missed)}`);
   check(undecided(r.beside), `nor is a press beside it, on the box around it ${got(r.beside)}`);
-  const [soon, late, toast, heavy, short, quick, stale, near] = await waits;
+  const [soon, late, toast, heavy, short, quick, during, stale, near] = await waits;
   check(soon.status === "PASSED" && soon.durationMs < 30_000, `what is further down a page that has loaded is found without the full wait (${Math.round(soon.durationMs / 1_000)} s) ${got(soon)}`);
   check([r.pages, r.below, soon].every((x) => x.assertions.every((s) => s === "PASSED")), "a check that passed leaves no failed row");
   if (!live) {
@@ -390,6 +401,7 @@ try {
 check(looks.toast?.screens.length > 1, "and that look was made");
     check(short.status === "PASSED" && !looks.short, `nor is a shorter one, on a page that is not looked down ${got(short)}`);
     check(quick.status === "PASSED" && asked.quick === 1, `nor is one that is gone before the page's text has been read ${got(quick)}`);
+    check(during.status === "PASSED" && looks.during, `nor is one that is gone soon after the page was scrolled ${got(during)}`);
     check(stale.status === "FAILED" && passed.stale, `a page that broke after it was photographed is not passed on those pictures ${got(stale)}`);
     check(near.status === "FAILED" && looks.near && near.durationMs > 40_000, `what is only in view while the page is scrolled for the look is not taken for in view, nor failed sooner (${Math.round(near.durationMs / 1_000)} s) ${got(near)}`);
     check(heavy.status === "PASSED", `a page that is slow to draw is waited for as long as before (${Math.round(heavy.durationMs / 1_000)} s) ${got(heavy)}`);
