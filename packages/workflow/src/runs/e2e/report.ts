@@ -177,6 +177,8 @@ export interface ParsedStep {
    * judged assert after it, which foldExploreAsserts folds it into.
    */
   exploring?: true;
+  /** A check that ended without a verdict: it is no failure of the product (e2e/evidence.ts makes it an ERROR row). */
+  unsettled?: true;
   /**
    * The step that stopped the attempt: the last that neither passed nor was cancelled, else the last
    * that didn't pass. With no verdict it is the ERROR row (e2e/evidence.ts); a step after it, cancelled, is SKIPPED.

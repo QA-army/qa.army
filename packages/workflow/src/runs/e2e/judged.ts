@@ -13,6 +13,7 @@
 // and every other screenshot of the row after it as step-<n>-<k>.png, extras that decided nothing.
 // A frame whose bytes don't match its sha256, or a row with no frame in its time (judged from the
 // elements alone), is left as it was.
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -44,12 +45,37 @@ export interface KeptFrame {
   sha256: string;
 }
 
+/** How a check ended (the ledger beside the frames), as e2e/web/lib/judged.ts writes it. */
+export const SETTLED_CHECKS = `${JUDGED_DIR}/checks.jsonl`;
+export interface SettledCheck {
+  fromMs: number;
+  toMs: number;
+  check: string;
+  verdict: 'holds' | 'fails' | 'inconclusive';
+  reason: string | null;
+  decidedOn: KeptFrame | null;
+}
+
 /** A frame the agent's judge wrote: judged/<sha256>.<png|jpg|webp>, nothing outside judged/. */
 const FRAME_FILE = /^judged\/([0-9a-f]{64})\.(png|jpg|webp)$/;
 
 function isFrame(value: unknown): value is JudgedFrame {
   const f = value as Partial<JudgedFrame> | null;
   return typeof f === 'object' && f !== null && f.version === 1 && typeof f.at === 'string' && Number.isFinite(Date.parse(f.at)) && typeof f.file === 'string' && FRAME_FILE.exec(f.file)?.[1] === f.sha256;
+}
+
+/** Whether a frame under judged/ is there with the bytes its name says. */
+function frameReader(outDir: string): (file: string) => Promise<boolean> {
+  const checked = new Map<string, boolean>();
+  return async (file) => {
+    const sha256 = FRAME_FILE.exec(file)?.[1];
+    if (!sha256) return false;
+    if (!checked.has(file)) {
+      const bytes = await readFile(join(outDir, file)).catch(() => null);
+      checked.set(file, bytes !== null && createHash('sha256').update(bytes).digest('hex') === sha256);
+    }
+    return checked.get(file)!;
+  };
 }
 
 /**
@@ -60,7 +86,7 @@ function isFrame(value: unknown): value is JudgedFrame {
 export async function readJudgedFrames(outDir: string): Promise<KeptFrame[]> {
   const text = await readFile(join(outDir, JUDGED_LEDGER), 'utf8').catch(() => '');
   const frames: KeptFrame[] = [];
-  const checked = new Map<string, boolean>();
+  const intact = frameReader(outDir);
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let value: unknown;
@@ -70,11 +96,7 @@ export async function readJudgedFrames(outDir: string): Promise<KeptFrame[]> {
       continue;
     }
     if (!isFrame(value)) continue;
-    if (!checked.has(value.file)) {
-      const bytes = await readFile(join(outDir, value.file)).catch(() => null);
-      checked.set(value.file, bytes !== null && createHash('sha256').update(bytes).digest('hex') === value.sha256);
-    }
-    if (checked.get(value.file)) frames.push({ atMs: Date.parse(value.at), file: value.file, sha256: value.sha256 });
+    if (await intact(value.file)) frames.push({ atMs: Date.parse(value.at), file: value.file, sha256: value.sha256 });
   }
   return frames;
 }
@@ -92,5 +114,39 @@ export function withJudgedFrames(rows: readonly ParsedStep[], frames: readonly K
     if (!Number.isFinite(toMs)) return row;
     const deciding = frames.filter((f) => f.atMs >= fromMs && f.atMs <= toMs).at(-1);
     return deciding ? { ...row, judgedScreenshot: toReportPath(deciding.file) } : row;
+  });
+}
+
+/** How each check of an attempt ended, in order. A line cut short is skipped, and so is a frame missing or changed. */
+export async function readSettledChecks(outDir: string): Promise<SettledCheck[]> {
+  const text = await readFile(join(outDir, SETTLED_CHECKS), 'utf8').catch(() => '');
+  const intact = frameReader(outDir);
+  const checks: SettledCheck[] = [];
+  for (const line of text.split('\n')) {
+    let c: Record<string, unknown> | null = null;
+    try {
+      c = JSON.parse(line) as Record<string, unknown> | null;
+    } catch {
+      continue;
+    }
+    const fromMs = Date.parse(String(c?.from));
+    const toMs = Date.parse(String(c?.to));
+    if (c?.version !== 1 || typeof c.check !== 'string' || !Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue;
+    if (c.verdict !== 'holds' && c.verdict !== 'fails' && c.verdict !== 'inconclusive') continue;
+    const file = typeof c.decidedOn === 'string' && (await intact(c.decidedOn)) ? c.decidedOn : null;
+    checks.push({ fromMs, toMs, check: c.check, verdict: c.verdict, reason: typeof c.reason === 'string' ? c.reason : null, decidedOn: file ? { atMs: toMs, file, sha256: FRAME_FILE.exec(file)![1]! } : null });
+  }
+  return checks;
+}
+
+/**
+ * A judged frame as PNG, the only image a verdict's screenshot may be. Null when it couldn't be converted: the
+ * step then keeps the screenshot taken as it ended.
+ */
+export async function jpegToPng(file: string): Promise<Buffer | null> {
+  return await new Promise((resolve) => {
+    execFile('ffmpeg', ['-v', 'error', '-i', file, '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', '-'],
+      { encoding: 'buffer', timeout: 10_000, maxBuffer: 32 * 1024 * 1024 },
+      (error, stdout) => resolve(!error && stdout.byteLength > 0 ? stdout : null));
   });
 }
