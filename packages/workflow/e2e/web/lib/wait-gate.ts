@@ -39,6 +39,8 @@ export class WaitGate {
   #onFirst!: (said: Judgment) => void;
   #onTold!: () => void;
   #last: Judgment | null = null;
+  /** The picture that #last is about. */
+  #lastPicture: Uint8Array | null = null;
   #asking = 0;
   readonly #picture: () => Promise<Uint8Array | null>;
   #scrolled: Promise<void> | null = null;
@@ -105,7 +107,8 @@ export class WaitGate {
     }
   }
 
-  async through(ask: Ask, signal: AbortSignal | undefined): Promise<Generated> {
+  /** Answers a call of the wait's judge. `picture` is the one in the call. */
+  async through(ask: Ask, picture: Uint8Array | null, signal: AbortSignal | undefined): Promise<Generated> {
     if (this.#passed) {
       const passed = await this.passed();
       this.#onTold();
@@ -121,22 +124,28 @@ export class WaitGate {
     }
     const unsure = this.#unsure;
     this.#unsure = false;
-    return unsure ? this.#judgeNow(ask) : this.#judge(ask);
+    return unsure ? this.#judgeNow(ask) : this.#judge(ask, picture);
   }
 
-  /** The wait would look again only after 3 s, and a message can be gone by then. */
+  /**
+   * The wait would look again only after 3 s, and a message can be gone by then. The same goes for the seconds that the
+   * judge takes, so it is not asked again about the very picture that it judged last.
+   */
   async #judgeNow(ask: Ask): Promise<Generated> {
     const png = await this.#picture();
-    return png ? this.#judge(() => ask(png)) : this.#notYet();
+    if (!png) return this.#notYet();
+    if (this.#last && this.#lastPicture && Buffer.compare(png, this.#lastPicture) === 0) return this.#say(this.#last.verdict, this.#last.explanation);
+    return this.#judge(() => ask(png), png);
   }
 
-  async #judge(ask: Ask): Promise<Generated> {
+  async #judge(ask: Ask, picture: Uint8Array | null): Promise<Generated> {
     this.#asking++;
     try {
       const result = await ask();
       const said = judgmentIn(result);
       if (!said) return result;
       this.#last = said;
+      this.#lastPicture = picture;
       this.#onFirst(said);
       return result;
     } finally {

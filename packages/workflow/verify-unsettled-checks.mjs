@@ -49,10 +49,10 @@ const PAGES = {
   // The button works, but the press lands beside it, on the box around it.
   "/plan2": text("Plan 1 of 2", "Choose your plan.") + `<div id="box" style="padding:80px 400px 80px 20px;background:#eee"><button onclick="document.querySelector('h1').textContent = 'Plan 2 of 2'">Next</button></div>`,
   "/late": `${text("Report", "One moment.")}<p id="late"></p><script>setTimeout(async () => { await fetch("/shown?late"); late.textContent = "Your report is ready."; }, 16000)</script>`,
-  // Two long pages. One shows its message for 6 s only, and its text is taken to have what the check asks for, so it
+  // Two long pages. One shows its message for 4.5 s only, soon after the look, and its text is taken to have what the check asks for, so it
   // is looked at early. The other does not have it yet, tells when it is scrolled, and is slow to draw, so that a part
   // of the wait can end while a picture is taken.
-  "/toast": `${text("Order", "Saving…")}<p id="toast"></p><div style="height:2600px"></div><script>fetch("/when?look-toast").then(() => setTimeout(async () => { await fetch("/shown?toast"); toast.textContent = "Order saved."; setTimeout(async () => { await fetch("/gone?toast"); toast.textContent = ""; }, 6000); }, 3000))</script>`,
+  "/toast": `${text("Order", "Saving…")}<p id="toast"></p><div style="height:2600px"></div><script>fetch("/when?look-toast").then(() => setTimeout(async () => { await fetch("/shown?toast"); toast.textContent = "Order saved."; setTimeout(async () => { await fetch("/gone?toast"); toast.textContent = ""; }, 4500); }, 3000))</script>`,
   // It breaks while the look at it is being judged.
   "/stale": `${text("Plans", "Pick one.")}<div style="height:2600px"></div><h2>Refunds</h2><p>Within 14 days.</p><script>addEventListener("scroll", () => setTimeout(() => { document.body.innerHTML = "<h1>Something went wrong</h1><div style='height:2600px'></div>"; }, 6000), { once: true })</script>`,
   // Its top turns into an error while the look at it is being judged. What the check asks for stays further down.
@@ -401,7 +401,7 @@ try {
   check([r.pages, r.below, soon].every((x) => x.assertions.every((s) => s === "PASSED")), "a check that passed leaves no failed row");
   if (!live) {
     check(late.status === "PASSED" && late.durationMs > 10_000, `what shows up late is still waited for (${Math.round(late.durationMs / 1_000)} s) ${got(late)}`);
-    check(toast.status === "PASSED", `a message shown for 6 s is not missed while the whole page is looked at ${got(toast)}`);
+    check(toast.status === "PASSED", `a message shown for 4.5 s is not missed while the whole page is looked at ${got(toast)}`);
 check(looks.toast?.screens.length > 1, "and that look was made");
     check(short.status === "PASSED" && !looks.short, `nor is a shorter one, on a page that is not looked down ${got(short)}`);
     check(quick.status === "PASSED" && asked.quick === 1, `nor is one that is gone before the page's text has been read ${got(quick)}`);

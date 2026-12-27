@@ -216,7 +216,7 @@ async function showsSecret(page: Page): Promise<boolean> {
  * The screen as it is now with its address, or null when it can't be kept: the page shows a secret before or after
  * the picture is taken, or moved on while it was taken.
  */
-async function shoot(page: Page, timeout: number, format: { type: 'jpeg'; quality: number } | { type: 'png' } = { type: 'jpeg', quality: 80 }): Promise<{ jpeg: Uint8Array; url: string } | null> {
+async function shoot(page: Page, timeout: number, format: { type: 'jpeg'; quality: number } | { type: 'png'; scale: 'css'; animations: 'disabled' } = { type: 'jpeg', quality: 80 }): Promise<{ jpeg: Uint8Array; url: string } | null> {
   for (let tries = 0; tries < 2; tries++) {
     const url = page.url();
     if (await showsSecret(page)) return null;
@@ -227,10 +227,10 @@ async function shoot(page: Page, timeout: number, format: { type: 'jpeg'; qualit
   return null;
 }
 
-/** The screen as it is now, as a PNG, for the judge of a wait. */
+/** The screen as it is now, as a PNG, for the judge of a wait. Taken as e2e takes its own, so that a still page gives the same bytes. */
 export async function pictureNow(): Promise<Uint8Array | null> {
   const page = livePage();
-  return (page && (await shoot(page, 5_000, { type: 'png' }))?.jpeg) || null;
+  return (page && (await shoot(page, 5_000, { type: 'png', scale: 'css', animations: 'disabled' }))?.jpeg) || null;
 }
 
 const held = (s: SeenScreen): number => s.heldMs ?? 0;
@@ -666,12 +666,13 @@ async function stir(page: Page, noticed: Promise<unknown>): Promise<void> {
     const { scrollX: left, scrollY: top } = window;
     const below = (document.scrollingElement?.scrollHeight ?? 0) - innerHeight - top;
     scrollBy({ top: below > 40 ? innerHeight : -innerHeight, behavior: 'instant' });
-    return { left, top };
+    return { left, top, page: performance.timeOrigin };
   }), null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([noticed, new Promise((resolve) => (timer = setTimeout(resolve, 6_000)))]);
   clearTimeout(timer);
-  if (from) await ask(page.evaluate(({ left, top }) => scrollTo({ left, top, behavior: 'instant' }), from), undefined);
+  // A page that was opened meanwhile has its own place.
+  if (from) await ask(page.evaluate((was) => void (performance.timeOrigin === was.page && scrollTo({ left: was.left, top: was.top, behavior: 'instant' })), from), undefined);
 }
 
 /**

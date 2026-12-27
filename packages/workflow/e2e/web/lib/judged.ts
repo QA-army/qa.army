@@ -128,7 +128,7 @@ export function judgedFramesMiddleware(outDir: string, { now = Date.now }: { now
         return png ? model.doGenerate(asked) : doGenerate();
       };
       const gate = schema === 'agent-judgment-2' ? WaitGate.current() : undefined;
-      return gate ? gate.through(ask, params.abortSignal) : ask();
+      return gate ? gate.through(ask, judgedImage(params)?.bytes ?? null, params.abortSignal) : ask();
     },
   };
 }
