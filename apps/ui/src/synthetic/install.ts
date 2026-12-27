@@ -206,7 +206,15 @@ export async function installSyntheticApi() {
     const projectId = parts[3];
     if (parts[2] !== "projects" || !projects.some((item) => item.id === projectId)) return problem(404, "not_found", "The scoped resource does not exist.");
     const resource = parts[4];
-    if (resource === "tests" && parts.length === 5) return json(200, projectId === COURSES ? [courseTestV1, courseTest] : [testExample]);
+    if (resource === "tests") {
+      const list = projectId === COURSES ? [courseTestV1, courseTest] : [testExample as S["TestVersion"]];
+      if (parts.length === 5) return json(200, list);
+      if (parts.length === 8 && parts[6] === "versions") {
+        const rev = Number(parts[7]);
+        const found = list.find((item) => item.id === parts[5] && item.revision === rev);
+        return found ? json(200, found) : problem(404, "not_found", "The scoped resource does not exist.");
+      }
+    }
     if (resource === "memory" && parts.length === 5) return json(200, projectId === COURSES ? courseMemory : [memoryExample]);
     if (resource !== "runs") return problem(404, "not_found", "Unknown API path.");
     if (parts.length === 5) {

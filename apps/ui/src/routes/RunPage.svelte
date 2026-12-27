@@ -18,9 +18,10 @@
   const follower = new RunFollower(runId);
   let now = $state(Date.now());
   let context = $state<{ view: WorkspaceView | null; test: TestVersion | null; groupId: string | null }>({ view: null, test: null, groupId: null });
+  let contextController: AbortController | null = null;
   const clock = setInterval(() => { now = Date.now(); }, 1_000);
   onMount(() => { follower.start(); });
-  onDestroy(() => { follower.stop(); clearInterval(clock); });
+  onDestroy(() => { follower.stop(); contextController?.abort(); clearInterval(clock); });
 
   const run = $derived(follower.run);
   const location = $derived(follower.location);
@@ -32,15 +33,26 @@
     if (!run) return;
     const key = `${run.workspaceId}/${run.projectId}/${run.admission.testId}@${run.admission.testRevision}`;
     if (key === contextFor) return;
+    if (contextFor) context = { view: null, test: null, groupId: null };
     contextFor = key;
+    contextController?.abort();
+    const controller = new AbortController();
+    contextController = controller;
     const { workspaceId, projectId } = run;
     const { testId, testRevision } = run.admission;
-    Promise.allSettled([api.getWorkspace(workspaceId), api.listTests(workspaceId, projectId), api.listTestGroups(workspaceId, projectId)]).then(([view, tests, groups]) => {
-      if (contextFor !== key) return;
-      const test = tests.status === 'fulfilled' ? tests.value.find((item) => item.id === testId && item.revision === testRevision) ?? null : null;
-      const groupId = groups.status === 'fulfilled' ? groups.value.find(group => group.testIds.includes(testId))?.id ?? null : null;
-      context = { groupId, view: view.status === 'fulfilled' ? view.value : null, test };
-    });
+    const active = () => !controller.signal.aborted && contextFor === key;
+    api.getWorkspace(workspaceId, controller.signal).then(
+      (view) => { if (active()) context.view = view; },
+      () => {},
+    );
+    api.getTestVersion(workspaceId, projectId, testId, testRevision, controller.signal).then(
+      (test) => { if (active()) context.test = test; },
+      () => {},
+    );
+    api.listTestGroups(workspaceId, projectId, controller.signal).then(
+      (groups) => { if (active()) context.groupId = groups.find(group => group.testIds.includes(testId))?.id ?? null; },
+      () => {},
+    );
   });
 
   const connection = $derived(({ connecting: 'refreshing', live: 'connected', reconnecting: 'reconnecting', settled: 'connected', stopped: 'connected' } as Record<Connection, RunConnection>)[follower.connection]);
