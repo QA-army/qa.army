@@ -56,6 +56,8 @@ try {
   await divider.press('ArrowLeft');
   assert.equal(await divider.getAttribute('aria-valuenow'), '45');
   await page.waitForFunction(() => document.querySelector('img')?.naturalWidth === 1280);
+  // The receipt is one line until it is opened.
+  await run.locator('summary').filter({ hasText: /^\s*Receipt/ }).click();
   await page.getByRole('button', { name: 'Check in this browser' }).click();
   await page.getByText('The receipt is consistent with this Run and the evidence this server serves.').waitFor();
   const decoded = await page.locator('video').first().evaluate(async video => {

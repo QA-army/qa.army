@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { onDestroy } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { MediaQuery, SvelteSet } from 'svelte/reactivity';
   import '../tokens.css';
   import './run-design-tokens.css';
   import './run-workbench.css';
@@ -79,15 +79,22 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   let activeRerunError = $derived(rerunError ?? rerunFailure);
   let isCancelling = $derived(externalCancelling ?? cancelling);
   let isRerunning = $derived(externalRerunning ?? rerunning);
+  // The device setting applies, live, until someone picks a theme here.
+  const deviceDark = new MediaQuery('(prefers-color-scheme: dark)');
   let themeChoice = $state<'light' | 'dark' | null>(null);
   let theme = $derived.by(() => {
     if (themeChoice) return themeChoice;
     const stored = window.localStorage.getItem(themeStorageKey);
     if (stored === 'dark' || stored === 'light') return stored;
-    return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+    return deviceDark.current ? 'dark' : 'light';
   });
+  const pageHadTheme = document.documentElement.dataset.theme !== undefined;
   $effect(() => {
     document.documentElement.dataset.theme = theme;
+  });
+  // Nobody picked a theme: leave no fixed one behind, so the next page keeps following the device.
+  onDestroy(() => {
+    if (!pageHadTheme && !themeChoice && !window.localStorage.getItem(themeStorageKey)) delete document.documentElement.dataset.theme;
   });
   let recording = $state<{ runId: string; url: string | null; mediaType: string; error: string | null } | null>(null);
   const receiveRecording = (value: NonNullable<typeof recording>) => { recording = value; };
@@ -517,7 +524,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   .run-transcript-pane { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: visible; }
   .run-summary-pane { display: flex; flex-direction: column; flex: 1 0 auto; height: auto; overflow: visible; }
   .run-summary-pane :global(.run-summary) { box-sizing: border-box; flex: 1; }
-  .run-recording-download { display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 4px 0; border-bottom: 1px solid var(--line-soft); }
+  .run-recording-download { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
   .run-recording-download > strong { font: 700 10.5px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
   .run-recording-download p { width: 100%; margin: 0; color: var(--muted); font-size: 11.5px; }
   .run-recording-attachment { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; padding: 3px 8px; border: 1px solid var(--line-soft); background: var(--surface); }

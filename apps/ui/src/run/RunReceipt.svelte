@@ -4,6 +4,7 @@
   import { describeFailure, type Run, type RunLocation } from '../lib/api';
   import { cleanupLabel, formatTime, receiptLabel, type Label } from '../lib/model';
   import { downloadBytes, fetchReceipt, selfCheck, type CheckResult, type ReceiptCopy } from '../lib/receipt';
+  import RunDisclosure from '../components/RunDisclosure.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
 
   let { run, location }: { run: Run; location: RunLocation } = $props();
@@ -50,12 +51,13 @@
   const available = $derived(run.receiptState === 'available');
 </script>
 
-<section class="panel" aria-labelledby="receipt-heading">
-  <div class="panel__head">
-    <h2 id="receipt-heading">Receipt</h2>
-    <StatusBadge size="sm" label={stateLabel} prefix="Receipt" />
-  </div>
-  <div class="panel__body receipt">
+<RunDisclosure title="Receipt">
+  {#snippet status()}
+    <!-- A failed cleanup is a problem, so it shows while the details are closed. -->
+    {#if run.cleanupState === 'error'}<StatusBadge size="sm" label={{ text: 'Cleanup failed', tone: 'error' }} />{/if}
+    {#if stateLabel.tone === 'error'}<StatusBadge size="sm" label={stateLabel} prefix="Receipt" />{:else}{stateLabel.text}{/if}
+  {/snippet}
+  <div class="receipt">
     {#if !available}
       <p class="small muted">
         {run.receiptState === 'pending' ? 'The receipt is written after the verdict, evidence and cleanup settle.'
@@ -100,11 +102,11 @@
     {/if}
     <p class="cleanup small"><span class="overline">Cleanup</span> <StatusBadge size="sm" label={cleanupLabel(run.cleanupState)} prefix="Cleanup" /></p>
   </div>
-</section>
+</RunDisclosure>
 
 <style>
-  .panel__head { padding: 6px 10px; }
-  .panel__body.receipt { padding: 6px 10px; display: grid; gap: 4px; }
+  .receipt { display: grid; gap: 8px; }
+  .receipt p { margin: 0; }
   .small { font-size: 11px; line-height: 1.25; }
   .error { color: var(--error); }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; }

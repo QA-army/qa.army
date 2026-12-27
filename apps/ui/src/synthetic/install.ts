@@ -65,6 +65,9 @@ const courseMemory: S["Memory"][] = [
   { id: "lesson-words", workspaceId: WS, projectId: COURSES, revision: 1, state: "proposed", text: "Each course is split into Lessons.", sources: [source("/courses/new", "Add lesson", "7")] },
 ];
 
+// The worker copies the pinned revisions onto a Run as it starts.
+const suppliedCourseMemory = courseMemory.filter((item) => courseTest.memoryRevisions.some((pin) => pin.id === item.id && pin.revision === item.revision));
+
 function courseAdmission(key: string): S["Admission"] {
   return {
     workspaceId: WS, projectId: COURSES, testId: courseTest.id, testRevision: 2, contextDigest: courseTest.contextDigest,
@@ -92,23 +95,27 @@ function receiptFor(run: Run): S["Receipt"] {
 
 export async function installSyntheticApi() {
   const runs = new Map<string, Stored>();
-  const exampleRun = runExample as Run;
+  const exampleRun: Run = { ...(runExample as Run), suppliedMemory: [memoryExample as S["Memory"]] };
   runs.set(exampleRun.runId, {
     run: exampleRun, events: eventsExample as RunEvent[], receipt: receiptExample as S["Receipt"],
     files: new Map([["transcript", { bytes: encoder.encode(observation), type: "text/plain" }]]),
   });
 
   // A failed course Run: an observed mismatch, expired live access and an expired replay.
-  const failedShot = await screenshot("New course", "Status: Untitled draft");
   const failedBase = { workspaceId: WS, projectId: COURSES, runId: "run-course-failed", attemptId: "attempt-1" };
+  const failedShots = await Promise.all([
+    { id: "shot-form", stepId: "open-form", file: "open-form.png", heading: "New course", note: "Course title, Lessons, Save draft" },
+    { id: "shot-title", stepId: "save-draft", file: "enter-title.png", heading: "New course", note: "Course title: Intro to pottery" },
+    { id: "shot-save", stepId: "save-draft", file: "save-draft.png", heading: "New course", note: "Status: Untitled draft" },
+  ].map(async ({ heading, note, ...shot }) => ({ ...shot, bytes: await screenshot(heading, note) })));
   const failed: Run = {
-    ...failedBase, admission: courseAdmission("course-failed"), state: "failed",
+    ...failedBase, admission: courseAdmission("course-failed"), suppliedMemory: suppliedCourseMemory, state: "failed",
     createdAt: "2026-01-03T10:00:00Z", updatedAt: "2026-01-03T10:01:10Z",
     steps: [
-      { id: "open-form", sequence: 1, label: "Open the new course form", expected: "New course", status: "passed", observed: "New course", evidenceIds: [] },
-      { id: "save-draft", sequence: 2, label: "Save the course as a draft", expected: "Draft saved", status: "failed", observed: "Untitled draft", evidenceIds: ["shot-save"] },
+      { id: "open-form", sequence: 1, label: "Open the new course form", expected: "New course", status: "passed", observed: "New course", evidenceIds: ["shot-form"] },
+      { id: "save-draft", sequence: 2, label: "Save the course as a draft", expected: "Draft saved", status: "failed", observed: "Untitled draft", evidenceIds: ["shot-title", "shot-save"] },
     ],
-    evidence: [{ ...failedBase, id: "shot-save", stepId: "save-draft", kind: "screenshot", file: "save-draft.png", mediaType: "image/png", bytes: failedShot.length, sha256: await sha256(failedShot) }],
+    evidence: await Promise.all(failedShots.map(async ({ id, stepId, file, bytes }) => ({ ...failedBase, id, stepId, kind: "screenshot" as const, file, mediaType: "image/png", bytes: bytes.length, sha256: await sha256(bytes) }))),
     evidenceState: "ready", replayState: "ready", cleanupState: "complete", receiptState: "available",
     live: { url: ORIGIN + "/live/expired", expiresAt: "2026-01-03T10:05:00Z" },
     replay: { url: `/v1/workspaces/${WS}/projects/${COURSES}/runs/run-course-failed/evidence/replay`, expiresAt: "2026-01-04T10:00:00Z" },
@@ -117,7 +124,20 @@ export async function installSyntheticApi() {
   const failedEvents = (["admitted", "started", "step", "step", "evidence", "terminal", "cleanup", "receipt"] as const)
     .map((type, index) => event(failedBase, index + 1, type, failed.updatedAt, type === "step" ? { stepId: index === 2 ? "open-form" : "save-draft" } : type === "terminal" ? { detail: "Observed text did not match." } : {}));
   failed.lastSequence = failedEvents.length;
-  runs.set(failed.runId, { run: failed, events: failedEvents, receipt: receiptFor(failed), files: new Map([["shot-save", { bytes: failedShot, type: "image/png" }]]) });
+  runs.set(failed.runId, { run: failed, events: failedEvents, receipt: receiptFor(failed), files: new Map(failedShots.map(({ id, bytes }) => [id, { bytes, type: "image/png" }])) });
+
+  // A course Run cancelled in the queue: it never started, so its facts were never copied onto it.
+  const cancelledBase = { workspaceId: WS, projectId: COURSES, runId: "run-course-cancelled", attemptId: "attempt-1" };
+  const cancelled: Run = {
+    ...cancelledBase, admission: courseAdmission("course-cancelled"), state: "cancelled",
+    createdAt: "2026-01-03T11:00:00Z", updatedAt: "2026-01-03T11:00:05Z",
+    steps: courseTest.steps.map(({ id, label, expectedText }, index) => ({ id, sequence: index + 1, label, expected: expectedText, status: "skipped" as const, evidenceIds: [] })),
+    evidence: [], evidenceState: "unavailable", replayState: "unavailable", cleanupState: "complete", receiptState: "available",
+    lastSequence: 4,
+  };
+  const cancelledEvents = (["admitted", "terminal", "cleanup", "receipt"] as const)
+    .map((type, index) => event(cancelledBase, index + 1, type, cancelled.updatedAt, type === "terminal" ? { detail: "Cancelled before execution." } : {}));
+  runs.set(cancelled.runId, { run: cancelled, events: cancelledEvents, receipt: receiptFor(cancelled), files: new Map() });
 
   // A course Run that progresses in real time; the start survives reload to test deep-link restore.
   const liveShot = await screenshot("New course", "Status: Draft saved");
@@ -143,6 +163,7 @@ export async function installSyntheticApi() {
     ];
     const run: Run = {
       ...liveBase, admission: courseAdmission("course-live"),
+      ...(t >= 4 ? { suppliedMemory: suppliedCourseMemory } : {}),
       state: t < 4 ? "queued" : t < 16 ? "running" : "passed",
       createdAt: at(0), updatedAt: at(Math.min(t, 26)), steps,
       evidence: t >= 15 ? [evidence] : [],
@@ -189,7 +210,7 @@ export async function installSyntheticApi() {
     if (resource === "memory" && parts.length === 5) return json(200, projectId === COURSES ? courseMemory : [memoryExample]);
     if (resource !== "runs") return problem(404, "not_found", "Unknown API path.");
     if (parts.length === 5) {
-      const list = ["run-example", "run-course-failed", "run-course-live"].map(find).filter((item): item is Stored => item !== null && item.run.projectId === projectId).map((item) => item.run);
+      const list = ["run-example", "run-course-failed", "run-course-cancelled", "run-course-live"].map(find).filter((item): item is Stored => item !== null && item.run.projectId === projectId).map((item) => item.run);
       return json(200, list);
     }
     const stored = find(parts[5] ?? "");
