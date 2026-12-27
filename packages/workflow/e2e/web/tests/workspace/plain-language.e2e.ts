@@ -86,17 +86,18 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
   const look = gate ? early({ gate, until: Date.now() + timeout, signal: over.signal }).catch(() => null) : null;
   // Its answer when it passed the check; otherwise it is ended, with the page back where it was.
   const answer = async () => {
-    if (!gate?.passed) over.abort();
-    const on = await look;
     gate?.close();
-    return gate?.passed ? (on ?? {}) : null;
+    const passed = gate ? (await gate.passed()) !== null : false;
+    if (!passed) over.abort();
+    const on = await look;
+    return passed ? (on ?? {}) : null;
   };
   try {
     await agent.waitFor(condition, { timeout, vision, ...(params ? { params } : {}) });
   } catch (err) {
     const on = await answer();
-    if (!isWaitTimeout(err)) throw err;
     if (on) return on;
+    if (!isWaitTimeout(err)) throw err;
     await finalAssert(agent, condition, vision, links);
   }
   return (await answer()) ?? {};

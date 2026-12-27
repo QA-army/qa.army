@@ -40,7 +40,7 @@ export class WaitGate {
   #held = false;
   /** The next picture may still be of the scrolled page. */
   #unsure = false;
-  #passed: string | null = null;
+  #passed: { explanation: string; still: () => Promise<boolean> } | null = null;
 
   constructor() {
     this.first = new Promise((resolve) => (this.#onFirst = resolve));
@@ -60,18 +60,21 @@ export class WaitGate {
     if (held[OPEN] === this) delete held[OPEN];
   }
 
-  get passed(): boolean {
-    return this.#passed !== null;
+  /** Lets the wait end as passed the next time that it asks its judge, if `still` finds the page as it was judged. */
+  pass(explanation: string, still: () => Promise<boolean>): void {
+    this.#passed = { explanation, still };
   }
 
-  /** Lets the wait end as passed, the next time that it asks its judge. */
-  pass(explanation: string): void {
-    this.#passed = explanation;
+  /** What the look said, while that goes for the page as it is now. Once it does not, the judge has the word again. */
+  async passed(): Promise<string | null> {
+    if (this.#passed && !(await this.#passed.still())) this.#passed = null;
+    return this.#passed?.explanation ?? null;
   }
 
   /**
    * Runs `look`, which scrolls the page and puts it back. It has to call `seen` before it does: the wait takes its next
    * picture only when its judge has answered, so once it is held here no picture of the scrolled page is on its way.
+   * The cost: a message that comes and goes within these seconds can be missed, when the look does not pass the check.
    */
   async whileScrolled<T>(look: (seen: () => Promise<void>) => Promise<T>, signal: AbortSignal): Promise<T> {
     let back!: () => void;
@@ -91,9 +94,10 @@ export class WaitGate {
   }
 
   async through(ask: () => PromiseLike<Generated>, signal: AbortSignal | undefined): Promise<Generated> {
-    if (this.#passed !== null) {
+    const passed = await this.passed();
+    if (passed !== null) {
       this.#onTold();
-      return this.#say('holds', this.#passed);
+      return this.#say('holds', passed);
     }
     if (this.#scrolled) {
       this.#held = true;
