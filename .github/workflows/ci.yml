@@ -62,11 +62,134 @@ jobs:
           fi
 
   packages:
-    name: Package checks and durable worker restart
+    name: Package checks (contracts, API, runner, UI)
     needs: scope
     if: needs.scope.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
+    steps:
+      - name: Fresh public clone of the exact candidate
+        env:
+          GH_READ_TOKEN: ${{ secrets.QA_ARMY_OSS_READ_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: npm ci and the local package origins
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          for pkg in apps/api apps/worker apps/ui packages/contracts packages/receipt packages/runner packages/workflow; do
+            test "$(realpath "node_modules/@qa-army/${pkg##*/}")" = "$PWD/$pkg"
+          done
+          test "$(realpath "node_modules/@qa-army-platform/contracts")" = "$PWD/packages/platform-contracts"
+          git diff --exit-code HEAD
+      - name: Restore Playwright Chromium cache
+        id: pw-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json') }}
+      - name: Install Playwright Chromium
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npm exec -- playwright install-deps chromium
+          else
+            npm exec -- playwright install --with-deps --only-shell chromium
+          fi
+      - name: Contracts, receipt, API, runner and UI
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm run build:packages
+          npm run typecheck:workflow
+          npm run verify:contracts
+          npm run verify:receipt
+          npm run test:api
+          npm run verify:runner
+          npm run check:ui
+          npm run build:ui
+          git diff --exit-code HEAD
+
+  workflow-checks:
+    name: Workflow verification checks
+    needs: scope
+    if: needs.scope.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fresh public clone of the exact candidate
+        env:
+          GH_READ_TOKEN: ${{ secrets.QA_ARMY_OSS_READ_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
+          git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            candidate/package-lock.json
+            candidate/packages/workflow/e2e/web/package-lock.json
+      - name: Install dependencies
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --prefix packages/workflow/e2e/web
+      - name: Restore Playwright Chromium cache
+        id: pw-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json') }}
+      - name: Install Playwright Chromium and ffmpeg
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npm exec -- playwright install-deps chromium
+          else
+            npm exec -- playwright install --with-deps --only-shell chromium
+          fi
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+      - name: Workflow verification suites
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm run build:packages
+          npm run verify:link-target-checks --workspace @qa-army/workflow
+          npm run verify:unsettled-checks --workspace @qa-army/workflow
+          npm run verify:provider-fallback --workspace @qa-army/workflow
+          npm run verify:live-view-policy --workspace @qa-army/workflow
+          npm run verify:model-tier --workspace @qa-army/workflow
+          git diff --exit-code HEAD
+
+  worker-restart:
+    name: Durable worker restart on real Temporal
+    needs: scope
+    if: needs.scope.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
@@ -90,37 +213,34 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: npm ci and the local package origins
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Install dependencies and build packages
         working-directory: candidate
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          for pkg in apps/api apps/worker apps/ui packages/contracts packages/receipt packages/runner packages/workflow; do
-            test "$(realpath "node_modules/@qa-army/${pkg##*/}")" = "$PWD/$pkg"
-          done
-          test "$(realpath "node_modules/@qa-army-platform/contracts")" = "$PWD/packages/platform-contracts"
-          git diff --exit-code HEAD
-      - name: Contracts, receipt, API, runner and UI
+          npm run build:packages
+      - name: Restore Playwright Chromium cache
+        id: pw-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json') }}
+      - name: Install Playwright Chromium
         working-directory: candidate
         run: |
           set -euo pipefail
-          npm exec -- playwright install --with-deps --only-shell chromium
-          npm run build:packages
-          npm run typecheck:workflow
-          npm run verify:contracts
-          npm run verify:receipt
-          npm run test:api
-          npm run verify:runner
-          npm ci --no-audit --no-fund --prefix packages/workflow/e2e/web
-          npm run verify:link-target-checks --workspace @qa-army/workflow
-          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
-          npm run verify:unsettled-checks --workspace @qa-army/workflow
-          npm run verify:provider-fallback --workspace @qa-army/workflow
-          npm run verify:live-view-policy --workspace @qa-army/workflow
-          npm run verify:model-tier --workspace @qa-army/workflow
-          npm run check:ui
-          npm run build:ui
-          git diff --exit-code HEAD
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npm exec -- playwright install-deps chromium
+          else
+            npm exec -- playwright install --with-deps --only-shell chromium
+          fi
+      - name: Restore Temporal CLI cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/tools
+          key: temporal-cli-1.6.0-linux-amd64-055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b
       - name: Browser playback and worker interruption and restart on real Temporal
         working-directory: candidate
         env:
@@ -129,9 +249,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/tools" "$GITHUB_WORKSPACE/proof"
-          curl -fsSL https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/tools/temporal.tar.gz"
-          echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $RUNNER_TEMP/tools/temporal.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/tools/temporal.tar.gz" -C "$RUNNER_TEMP/tools" temporal
+          if [ ! -x "$RUNNER_TEMP/tools/temporal" ]; then
+            curl -fsSL https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/tools/temporal.tar.gz"
+            echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $RUNNER_TEMP/tools/temporal.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/tools/temporal.tar.gz" -C "$RUNNER_TEMP/tools" temporal
+            rm -f "$RUNNER_TEMP/tools/temporal.tar.gz"
+          fi
           "$RUNNER_TEMP/tools/temporal" server start-dev --ip 127.0.0.1 --port 7233 --headless > "$RUNNER_TEMP/temporal.log" 2>&1 &
           daemon=$!
           trap 'kill "$daemon" || true' EXIT
@@ -170,7 +293,7 @@ jobs:
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
-          git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
           git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
           git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
@@ -180,9 +303,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Set up Docker Buildx for GHA layer cache
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: npm ci
         working-directory: candidate
         run: npm ci --no-audit --no-fund
+      - name: Warm Compose images with GHA BuildKit layer cache
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          TAG="${CANDIDATE_SHA:0:12}"
+          docker buildx build --load --target runtime             --build-arg "QA_ARMY_REVISION=$CANDIDATE_SHA"             --cache-from "type=gha,scope=qa-army-runtime-$QA_ARMY_ARCH"             --cache-to "type=gha,mode=max,scope=qa-army-runtime-$QA_ARMY_ARCH"             -t "qa-army-runtime:$TAG" .
+          docker buildx build --load --target ui             --build-arg "QA_ARMY_REVISION=$CANDIDATE_SHA"             --cache-from "type=gha,scope=qa-army-ui-$QA_ARMY_ARCH"             --cache-to "type=gha,mode=max,scope=qa-army-ui-$QA_ARMY_ARCH"             -t "qa-army-ui:$TAG" .
       - name: docker compose up --build --wait, first Run, tamper checks, restart and reopen
         working-directory: candidate
         env:
@@ -227,16 +361,18 @@ jobs:
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
-          git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
           git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
           git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: npm ci
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Install only @qa-army/receipt
         working-directory: candidate
-        run: npm ci --no-audit --no-fund
+        run: npm ci --no-audit --no-fund --workspace @qa-army/receipt --include-workspace-root=false
       - name: Download the Linux Run evidence
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -318,7 +454,7 @@ jobs:
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
-          git clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" candidate
           git -C candidate fetch --quiet origin "$CANDIDATE_SHA"
           git -C candidate checkout --quiet --detach "$CANDIDATE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
@@ -328,21 +464,41 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Restore Playwright Chromium cache
+        id: pw-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/local-browser
+          key: pw-chromium-local-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json') }}
+      - name: Restore Temporal CLI cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/local-tools
+          key: temporal-cli-1.6.0-linux-amd64-055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b
       - name: Workspace, Test Accounts, Memory, skill review and local PR diff with loopback-only networking
         working-directory: candidate
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/local-browser"
-          npm exec -- playwright install --with-deps --only-shell chromium
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npm exec -- playwright install-deps chromium
+          else
+            npm exec -- playwright install --with-deps --only-shell chromium
+          fi
           npm run build:packages
           npm run build:ui
           tools_dir="$RUNNER_TEMP/local-tools"
           clean_home="$RUNNER_TEMP/local-home"
           mkdir -p "$tools_dir" "$clean_home" "$RUNNER_TEMP/local-browser"
-          curl --fail --silent --show-error --location https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$tools_dir/temporal.tar.gz"
-          echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $tools_dir/temporal.tar.gz" | sha256sum -c -
-          tar -xzf "$tools_dir/temporal.tar.gz" -C "$tools_dir" temporal
+          if [ ! -x "$tools_dir/temporal" ]; then
+            curl --fail --silent --show-error --location https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$tools_dir/temporal.tar.gz"
+            echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $tools_dir/temporal.tar.gz" | sha256sum -c -
+            tar -xzf "$tools_dir/temporal.tar.gz" -C "$tools_dir" temporal
+            rm -f "$tools_dir/temporal.tar.gz"
+          fi
           # Network access is limited to loopback for Temporal, the browser and every client.
           sudo unshare --net bash -ec '
             ip link set lo up
@@ -369,7 +525,7 @@ jobs:
   required:
     name: required
     if: always()
-    needs: [scope, packages, install, receipt-macos, receive, project-tabs]
+    needs: [scope, packages, workflow-checks, worker-restart, install, receipt-macos, receive, project-tabs]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed on the exact candidate, or the change is documentation only
