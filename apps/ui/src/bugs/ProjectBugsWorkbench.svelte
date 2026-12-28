@@ -3,6 +3,7 @@
   import { onMount, untrack } from "svelte";
   import BugDetailDrawer from "./BugDetailDrawer.svelte";
   import {
+    BUGS_PAGE_SIZE,
     bugStateGroupToTab,
     bugTabToStateGroup,
     formatMb,
@@ -46,6 +47,8 @@
   let activeTab = $state<BugTabFilter>(untrack(() => bugStateGroupToTab(initialStateGroup)));
   let categoryFilter = $state<"" | BugCategory>(untrack(() => normalizeCategoryFilter(initialCategory)));
   let severityFilter = $state<"" | BugSeverity>("");
+  let visibleLimit = $state(BUGS_PAGE_SIZE);
+  let loadedProjectId: string | null = null;
   let loading = $state(true);
   let error = $state("");
   let data = $state<ProjectBugList | null>(null);
@@ -69,6 +72,11 @@
         ...(categoryFilter ? { category: categoryFilter } : {}),
         ...(severityFilter ? { severity: severityFilter } : {}),
       });
+      const nextProjectId = list.items[0]?.projectId ?? null;
+      if (loadedProjectId !== null && nextProjectId !== null && loadedProjectId !== nextProjectId) {
+        visibleLimit = BUGS_PAGE_SIZE;
+      }
+      if (nextProjectId !== null) loadedProjectId = nextProjectId;
       data = list;
       if (list.settings) settings = list.settings;
       const targetBugId = initialBugId ?? initialSelectedBugId;
@@ -76,6 +84,7 @@
         await openBug(targetBugId, false);
       } else if (!targetBugId && initialStateGroup === undefined && list.counts.triage === 0 && list.counts.open + list.counts.fixing > 0) {
         activeTab = "open";
+        visibleLimit = BUGS_PAGE_SIZE;
       }
     } catch (err) {
       error = err instanceof Error ? err.message : "Could not load Project bugs.";
@@ -108,12 +117,23 @@
 
   function selectTab(tab: BugTabFilter) {
     activeTab = tab;
+    visibleLimit = BUGS_PAGE_SIZE;
     onStateChange?.(bugTabToStateGroup(tab), categoryFilter || "ALL");
   }
 
   function handleCategoryChange() {
+    visibleLimit = BUGS_PAGE_SIZE;
     onStateChange?.(bugTabToStateGroup(activeTab), categoryFilter || "ALL");
     void refresh();
+  }
+
+  function handleSeverityChange() {
+    visibleLimit = BUGS_PAGE_SIZE;
+    void refresh();
+  }
+
+  function showMoreBugs() {
+    visibleLimit = Math.min(visibleBugs.length, visibleLimit + BUGS_PAGE_SIZE);
   }
 
   async function handleTriage(bugId: string, input: ProjectBugTriageInput) {
@@ -175,6 +195,12 @@
     });
   });
 
+  const renderedBugs = $derived(
+    visibleBugs.length <= visibleLimit ? visibleBugs : visibleBugs.slice(0, visibleLimit),
+  );
+
+  const remainingBugsCount = $derived(Math.max(0, visibleBugs.length - renderedBugs.length));
+
   const totalBugCount = $derived.by(() => {
     const c = data?.counts;
     if (!c) return 0;
@@ -193,6 +219,9 @@
       const next = e.key === "j"
         ? Math.min(visibleBugs.length - 1, idx + 1)
         : Math.max(0, idx <= 0 ? 0 : idx - 1);
+      if (next >= visibleLimit) {
+        visibleLimit = Math.min(visibleBugs.length, next + BUGS_PAGE_SIZE);
+      }
       e.preventDefault();
       void openBug(visibleBugs[next]!.id);
       return;
@@ -241,7 +270,7 @@
         <option value="MEMORY">Memory</option>
         <option value="CONSOLE_5XX">Console / 5xx</option>
       </select>
-      <select aria-label="Filter by severity" bind:value={severityFilter} onchange={() => void refresh()}>
+      <select aria-label="Filter by severity" bind:value={severityFilter} onchange={handleSeverityChange}>
         <option value="">All Severities</option>
         <option value="P0">P0</option>
         <option value="P1">P1</option>
@@ -299,7 +328,7 @@
         </div>
       {:else}
         <ul class="bugs-list">
-          {#each visibleBugs as bug (bug.id)}
+          {#each renderedBugs as bug (bug.id)}
             {@const ev = bug.latestEvidence}
             {@const active = selectedDetail?.bug.id === bug.id}
             <li class="bug-row" class:bug-row--active={active}>
@@ -332,6 +361,17 @@
             </li>
           {/each}
         </ul>
+        {#if remainingBugsCount > 0}
+          {@const nextBatch = Math.min(BUGS_PAGE_SIZE, remainingBugsCount)}
+          <div class="bugs-pagination" role="region" aria-label="Bug list pagination">
+            <span class="bugs-pagination__meta">
+              Showing {renderedBugs.length} of {visibleBugs.length} bugs
+            </span>
+            <button type="button" class="bugs-pagination__btn" onclick={showMoreBugs}>
+              Show {nextBatch} more ({remainingBugsCount} remaining)
+            </button>
+          </div>
+        {/if}
       {/if}
     </div>
 
@@ -386,5 +426,8 @@
   .bug-row__state { font: 600 11px / 1.2 var(--font-mono, monospace); color: var(--muted, #71717a); }
   .bugs-empty { border: 1px solid var(--line-soft, #d4d4d8); padding: 20px; border-radius: 0; background: var(--surface, #fff); }
   .bugs-empty p { margin: 6px 0 0; font-size: 13px; color: var(--muted, #52525b); }
+  .bugs-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-soft, #d4d4d8); border-top: 0; border-radius: 0; background: var(--surface, #fafafa); }
+  .bugs-pagination__meta { font: 500 11px / 1.2 var(--font-mono, monospace); color: var(--muted, #52525b); }
+  .bugs-pagination__btn { border: 1px solid var(--line-strong, #18181b); background: var(--surface, #fff); padding: 6px 10px; font: 600 11px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; color: inherit; }
   .bugs-error { border: 1px solid #c4372d; color: #c4372d; padding: 8px 10px; border-radius: 0; font-size: 13px; margin: 0; }
 </style>

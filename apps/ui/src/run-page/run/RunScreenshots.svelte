@@ -63,59 +63,120 @@
   let loadedRun: string | null = null;
   let loadedClient: RunClient | null = null;
   let loadedMode: RunClient['accessMode'];
+  let loadedReadable = false;
+  let loadedRetry = 0;
+  let scopeGen = 0;
+  let activeRequests = 0;
+  let currentIds: string[] = [];
+  const inFlight = new Set<string>();
+  const failedById = new Map<string, ScreenshotLoadFailure>();
   const cached = new Map<string, { screenshot: RunScreenshot; url: string }>();
   const release = () => { for (const item of cached.values()) URL.revokeObjectURL(item.url); cached.clear(); };
-  onDestroy(release);
+  const syncGalleryState = () => {
+    images = currentIds.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+    loadFailures = currentIds.flatMap(evidenceId => failedById.has(evidenceId) ? [failedById.get(evidenceId)!] : []);
+  };
+  onDestroy(() => {
+    scopeGen += 1;
+    activeRequests = 0;
+    inFlight.clear();
+    failedById.clear();
+    release();
+  });
   // Parent receipt/title refreshes must not retry failed or pending evidence.
   // Only explicit evidence, authority or retry changes start another request.
   let screenshotClient = $derived(runs);
-  let screenshotRequest = $derived(JSON.stringify({ runId, evidenceKey, retry, terminal, accessMode: runs.accessMode }));
+  let screenshotRequest = $derived(JSON.stringify({ runId, evidenceKey, retry, readable: runs.accessMode !== 'history-only' || terminal, accessMode: runs.accessMode }));
   $effect(() => {
     const client = screenshotClient;
-    const { runId: id, evidenceKey: key, terminal: final } = JSON.parse(screenshotRequest) as { runId: string; evidenceKey: string; terminal: boolean };
-    const readable = client.accessMode !== 'history-only' || final;
+    const { runId: id, evidenceKey: key, retry: retryCount, readable } = JSON.parse(screenshotRequest) as { runId: string; evidenceKey: string; retry: number; readable: boolean };
     const ids = key ? key.split(':') : [];
-    let active = true;
-    if (loadedRun !== id || loadedClient !== client || loadedMode !== client.accessMode || !readable) { release(); loadedRun = id; loadedClient = client; loadedMode = client.accessMode; images = []; loadFailures = []; }
-    for (const [evidenceId, item] of cached) if (!ids.includes(evidenceId)) {
+    const idSet = new Set(ids);
+    currentIds = ids;
+
+    const hardReset = loadedRun !== id || loadedClient !== client || loadedMode !== client.accessMode || !readable;
+    const retryReset = loadedRetry !== retryCount;
+    const becameReadable = readable && !loadedReadable;
+    if (hardReset || retryReset || becameReadable) {
+      scopeGen += 1;
+      activeRequests = 0;
+      inFlight.clear();
+      failedById.clear();
+      loadedRun = id;
+      loadedClient = client;
+      loadedMode = client.accessMode;
+      loadedReadable = readable;
+      loadedRetry = retryCount;
+      if (hardReset) release();
+      failure = null;
+      loading = false;
+      untrack(() => { syncGalleryState(); });
+    }
+
+    for (const [evidenceId, item] of cached) if (!idSet.has(evidenceId)) {
       URL.revokeObjectURL(item.url);
       cached.delete(evidenceId);
     }
-    loadFailures = [];
-    failure = null; loading = false;
-    if (ids.some(evidenceId => !cached.has(evidenceId)) && readable) {
+    for (const evidenceId of failedById.keys()) if (!idSet.has(evidenceId)) {
+      failedById.delete(evidenceId);
+    }
+
+    const missing = readable ? ids.filter(evidenceId => !cached.has(evidenceId) && !inFlight.has(evidenceId) && !failedById.has(evidenceId)) : [];
+    if (missing.length > 0) {
+      const gen = scopeGen;
+      for (const evidenceId of missing) inFlight.add(evidenceId);
+      activeRequests += 1;
       loading = true;
-      void client.loadScreenshots(id, ids.filter(evidenceId => !cached.has(evidenceId))).then(result => {
-        if (!active) return;
+      void client.loadScreenshots(id, missing).then(result => {
+        if (gen !== scopeGen) return;
         const gallery: RunScreenshotGallery = Array.isArray(result) ? { screenshots: result as readonly RunScreenshot[], failures: [] } : result as RunScreenshotGallery;
-        const failures = [...gallery.failures];
+        const activeIdSet = new Set(currentIds);
         let galleryBytes = [...cached.values()].reduce((total, item) => total + item.screenshot.bytes.byteLength, 0);
         for (const screenshot of gallery.screenshots) {
           const evidenceId = screenshot.evidence.evidenceId;
-          if (cached.has(evidenceId)) continue;
+          if (!activeIdSet.has(evidenceId) || cached.has(evidenceId)) continue;
           if (galleryBytes + screenshot.bytes.byteLength > maximumScreenshotGalleryBytes) {
-            failures.push({ evidenceId, message: 'The screenshot exceeds the gallery size limit.' });
+            failedById.set(evidenceId, { evidenceId, message: 'The screenshot exceeds the gallery size limit.' });
             continue;
           }
           galleryBytes += screenshot.bytes.byteLength;
           const url = URL.createObjectURL(new Blob([screenshot.bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
-          cached.set(screenshot.evidence.evidenceId, { screenshot, url });
+          cached.set(evidenceId, { screenshot, url });
+          failedById.delete(evidenceId);
         }
-        loadFailures = failures;
-        images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+        for (const item of gallery.failures) {
+          if (activeIdSet.has(item.evidenceId) && !cached.has(item.evidenceId)) {
+            failedById.set(item.evidenceId, item);
+          }
+        }
+        if (currentIds.every(evidenceId => cached.has(evidenceId))) {
+          failure = null;
+        }
+        syncGalleryState();
       }).catch(error => {
-        if (!active) return;
+        if (gen !== scopeGen) return;
         if (isAuthFailure(error)) {
+          scopeGen += 1;
+          activeRequests = 0;
+          inFlight.clear();
+          failedById.clear();
           release();
           images = [];
+          loadFailures = [];
+          loading = false;
         } else {
-          images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+          syncGalleryState();
         }
         failure = error instanceof Error ? error.message : 'Run screenshots are unavailable.';
-      })
-        .finally(() => { if (active) loading = false; });
-    } else untrack(() => { images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []); });
-    return () => { active = false; };
+      }).finally(() => {
+        if (gen !== scopeGen) return;
+        for (const evidenceId of missing) inFlight.delete(evidenceId);
+        activeRequests = Math.max(0, activeRequests - 1);
+        loading = activeRequests > 0;
+      });
+    } else {
+      untrack(() => { syncGalleryState(); });
+    }
   });
 </script>
 {#snippet content()}
