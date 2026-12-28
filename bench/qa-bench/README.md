@@ -50,9 +50,16 @@ Status: **not yet run**. No QA.army result on QA Bench has been measured.
 
 On GitHub: push to a `bench/qa-bench-*` branch, or dispatch
 [`qa-bench.yml`](../../.github/workflows/qa-bench.yml) by hand. It reads `OPENAI_API_KEY` (required,
-for the judge) and the key for `QA_ARMY_MODEL` from the repository's secrets, builds the October
-fixtures, runs on a GitHub runner with local Docker, grades with both graders, writes the comparison
-to the job summary and keeps every raw output as an artifact for 30 days.
+for the judge) and the key for `QA_ARMY_MODEL` from the repository's secrets and builds the October
+fixtures. Each area then runs on its own GitHub runner with local Docker, up to 20 at once, so a full
+pass of all 20 areas takes about as long as one area. A last job merges the areas, grades them with
+both graders, writes the comparison to the job summary and keeps every raw output as an artifact for
+30 days. `fixtures` takes `oss-areas` for all 20 areas, an app such as `gitea`, or a comma-separated
+list. [`list-fixtures.mjs`](list-fixtures.mjs) expands it.
+
+The 269 to beat is Mo's 60-minute total in the harness's `results/2026-11-02.csv` (Momentic's v2
+rerun, graded on the same fixtures and labels as `e77c72b`). That file gives Mo's score and cost for
+every area, so a run on part of the benchmark can be compared area by area.
 
 Locally:
 
