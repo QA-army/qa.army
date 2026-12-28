@@ -10,17 +10,24 @@ import {
   ChildWorkflowFailure,
   executeChild,
   isCancellation,
+  log,
   ParentClosePolicy,
+  patched,
   proxyActivities,
+  sleep,
+  startChild,
   WorkflowIdReusePolicy,
 } from '@temporalio/workflow';
+import { addExploreRoutesSignal } from './discovery-run.ts';
+import { explorePlan } from './explore-progress.ts';
+import type { FirstRunActivities, FirstRunJourney } from './first-run.ts';
 import type {
   DiscoveryExecutionResult,
   DiscoveryRunInput,
   DiscoveryRunWorkflow,
   ExploreReconSeed,
 } from './discovery-run.ts';
-import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE } from './shared.ts';
+import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, FIRST_RUN_PATCH } from './shared.ts';
 
 export interface OnboardingProjectWorkflowInput {
   readonly userId: string;
@@ -40,6 +47,8 @@ export interface FastProbeOutput {
   readonly detectedAuthWall: boolean;
   readonly repoIntentExcerpt?: string | null;
   readonly unavailableCode?: string;
+  /** The site's own map was still being read when the probe returned. */
+  readonly reconPending?: boolean;
 }
 
 export interface StarterSuiteCommitResult {
@@ -50,6 +59,8 @@ export interface StarterSuiteCommitResult {
   readonly moveCount: number;
   readonly detectedAuthWall: boolean;
   readonly findingsSummary?: string;
+  /** Every Test that was saved, the most important first. */
+  readonly tests?: readonly { readonly testId: string; readonly name: string }[];
 }
 
 export interface EnrichmentBranchOutcome {
@@ -71,6 +82,8 @@ export interface OnboardingProjectActivities {
     readonly request: OnboardingProjectWorkflowInput;
     readonly probe: FastProbeOutput;
     readonly exploreResult: DiscoveryExecutionResult;
+    /** What to save instead of the explored paths, when there are any. */
+    readonly journeys?: readonly FirstRunJourney[];
   }): Promise<StarterSuiteCommitResult>;
   commitDeterministicFallback(input: {
     readonly request: OnboardingProjectWorkflowInput;
@@ -130,6 +143,38 @@ const enrichmentActs = proxyActivities<
   retry: { maximumAttempts: 2 },
 });
 
+const firstRunActs = proxyActivities<FirstRunActivities>({
+  taskQueue: CONTROL_QUEUE,
+  startToCloseTimeout: '45 seconds',
+  retry: { maximumAttempts: 3 },
+});
+
+/** The exploration before the first Runs. It ends with the turn during which this passes. */
+const FIRST_EXPLORE_MS = 35_000;
+/** How often the first Runs are looked at, and when to stop waiting for them. */
+const FIRST_RUNS = { lookEvery: '2 seconds', giveUpAfterMs: 10 * 60_000 } as const;
+
+/** Runs the first Tests and keeps the assessment up to date. Never fails the onboarding, which has its Tests already. */
+async function runFirstTests(
+  request: OnboardingProjectWorkflowInput,
+  probe: FastProbeOutput,
+  suite: StarterSuiteCommitResult,
+  explored: DiscoveryExecutionResult | null,
+): Promise<void> {
+  const until = Date.now() + FIRST_RUNS.giveUpAfterMs;
+  try {
+    let state = await firstRunActs.startFirstRun({ request, probe, suite, ...(explored?.signInRoute ? { signInRoute: explored.signInRoute } : {}), ...(explored?.blocked ? { blocked: explored.blocked } : {}) });
+    for (let last = false; !state.done && !last; ) {
+      await sleep(FIRST_RUNS.lookEvery);
+      last = Date.now() >= until;
+      state = await firstRunActs.advanceFirstRun({ request, state, last });
+    }
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    log.warn('the first Runs could not be followed to their end', { generationId: request.generationId, error: String(error).slice(0, 200) });
+  }
+}
+
 function extractFatalTargetCode(error: unknown): string | null {
   let cursor: unknown = error;
   for (let depth = 0; depth < 6 && cursor; depth++) {
@@ -183,6 +228,7 @@ export async function OnboardingProjectWorkflow(
     return { status: 'FAILED', errorCode: probe.unavailableCode };
   }
 
+  const firstRun = patched(FIRST_RUN_PATCH);
   let exploreResult: DiscoveryExecutionResult | null = null;
   let fallbackReason = 'Live exploration did not return observed browser steps.';
   try {
@@ -199,14 +245,34 @@ export async function OnboardingProjectWorkflow(
       timeoutMs: 180_000,
       ...(input.dedicatedSoldier ? { dedicatedSoldier: true } : {}),
       ...(probe.reconSeed ? { reconSeed: probe.reconSeed } : {}),
+      // There is no earlier knowledge of a new Project to look up.
+      ...(firstRun ? { ...explorePlan(probe.reconSeed?.routes ?? []), timeoutMs: FIRST_EXPLORE_MS, contextEnriched: true } : {}),
     };
-    exploreResult = await executeChild<typeof DiscoveryRunWorkflow>(DISCOVERY_RUN_WORKFLOW_TYPE, {
+    const childOptions = {
       workflowId: `onboarding-explore:${input.generationId}`,
       taskQueue: CONTROL_QUEUE,
       workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
       parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
-      args: [discoveryInput],
-    });
+      args: [discoveryInput] as [DiscoveryRunInput],
+    };
+    if (firstRun) {
+      const exploring = await startChild<typeof DiscoveryRunWorkflow>(DISCOVERY_RUN_WORKFLOW_TYPE, childOptions);
+      if (probe.reconPending) {
+        // The exploration began without the site's own map. It gets the map's routes when they are there.
+        const early = probe;
+        void firstRunActs.finishRecon({ request: input, probe: early })
+          .then(async (late) => {
+            if (!late) return;
+            probe = { ...probe, reconSeed: late };
+            await exploring.signal(addExploreRoutesSignal, late.routes);
+          })
+          // It may be over by then.
+          .catch(() => {});
+      }
+      exploreResult = await exploring.result();
+    } else {
+      exploreResult = await executeChild<typeof DiscoveryRunWorkflow>(DISCOVERY_RUN_WORKFLOW_TYPE, childOptions);
+    }
     // The site redirected to its own "www." or https form: Tests, Memory and Personas belong to that address.
     if (exploreResult.settledTargetUrl) probe = { ...probe, safeTargetUrl: exploreResult.settledTargetUrl };
     if (exploreResult.redirectedTo) fallbackReason = exploreResult.summary;
@@ -230,11 +296,19 @@ export async function OnboardingProjectWorkflow(
   let suite: StarterSuiteCommitResult;
   let fallbackUsed = false;
   if (exploreResult?.observedSteps?.length) {
+    let journeys: readonly FirstRunJourney[] = [];
+    if (firstRun) {
+      ({ journeys } = await firstRunActs.planFirstRunJourneys({ request: input, probe, exploreResult }).catch((error: unknown) => {
+        if (isCancellation(error)) throw error;
+        return { journeys: [] };
+      }));
+    }
     try {
       suite = await probeActs.compileAndCommitStarterSuite({
         request: input,
         probe,
         exploreResult,
+        ...(journeys.length > 0 ? { journeys } : {}),
       });
     } catch (error) {
       if (isCancellation(error)) throw error;
@@ -258,6 +332,9 @@ export async function OnboardingProjectWorkflow(
   }
 
   // Post-READY parallel fail-open enrichment: Intent (INTENT.md + Memory + SLA) & Starter Personas.
+  const running = firstRun ? runFirstTests(input, probe, suite, exploreResult) : undefined;
+  // Its cancellation is reported where it is awaited, below.
+  running?.catch(() => {});
   const [intentSettled, personasSettled] = await Promise.allSettled([
     enrichmentActs.hydrateProjectIntent({ request: input, suite, probe }),
     enrichmentActs.seedStarterPersonas({ request: input, suite, probe }),
@@ -313,6 +390,7 @@ export async function OnboardingProjectWorkflow(
     }
   }
 
+  await running;
   return {
     status: 'READY',
     testId: suite.testId,

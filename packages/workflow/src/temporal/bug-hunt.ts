@@ -6,7 +6,10 @@
 //   testRunWorkflow to confirm deterministic `ASSERTION_FAILED`, and records its mandatory Memory receipt.
 import {
   CancellationScope,
+  isCancellation,
+  log,
   ParentClosePolicy,
+  patched,
   proxyActivities,
   startChild,
   WorkflowIdReusePolicy,
@@ -17,7 +20,9 @@ import {
   RUNS_QUEUE,
   WORKFLOW_TYPE,
   type TestRunInput,
+  WORK_LIFECYCLE_PATCH,
 } from './shared.ts';
+import { beginWork, checkWork, endWork, type WorkEnding, type WorkRef } from './work-lifecycle.ts';
 import type {
   DiscoveryExecutionResult,
   DiscoveryRunInput,
@@ -49,6 +54,8 @@ export interface BugHuntInput {
   readonly verifyRepros: boolean;
   readonly openApiSpecUrl?: string;
   readonly dedicatedSoldier?: boolean;
+  /** The improvement cycle this hunt belongs to. When the cycle stops, the hunt stops. */
+  readonly cycleId?: string;
 }
 
 export interface PlannedHunterCharter {
@@ -111,7 +118,37 @@ export interface BugHuntActivities {
   checkReproAssertionFailed(input: { workspaceId: string; runId: string }): Promise<boolean>;
 }
 
+/** How long one hunter may explore. */
+const HUNTER_MS = 360_000;
+
 export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSummary> {
+  if (!patched(WORK_LIFECYCLE_PATCH)) return hunt(input);
+
+  const work: WorkRef = {
+    purpose: 'HUNT',
+    sourceId: input.huntId,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    ...(input.cycleId ? { cycleId: input.cycleId } : {}),
+  };
+  // Each hunter's browser is closed by its own exploration, which has ended by the time this one does.
+  let ending: WorkEnding = { status: 'COMPLETED', closed: true };
+  try {
+    const answer = await beginWork({ ...work, reservedMs: HUNTER_MS });
+    if (!answer.allowed) {
+      ending = { status: 'CANCELLED', closed: true };
+      return { huntId: input.huntId, huntersPlanned: 0, exploreRunsCompleted: 0, rawFindings: 0, confirmedBugs: [], unverifiedFindings: [], memoryReceiptId: '' };
+    }
+    return await hunt(input, work);
+  } catch (error) {
+    ending = { status: isCancellation(error) ? 'CANCELLED' : 'FAILED', closed: true };
+    throw error;
+  } finally {
+    await endWork(work, ending);
+  }
+}
+
+async function hunt(input: BugHuntInput, work?: WorkRef): Promise<BugHuntSummary> {
   const count = Math.max(1, Math.min(MAX_HUNT_HUNTERS, Math.floor(input.count)));
   const maxConcurrent = Math.max(1, Math.min(MAX_HUNT_HUNTERS, Math.floor(input.maxConcurrent)));
 
@@ -127,9 +164,15 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
   // Parallel Fan-Out: run up to `maxConcurrent` DiscoveryRunWorkflow children at once.
   const explorations: DiscoveryExecutionResult[] = new Array(charters.length);
   let nextIdx = 0;
+  let stopped = false;
+  let lastFailure: unknown;
 
   async function exploreSlot(): Promise<void> {
-    while (nextIdx < charters.length) {
+    while (nextIdx < charters.length && !stopped) {
+      if (work?.cycleId && !(await checkWork(work)).allowed) {
+        stopped = true;
+        return;
+      }
       const i = nextIdx++;
       const charter = charters[i]!;
       const exploreRunId = `${input.huntId}-exp-${charter.hunterIndex}`;
@@ -143,7 +186,7 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
         ...(charter.startRoute ? { startRoute: charter.startRoute } : {}),
         mode: 'read-only',
         maxSteps: 6,
-        timeoutMs: 360_000,
+        timeoutMs: HUNTER_MS,
         personaId: charter.personaId,
         personaPrompt: charter.personaPrompt,
         ...(charter.testAccountId ? { testAccountId: charter.testAccountId } : {}),
@@ -157,6 +200,7 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
         contextEnriched: charter.contextEnriched ?? true,
         ...(i === 0 && input.openApiSpecUrl ? { openApiSpecUrl: input.openApiSpecUrl } : {}),
         ...(input.dedicatedSoldier ? { dedicatedSoldier: true } : {}),
+        ...(work?.cycleId ? { cycleId: work.cycleId } : {}),
       };
       const handle = await startChild<typeof DiscoveryRunWorkflow>(DISCOVERY_RUN_WORKFLOW_TYPE, {
         workflowId: `hunt:${input.huntId}:explore:${charter.hunterIndex}`,
@@ -165,7 +209,14 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
         parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
         workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
       });
-      explorations[i] = await handle.result();
+      try {
+        explorations[i] = await handle.result();
+      } catch (error) {
+        if (!work || isCancellation(error)) throw error;
+        // One hunter that broke down does not take away what the others find.
+        lastFailure = error;
+        log.warn('a hunter failed', { huntId: input.huntId, hunter: charter.hunterIndex, error: String(error).slice(0, 200) });
+      }
     }
   }
 
@@ -176,6 +227,7 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
   });
 
   const completedExplorations = explorations.filter((e): e is DiscoveryExecutionResult => e !== undefined);
+  if (work && completedExplorations.length === 0 && lastFailure !== undefined) throw lastFailure;
   const rawFindings = completedExplorations.reduce((sum, e) => sum + e.findings.length, 0);
 
   // Turn 2: Hermes deduplicates findings and optionally authors failing e2e repro Tests.
@@ -185,7 +237,7 @@ export async function BugHuntWorkflow(input: BugHuntInput): Promise<BugHuntSumma
   });
 
   const reproResults: { candidate: ReproCandidate; assertionFailed: boolean }[] = [];
-  if (input.verifyRepros && triaged.reproCandidates.length > 0) {
+  if (input.verifyRepros && !stopped && triaged.reproCandidates.length > 0) {
     let reproCursor = 0;
     async function reproSlot(): Promise<void> {
       while (reproCursor < triaged.reproCandidates.length) {

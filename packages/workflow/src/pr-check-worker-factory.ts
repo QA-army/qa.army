@@ -86,6 +86,9 @@ import {
   type StepHandoffWorkflowResolution,
   type TestRunInput,
 } from './temporal/shared.ts';
+import { routeKinds } from './temporal/explore-progress.ts';
+import { type FirstRunActivities, noFirstRun } from './temporal/first-run.ts';
+import { noWorkLifecycle, type WorkLifecycleActivities } from './temporal/work-lifecycle.ts';
 import {
   createLocalStepCombinationActivities,
   type StepCombinationActivities,
@@ -123,7 +126,7 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
     reconcileCleanup: (ref: RunRef) => Promise<{ cleaned: number; failed: number }>;
   };
   /** Optional control-queue activities for TestGenerationWorkflow and OnboardingProjectWorkflow. */
-  generationActivities?: Partial<TestGenerationActivities & OnboardingProjectActivities>;
+  generationActivities?: Partial<TestGenerationActivities & OnboardingProjectActivities & FirstRunActivities>;
   /** Optional control-queue activities for FirecrawlContextCrawlWorkflow. */
   siteContextActivities?: Partial<FirecrawlContextCrawlActivities>;
   /** Optional control-queue activities for ScoutCoordinatorWorkflow. */
@@ -140,6 +143,8 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
    * is checked before it opens, redirects and page resources included. Without it the host's own network applies.
    */
   allowExploreAddress?: (address: string) => boolean;
+  /** Records how explorations and hunts begin and end and what they find, and stops those of a stopped cycle. Without it nothing is recorded or refused. */
+  workLifecycle?: WorkLifecycleActivities;
   /** Optional context enricher run on CONTROL_QUEUE before DiscoveryRunWorkflow executes. */
   enrichExploreContext?: (input: DiscoveryRunInput) => Promise<DiscoveryRunInput>;
   /** Optional Wave 3 turn-level discovery planner run on CONTROL_QUEUE (e.g. hosted Bedrock planner). */
@@ -405,6 +410,8 @@ function makeSyntheticExploreRunJob(run: DiscoveryRunInput, targetUrl: string, t
 }
 
 const DEFAULT_ACTIVITY_HEARTBEAT_MS = 5_000;
+/** A worker learns of a cancellation from the answer to a heartbeat, and holds heartbeats back for up to this long. */
+const STOPS_WITHIN = '5 seconds';
 
 interface DiscoveryActivityRuntime {
   readonly signal: AbortSignal;
@@ -562,6 +569,8 @@ function createTurnLoopDiscoveryActivities(deps: {
                   value?: unknown;
                   checked?: boolean;
                   disabled?: boolean;
+                  className?: unknown;
+                  parentElement?: { tagName?: string; className?: unknown; parentElement?: { tagName?: string; className?: unknown } | null } | null;
                 }>;
               };
             }).document;
@@ -569,6 +578,8 @@ function createTurnLoopDiscoveryActivities(deps: {
             let hasCanvasOrWebGL = false;
             const interactive: string[] = [];
             const links: string[] = [];
+            const repeated: string[] = [];
+            let asksForPassword = false;
             // What the page offers and says. Running text is left out: a clock or a ticker is not a change.
             const state: string[] = [title];
             try {
@@ -591,15 +602,32 @@ function createTurnLoopDiscoveryActivities(deps: {
                   if (links.length >= 200) break;
                   if (typeof el.href === 'string') links.push(el.href);
                 }
+                for (const el of doc.querySelectorAll('input[type="password"]')) {
+                  if (el.checkVisibility?.() !== false) asksForPassword = true;
+                }
+                // Controls of one make in one kind of place, such as the button on each of 50 product cards, are one
+                // template: the first says what they do, and the rest would push everything else off the list.
+                const makes = new Map<string, { count: number; first: string }>();
+                let scanned = 0;
                 for (const el of doc.querySelectorAll('a[href], button, [role="button"], input, select, textarea')) {
-                  if (interactive.length >= 25) break;
+                  if (++scanned > 1_000) break;
+                  if (el.checkVisibility?.() === false) continue;
+                  const up = el.parentElement;
+                  const isField = /^(?:INPUT|SELECT|TEXTAREA)$/.test(el.tagName ?? '');
+                  const make = [el, up, up?.parentElement].map((e) => `${e?.tagName}.${typeof e?.className === 'string' ? e.className : ''}`).join('<');
                   const tag = (el.tagName ?? '').toLowerCase();
                   const label = (el.getAttribute?.('aria-label') || el.textContent || el.getAttribute?.('placeholder') || el.getAttribute?.('href') || '')
                     .replace(/\s+/g, ' ')
                     .trim()
                     .slice(0, 60);
-                  if (label) interactive.push(`${tag}:${label}`);
+                  if (!label) continue;
+                  const seen = makes.get(make);
+                  if (seen) seen.count += 1;
+                  else makes.set(make, { count: 1, first: `${tag}:${label}` });
+                  // A menu has its first few links of one make too, and each of those is a place of its own.
+                  if ((isField || (seen?.count ?? 1) <= 8) && interactive.length < 40) interactive.push(`${tag}:${label}`);
                 }
+                for (const { count, first } of makes.values()) if (count > 8 && repeated.length < 5) repeated.push(`${count} like ${first}`);
               }
             } catch {
               // Best-effort DOM summary.
@@ -610,12 +638,23 @@ function createTurnLoopDiscoveryActivities(deps: {
               interactiveSummary: interactive.join(' | ').slice(0, 1_500) || undefined,
               state: state.join('\n'),
               links,
+              repeated,
+              asksForPassword,
+              httpStatus: ((globalThis as unknown as { performance: { getEntriesByType(type: string): unknown[] } }).performance.getEntriesByType('navigation')[0] as { responseStatus?: number } | undefined)?.responseStatus || undefined,
             };
           })
-          .catch(() => ({ pageTitle: undefined, hasCanvasOrWebGL: false, interactiveSummary: undefined, state: undefined, links: [] as string[] }));
-        const linkRoutes = [
+          .catch(() => ({ pageTitle: undefined, hasCanvasOrWebGL: false, interactiveSummary: undefined, state: undefined, links: [] as string[], repeated: [] as string[], asksForPassword: false, httpStatus: undefined }));
+        const allRoutes = [
           ...new Set((pageMeta.links ?? []).map((href) => normalizeUrlOriginAndRoute(href, input.targetOrigin)).filter((l) => l.sameOrigin && l.routePath.length <= 200).map((l) => l.routePath)),
-        ].slice(0, 30);
+        ]
+        // Of 50 product pages a few are enough to know the kind; the rest would leave no room for the other pages.
+        const kindOf = routeKinds(allRoutes);
+        const perKind = new Map<string, number>();
+        const linkRoutes = allRoutes.filter((route) => {
+          const n = (perKind.get(kindOf(route)) ?? 0) + 1;
+          perKind.set(kindOf(route), n);
+          return n <= 4;
+        }).slice(0, 30);
 
         let screenshotKey: string | undefined;
         if (typeof livePage.screenshot === 'function') {
@@ -645,6 +684,9 @@ function createTurnLoopDiscoveryActivities(deps: {
           ...(pageMeta.interactiveSummary ? { interactiveSummary: pageMeta.interactiveSummary } : {}),
           ...(pageMeta.state !== undefined ? { pageFingerprint: createHash('sha256').update(pageMeta.state).digest('hex').slice(0, 16) } : {}),
           ...(linkRoutes.length > 0 ? { linkRoutes } : {}),
+          ...(pageMeta.repeated?.length ? { repeated: pageMeta.repeated } : {}),
+          ...(pageMeta.asksForPassword ? { asksForPassword: true } : {}),
+          ...(pageMeta.httpStatus ? { httpStatus: pageMeta.httpStatus } : {}),
           hasCanvasOrWebGL: pageMeta.hasCanvasOrWebGL,
           replayOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, nowMs),
           capturedAt: new Date(nowMs).toISOString(),
@@ -845,7 +887,9 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
                 input.summary ||
                 `Turn-level discovery completed (${input.turnsCompleted} turn(s), ${input.visitedRoutes.length} route(s)).`,
               stepsCompleted: input.turnsCompleted,
-              findings: [],
+              findings: input.findings ?? [],
+              ...(input.blocked ? { blocked: input.blocked } : {}),
+              ...(input.signInRoute ? { signInRoute: input.signInRoute } : {}),
               screensPlaced: input.visitedRoutes.length,
               newScreens: input.visitedRoutes.length,
               observedSteps: [...input.observedSteps],
@@ -883,6 +927,8 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         taskQueue: CONTROL_QUEUE,
         ...workflows,
         activities: {
+          ...noWorkLifecycle,
+          ...(ports.workLifecycle ?? {}),
           ...prSelection,
           selectPrCheckTests: prCheck.selectPrCheckTests,
           enrichExploreContext: controlOnlyExplore.enrichExploreContext ?? (async (input: DiscoveryRunInput) => input),
@@ -895,6 +941,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           alignUserJourneysAndCoverage: async () => ({ journeysTotal: 0, coveredCount: 0, partialCount: 0, uncoveredCount: 0, driftingCount: 0, edgesWritten: 0 }),
           synthesizeInsightsRecommendationsAndBugs: async () => ({ insightsCount: 0, recommendationsCount: 0, bugsPromoted: 0, edgesWritten: 0, intentDocRefreshed: false, usedDecisionModel: false }),
           ...(ports.intentSynthesisActivities ?? {}),
+          ...noFirstRun,
           ...(ports.generationActivities ?? {}),
           ...(ports.siteContextActivities ?? {}),
           ...(ports.scoutActivities ?? {}),
@@ -1174,6 +1221,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         connection,
         namespace,
         taskQueue: MIDSCENE_QUEUE,
+        maxHeartbeatThrottleInterval: STOPS_WITHIN,
         activities: {
           runFlow: midsceneRunFlow,
           ...(stepLevelEnabled && turnLoopDiscovery
@@ -1189,6 +1237,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         connection,
         namespace,
         taskQueue: SOLDIER_QUEUE,
+        maxHeartbeatThrottleInterval: STOPS_WITHIN,
         activities: {
           acquireExploreSession: explore.acquireExploreSession,
           executeExploreOrScout: explore.executeExploreOrScout,
@@ -1213,6 +1262,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           connection,
           namespace,
           taskQueue: activeStickyQueue,
+          maxHeartbeatThrottleInterval: STOPS_WITHIN,
           activities: {
             runStepActivity,
             finalizeSessionActivity,

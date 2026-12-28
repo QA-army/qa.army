@@ -395,6 +395,8 @@ interface ExploreTracking {
   readonly work: WorkRef;
   readonly addedRoutes: string[];
   closed: boolean;
+  /** The cycle was stopped while this ran. */
+  stopped?: boolean;
   /** Saves the pages and findings seen so far. Set while there is something to save. */
   savePartial?: () => Promise<unknown>;
 }
@@ -587,6 +589,7 @@ async function runWebDiscoveryTurnLoop(
       });
       const [obs, answer] = await Promise.all([observing, tracking?.work.cycleId ? checkWork(tracking.work) : undefined]);
       if (answer && !answer.allowed) {
+        if (tracking && answer.reason !== 'BUDGET_SPENT') tracking.stopped = true;
         ended = answer.reason === 'BUDGET_SPENT' ? 'time' : 'aborted';
         stopSummary = answer.reason === 'BUDGET_SPENT' ? 'This cycle has used its device time.' : 'This cycle was stopped.';
         break;
@@ -883,7 +886,7 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
       }
     }
     const result = await explore(input, tracking);
-    ending = { status: 'COMPLETED', ...(result.blocked ? { blocked: result.blocked } : {}) };
+    ending = { status: tracking.stopped ? 'CANCELLED' : 'COMPLETED', ...(result.blocked ? { blocked: result.blocked } : {}) };
     return result;
   } catch (error) {
     if (!(error instanceof ContinueAsNew)) {

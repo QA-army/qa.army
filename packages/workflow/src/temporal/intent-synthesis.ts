@@ -2,6 +2,7 @@
 // Screengraph <-> Memory <-> Business/Product/User Intent <-> User Journeys -> Insights, Recommendations, and Bugs.
 // Runs on CONTROL_QUEUE (`qa-army-control`) with debounced `intent-synth:${projectId}` workflow ID via `signalWithStart`.
 // Workflow sandbox rules: no Node built-ins, no I/O, no clocks; activities are imported as types only.
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/common';
 import {
   ActivityFailure,
   defineSignal,
@@ -14,7 +15,6 @@ import {
   setHandler,
   sleep,
   startChild,
-  WorkflowExecutionAlreadyStartedError,
   WorkflowIdReusePolicy,
 } from '@temporalio/workflow';
 import { CONTROL_QUEUE, INTENT_SYNTHESIS_SIGNAL_PATCH } from './shared.ts';

@@ -222,6 +222,9 @@ export const WORK_LIFECYCLE_PATCH = 'work-lifecycle-v1';
 /** The workflows' patch id for telling a synthesis that is already running about a new trigger. */
 export const INTENT_SYNTHESIS_SIGNAL_PATCH = 'intent-synthesis-signal-v1';
 
+/** The onboarding workflow's patch id for running and judging the first Tests by itself (first-run.ts). */
+export const FIRST_RUN_PATCH = 'first-run-v1';
+
 /** What one exploration turn may take in the browser, once its runner is up. */
 export const EXPLORE_TURN_TIMEOUT_MS = 18_000;
 

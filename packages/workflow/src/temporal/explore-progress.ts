@@ -135,8 +135,11 @@ export class ExploreProgress {
   #linkRoutes: Set<string>;
   #pending: { key: string; fingerprint?: string; route: string } | null = null;
 
-  /** `oneOfAKind`: after one page of a kind, others of that kind come last. */
-  constructor(state?: ExploreProgressState, private readonly oneOfAKind = false) {
+  /** After one page of a kind, others of that kind come last. */
+  readonly #oneOfAKind: boolean;
+
+  constructor(state?: ExploreProgressState, oneOfAKind = false) {
+    this.#oneOfAKind = oneOfAKind;
     this.#recent = [...(state?.recentSteps ?? [])];
     this.#deadEnds = new Set(state?.deadEnds);
     this.#triedRoutes = new Set(state?.triedRoutes);
@@ -168,7 +171,7 @@ export class ExploreProgress {
       if (UNSAFE_ROUTE_RE.test(route) || avoid.some((a) => route === a || route.startsWith(`${a}/`))) continue;
       out.push(route);
     }
-    if (!this.oneOfAKind) return out;
+    if (!this.#oneOfAKind) return out;
     const kindOf = routeKinds([...visited, ...this.#triedRoutes, ...this.#linkRoutes, ...out]);
     const known = new Set([...visited, ...this.#triedRoutes].map(kindOf));
     const fresh = out.filter((route) => !known.has(kindOf(route)) && known.add(kindOf(route)));
