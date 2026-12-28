@@ -44,7 +44,7 @@ export function substepFactsOf(payload: Readonly<Record<string, unknown>>): Subs
     source, tag, code, took_ms: tookMs, tokens,
     cache_read_tokens: cacheReadTokens, cache_write_tokens: cacheWriteTokens,
     screen_diff: screenDiff, live_activity: liveActivity,
-    reasoning, decision,
+    reasoning, decision, tools, memory, policy, hitl,
   } = payload;
   return {
     source: isSource(source) ? source : null,
@@ -58,7 +58,81 @@ export function substepFactsOf(payload: Readonly<Record<string, unknown>>): Subs
     liveActivity: isLiveActivity(liveActivity) ? liveActivity : null,
     reasoning: text(reasoning),
     decision: decision === "allowed" || decision === "denied" ? decision : null,
+    tools: toolsOf(tools),
+    memory: memoryOf(memory),
+    policy: policyOf(policy),
+    hitl: hitlOf(hitl),
   };
+}
+
+const record = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+function toolsOf(value: unknown): SubstepFacts["tools"] {
+  if (!Array.isArray(value)) return null;
+  const calls = value.flatMap((item) => {
+    const call = record(item);
+    const name = text(call?.name);
+    if (!call || !name) return [];
+    const args = text(call.args);
+    const result = text(call.result);
+    return [{ name, ...(args ? { args } : {}), ...(result ? { result } : {}) }];
+  });
+  return calls.length ? calls : null;
+}
+
+function memoryOf(value: unknown): SubstepFacts["memory"] {
+  const memory = record(value);
+  if (!memory || (memory.source !== "replay" && memory.source !== "project") || typeof memory.used !== "boolean") return null;
+  const query = text(memory.query);
+  return { source: memory.source, used: memory.used, ...(query ? { query } : {}), ...(amount(memory.found) ? { found: memory.found } : {}) };
+}
+
+function policyOf(value: unknown): SubstepFacts["policy"] {
+  const policy = record(value);
+  const name = text(policy?.name);
+  if (!policy || !name) return null;
+  const from = text(policy.from);
+  const to = text(policy.to);
+  const reason = text(policy.reason);
+  return { name, ...(from ? { from } : {}), ...(to ? { to } : {}), ...(reason ? { reason } : {}) };
+}
+
+const HITL_OUTCOMES = ["waiting", "answered", "skipped", "timed_out"] as const;
+
+function hitlOf(value: unknown): SubstepFacts["hitl"] {
+  const hitl = record(value);
+  const capabilityId = text(hitl?.capability_id);
+  const ask = text(hitl?.ask);
+  if (!hitl || !capabilityId || !ask || !HITL_OUTCOMES.includes(hitl.outcome as (typeof HITL_OUTCOMES)[number])) return null;
+  const options = Array.isArray(hitl.options) ? hitl.options.filter((option): option is string => typeof option === "string" && option !== "") : [];
+  return {
+    capabilityId, ask, outcome: hitl.outcome as (typeof HITL_OUTCOMES)[number],
+    ...(options.length ? { options } : {}),
+    ...(amount(hitl.waited_ms) ? { waitedMs: hitl.waited_ms } : {}),
+  };
+}
+
+/** A memory lookup in words: 'Recording of an earlier run · 6 actions · used'. */
+export function memoryText(memory: NonNullable<SubstepFacts["memory"]>): string {
+  const what = memory.source === "replay" ? "Recording of an earlier run" : "Project memory";
+  const found = memory.found !== undefined ? ` · ${plural(memory.found, memory.source === "replay" ? "action" : "note")}` : "";
+  return `${what}${found} · ${memory.used ? "used" : "not used"}`;
+}
+
+/** A policy switch in words: 'replay: recording → agent'. */
+export function policyText(policy: NonNullable<SubstepFacts["policy"]>): string {
+  const change = policy.from && policy.to ? `${policy.from} → ${policy.to}` : policy.to ?? policy.from ?? "";
+  return change ? `${policy.name}: ${change}` : policy.name;
+}
+
+/** A human step's state in words: 'Waiting on you · 0:18', 'Answered after 42 s'. */
+export function hitlText(hitl: NonNullable<SubstepFacts["hitl"]>): string {
+  const waited = hitl.waitedMs !== undefined ? (hitl.waitedMs < 60_000 ? `${Math.round(hitl.waitedMs / 1000)} s` : `${Math.floor(hitl.waitedMs / 60_000)} min`) : null;
+  if (hitl.outcome === "waiting") return waited ? `Waiting on a person · ${waited}` : "Waiting on a person";
+  if (hitl.outcome === "answered") return waited ? `Answered after ${waited}` : "Answered";
+  if (hitl.outcome === "skipped") return "Skipped by a person";
+  return waited ? `No answer after ${waited}` : "No answer in time";
 }
 
 /** '1.4 s · 8,757 in (6,120 cached) / 59 out tokens · MODEL_OUTPUT_INVALID'; a time of 0 is left out. */

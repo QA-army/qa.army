@@ -56,6 +56,8 @@ export const LIVE_ACTIVITY_LABELS = {
 
 export type LiveActivityPhase = keyof typeof LIVE_ACTIVITY_LABELS;
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export interface ExploreSubstepPayload {
   readonly source?: string;
   readonly tag?: string;
@@ -68,6 +70,11 @@ export interface ExploreSubstepPayload {
   readonly live_activity?: LiveActivityPhase;
   readonly reasoning?: string;
   readonly decision?: 'allowed' | 'denied';
+  /** Tool calls, a memory lookup, a policy switch and a human step, passed through as e2e or the runner sent them. */
+  readonly tools?: readonly Record<string, unknown>[];
+  readonly memory?: Record<string, unknown>;
+  readonly policy?: Record<string, unknown>;
+  readonly hitl?: Record<string, unknown>;
   readonly label?: string;
   readonly status?: string;
 }
@@ -427,6 +434,10 @@ export function parseLiveSubstepLine(
     ...(liveActivity ? { live_activity: liveActivity } : {}),
     ...(reasoning ? { reasoning } : {}),
     ...(decision ? { decision } : {}),
+    ...(Array.isArray(parsed.tools) ? { tools: (parsed.tools as unknown[]).filter((tool): tool is Record<string, unknown> => typeof tool === 'object' && tool !== null).slice(0, 8) } : {}),
+    ...(isRecord(parsed.memory) ? { memory: parsed.memory } : {}),
+    ...(isRecord(parsed.policy) ? { policy: parsed.policy } : {}),
+    ...(isRecord(parsed.hitl) ? { hitl: parsed.hitl } : {}),
     ...(rawLabel ? { label: rawLabel } : {}),
     ...(status ? { status } : {}),
   };

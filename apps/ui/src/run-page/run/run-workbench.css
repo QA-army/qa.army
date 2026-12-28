@@ -274,3 +274,29 @@
   .run-shell .transcript-step__content .step-kind-badge { font-size: 11px; }
   .run-shell .transcript-attempt li button { min-height: 44px; font-size: 12px; }
 }
+.run-shell .substep-tag--human { border-color: var(--qa-warn-border); color: var(--run-warning-ink); }
+.run-shell .substep-hitl { border-left: 2px solid var(--qa-warn-border); padding-left: 6px; color: var(--run-warning-ink); }
+.run-shell .step-logs p { margin: 2px 0 0; color: var(--muted); }
+.run-shell .substep-tools pre, .run-shell .step-logs pre { white-space: pre-wrap; word-break: break-word; }
+/* Phone and narrow windows: the recording stays pinned at the top while the steps scroll under it, so a step that
+   waits on a person can be followed and answered with the video in view. Once scrolled, the picture and its
+   controls get compact and the steps fade in under it. */
+@media (max-width: 900px) {
+  .run-shell.pins-media .run-workbench > .run-split > .run-split__pane:last-child,
+  .run-shell.pins-media .run-workbench > .run-split > .run-split__pane:last-child > .run-split { display: contents; }
+  .run-shell.pins-media .run-workbench .run-split--horizontal > .run-split__pane:first-child { order: -1; position: sticky; top: 0; z-index: 5; background: var(--surface-raised); }
+  .run-shell.pins-media .run-workbench .run-split--horizontal > .run-split__pane:last-child { order: 1; }
+  .run-shell.pins-media .run-workbench .run-split--horizontal > .run-split__pane:first-child::after { content: ''; position: absolute; left: 0; right: 0; bottom: -20px; height: 20px; background: linear-gradient(var(--surface-raised), transparent); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+  .run-shell.pins-media.is-scrolled .run-workbench .run-split--horizontal > .run-split__pane:first-child::after { opacity: 1; }
+  .run-shell.pins-media .recording-display { transition: height .2s ease, padding .2s ease; }
+  .run-shell.pins-media.is-scrolled .recording-display { height: clamp(96px, 15dvh, 140px); padding: 4px; }
+  .run-shell.pins-media.is-scrolled .media-frame-heading,
+  .run-shell.pins-media.is-scrolled .replay-control-panel__step,
+  .run-shell.pins-media.is-scrolled .replay-control-panel__fullscreen,
+  .run-shell.pins-media.is-scrolled .replay-control-panel select { display: none; }
+  .run-shell.pins-media.is-scrolled .replay-control-panel__transport { min-height: 32px; padding-block: 2px; }
+}
+@media (max-width: 900px) and (prefers-reduced-motion: reduce) {
+  .run-shell.pins-media .recording-display,
+  .run-shell.pins-media .run-workbench .run-split--horizontal > .run-split__pane:first-child::after { transition: none; }
+}

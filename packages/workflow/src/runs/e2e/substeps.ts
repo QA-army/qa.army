@@ -125,6 +125,31 @@ function toolsOf(turn: ReportTurn): string {
   return [...new Set(told)].join('; ');
 }
 
+/** At most `max` characters, on one line. */
+const clip = (text: string, max: number): string => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+};
+
+/**
+ * A turn's tool calls as data, in call order: each tool's name, its arguments and, when the turn's outcome has a
+ * '[tool] …' line for it, what came back. Results pair with calls by tool name, first unused line first.
+ */
+export function toolCallsOf(turn: ReportTurn): StepActivity['tools'] {
+  const results = turn.outcome.split('\n').filter((line) => RESULT_LINE.test(line) && !line.startsWith('[loop]'));
+  const used = new Set<number>();
+  const calls = turn.calls.slice(0, 8).map((call) => {
+    const name = toolOf(call) || 'tool';
+    const open = call.indexOf('(');
+    const args = open >= 0 ? call.slice(open + 1, call.endsWith(')') ? -1 : undefined).trim() : '';
+    const index = results.findIndex((line, i) => !used.has(i) && line.startsWith(`[${name}]`));
+    if (index >= 0) used.add(index);
+    const result = index >= 0 ? results[index]!.slice(name.length + 2).trim() : '';
+    return { name: clip(name, 64), ...(args ? { args: clip(args, 300) } : {}), ...(result ? { result: clip(result, 300) } : {}) };
+  });
+  return calls.length > 0 ? calls : undefined;
+}
+
 /** A model call by its place among the step's model calls, and what its turn did when the turns line up. */
 function modelWords(event: ReportEvent, call: number, turn: ReportTurn | undefined): string {
   if (event.status === 'failed') return `Model call ${call} failed`;
@@ -348,6 +373,8 @@ function eventRows(step: ReportStep): StepActivity[] {
       durationMs: 0,
       ...(Number.isFinite(took) ? { tookMs: took } : {}),
       ...factsOf(event),
+      ...(event.kind === 'model' && turn ? { tools: toolCallsOf(turn) } : {}),
+      ...(event.kind === 'policy' && event.name ? { policy: { name: event.name, ...(event.decision ? { to: event.decision } : {}), ...(event.code ? { reason: event.code } : {}) } } : {}),
     };
   });
 
@@ -380,13 +407,20 @@ function eventRows(step: ReportStep): StepActivity[] {
       index,
       0,
       handedOver
-        ? ours('cache', 'The recording stopped matching the screen', handoverWords(cache, first !== undefined), at)
-        : ours('cache', 'A recording of this step was not replayed', `${capitalized(whyOf(cache.reason))}, so the agent ran the step live.`, at),
+        ? {
+            ...ours('cache', 'The recording stopped matching the screen', handoverWords(cache, first !== undefined), at),
+            memory: { source: 'replay' as const, query: 'a recording of this step from an earlier run', ...(nonNegInt(cache.totalActions) ? { found: cache.totalActions } : {}), used: true },
+            policy: { name: 'replay', from: 'recording', to: first !== undefined ? 'agent' : 'stopped', reason: whyOf(cache.reason) },
+          }
+        : {
+            ...ours('cache', 'A recording of this step was not replayed', `${capitalized(whyOf(cache.reason))}, so the agent ran the step live.`, at),
+            memory: { source: 'replay' as const, query: 'a recording of this step from an earlier run', ...(nonNegInt(cache.totalActions) ? { found: cache.totalActions } : {}), used: false },
+          },
     );
   }
   const extra: StepActivity[] = [];
   if (cache.mode === 'self-finalized' && first === undefined) {
-    extra.push(concludedOf(step));
+    extra.push({ ...concludedOf(step), memory: { source: 'replay', query: 'a recording of this step from an earlier run', ...(nonNegInt(cache.totalActions) ? { found: cache.totalActions } : {}), used: true } });
   }
   const screenDiff = !Object.hasOwn(CHECKS, api) ? formatScreenDiff(step.screen) : undefined;
   const combined = [...notes, ...rows, ...extra];
@@ -452,6 +486,10 @@ export function toSubstepPayload(activity: StepActivity): Record<string, unknown
     ...(activity.liveActivity ? { live_activity: activity.liveActivity } : {}),
     ...(activity.reasoning ? { reasoning: activity.reasoning } : {}),
     ...(activity.decision ? { decision: activity.decision } : {}),
+    ...(activity.tools?.length ? { tools: activity.tools } : {}),
+    ...(activity.memory ? { memory: activity.memory } : {}),
+    ...(activity.policy ? { policy: activity.policy } : {}),
+    ...(activity.hitl ? { hitl: { capability_id: activity.hitl.capabilityId, ask: activity.hitl.ask, ...(activity.hitl.options ? { options: activity.hitl.options } : {}), outcome: activity.hitl.outcome, ...(activity.hitl.waitedMs !== undefined ? { waited_ms: activity.hitl.waitedMs } : {}) } } : {}),
     label: activity.summary,
     status: activity.status,
     ...(activity.reason ? { reason: activity.reason } : {}),
@@ -600,5 +638,7 @@ export function scrubSecrets(activities: readonly StepActivity[], secrets: reado
     ...(activity.expectation === undefined ? {} : { expectation: scrub(activity.expectation) }),
     ...(activity.reasoning === undefined ? {} : { reasoning: scrub(activity.reasoning) }),
     ...(activity.screenDiff === undefined ? {} : { screenDiff: scrub(activity.screenDiff) }),
+    ...(activity.tools === undefined ? {} : { tools: activity.tools.map((tool) => ({ name: tool.name, ...(tool.args === undefined ? {} : { args: scrub(tool.args) }), ...(tool.result === undefined ? {} : { result: scrub(tool.result) }) })) }),
+    ...(activity.hitl === undefined ? {} : { hitl: { ...activity.hitl, ask: scrub(activity.hitl.ask) } }),
   }));
 }

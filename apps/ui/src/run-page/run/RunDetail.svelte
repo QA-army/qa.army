@@ -14,7 +14,9 @@
   import { projectNativeDevice, projectRunActivity, projectRunMediaKind, type NativeRunDevice } from './run-presentation';
   import { projectRunTimeline, projectTranscript, type TranscriptStep } from './run-transcript';
   import { judgedFromText } from './judged-from';
-  import { liveActivityLabel, logLinesText, substepRow } from './substep-row';
+  import { hitlText, liveActivityLabel, logLinesText, memoryText, policyText, substepRow } from './substep-row';
+  import { stepLogsOf } from './step-logs';
+  import type { BrowserDebuggerRecord } from './model';
   import { finalDuration, formatCompactDate, formatDate, formatDuration, isTerminalStatus, resultSummary } from './run-detail-model';
 import { displayRunOutcomeSummary } from './run-presentation';
 import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
@@ -114,6 +116,18 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   let events = $derived(page.kind === 'ready' ? page.events : []);
   // An exploration ends without a result, so it never takes the finished-Run path.
   let terminal = $derived(run && !exploration ? isTerminalStatus(run.status) : false);
+  // On a phone the page scrolls as one column: the recording stays pinned on top and gets compact once the steps scroll under it.
+  let pageScrollY = $state(0);
+  // Each step's console and network lines, read once the Run has ended (the evidence panels read the same files).
+  let stepLogRecords = $state<{ runId: string; console: readonly BrowserDebuggerRecord[]; network: readonly BrowserDebuggerRecord[] } | null>(null);
+  $effect(() => {
+    const id = run?.id;
+    if (!id || !terminal || stepLogRecords?.runId === id) return;
+    const read = (type: 'console' | 'network') => client.loadDebugger(id, type).catch(() => [] as readonly BrowserDebuggerRecord[]);
+    void Promise.all([read('console'), read('network')]).then(([consoleRecords, network]) => {
+      if (run?.id === id) stepLogRecords = { runId: id, console: consoleRecords, network };
+    });
+  });
   let summaryRecording = $derived(terminal && recording?.runId === run?.id ? recording : null);
   let strictTruth = $derived(page.capturedPlan !== undefined);
   let planSteps = $derived(page.capturedPlan === false ? undefined : test?.steps);
@@ -314,6 +328,8 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   }
 </script>
 
+<svelte:window bind:scrollY={pageScrollY} />
+
 <RunOverlay title={test?.name ? `${test.name} · Run` : 'Test Run'} onClose={onClose} {topBar}>
 {#if page.kind === 'loading'}
   <main class="callback-page"><p role="status">Loading Run transcript…</p></main>
@@ -332,7 +348,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     />
   </main>
 {:else if run}
-  <div class="run-shell" data-renderer="svelte">
+  <div class="run-shell" data-renderer="svelte" class:pins-media={hasRecording || !terminal} class:is-scrolled={pageScrollY > 160}>
     <header class="run-header">
       <div class="run-header__identity"><span class="run-status-dot run-status-dot--{exploration ? (exploration.active ? 'running' : 'ready') : run.status.toLowerCase()}" aria-hidden="true"></span><div><div class="run-title-row"><h1 id="run-title">{test?.name ?? 'Test Run'}</h1>{#if !exploration}<RunTitleMenu url={shareUrl} {onRunAssistant} />{/if}</div><p>{formatDate(run.resolvedAt)}</p>{#if details}<div class="run-provenance">{@render details()}</div>{/if}</div></div>
       <div class="run-header__actions">
@@ -438,14 +454,18 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
                   <section class="transcript-attempt" aria-label="Attempt {candidate.attempt}">
                     <div class="attempt-divider"><span>Attempt {candidate.attempt}</span><span>{candidate.activities.length} {candidate.activities.length === 1 ? 'substep' : 'substeps'} · {candidate.presentation?.disposition === 'UNREACHED' ? 'Unexecuted · recorded SKIPPED' : candidate.presentation?.disposition === 'DISABLED' ? 'Disabled · recorded SKIPPED' : candidate.outcome === 'STARTED' ? (awaitingFinalResult || terminal || candidate !== attempt ? 'Result not recorded' : 'Running') : exploration && candidate.outcome === 'PASSED' ? 'Done' : exploration && candidate.outcome === 'SKIPPED' ? 'Not completed' : candidate.outcome ?? 'Pending'}</span></div>
                     <ul>{#each candidate.activities as activity (activity.id)}{@const row = substepRow(activity.substep, activity.outcome)}<li><button class={activity.eventId === selectedId ? 'is-selected' : ''} onclick={() => select(activity.eventId)}>
-                      <span class="activity-branch" aria-hidden="true"></span><span>{#if row.decision}<span class="substep-mark substep-mark--decision">{row.decision}</span>{:else if row.outcome}<span class="substep-mark"><SubstepOutcomeIcon outcome={row.outcome} /><span class="visually-hidden">{row.outcome.toLowerCase()}</span></span>{:else if row.tag}<span class="substep-mark" aria-hidden="true"></span>{/if}{#if row.tag}<span class="substep-tag">{row.tag}</span>{/if}{activity.label}{#if row.meta}<span class="substep-meta">{row.meta}</span>{/if}
+                      <span class="activity-branch" aria-hidden="true"></span><span>{#if row.decision}<span class="substep-mark substep-mark--decision">{row.decision}</span>{:else if row.outcome}<span class="substep-mark"><SubstepOutcomeIcon outcome={row.outcome} /><span class="visually-hidden">{row.outcome.toLowerCase()}</span></span>{:else if row.tag}<span class="substep-mark" aria-hidden="true"></span>{/if}{#if activity.substep.hitl}<span class="substep-tag substep-tag--human">human</span>{:else if activity.substep.memory}<span class="substep-tag">memory</span>{:else if row.tag}<span class="substep-tag">{row.tag}</span>{/if}{activity.label}{#if row.meta}<span class="substep-meta">{row.meta}</span>{/if}
                         {#if activity.reason}<span class="verification-detail"><span>Why: {activity.reason}</span></span>{/if}
                         {#if activity.substep.screenDiff}<span class="verification-detail"><span>Screen: {activity.substep.screenDiff}</span></span>{/if}
+                        {#if activity.substep.memory}<span class="verification-detail"><span>Memory: {memoryText(activity.substep.memory)}</span></span>{/if}
+                        {#if activity.substep.policy}<span class="verification-detail"><span>Switch: {policyText(activity.substep.policy)}{#if activity.substep.policy.reason} · {activity.substep.policy.reason}{/if}</span></span>{/if}
+                        {#if activity.substep.hitl}<span class="verification-detail substep-hitl"><span>Asked a person: {activity.substep.hitl.ask}</span><span>{hitlText(activity.substep.hitl)}{#if activity.substep.hitl.options} · Choices: {activity.substep.hitl.options.join(', ')}{/if}</span></span>{/if}
                         {#if activity.verification}<span class="verification-detail">
                           {#if activity.verification.journey}<span>{[...activity.verification.journey.captured.map(binding => `Observed ${binding.name}: ${String(binding.value)}`), ...activity.verification.journey.checked.map(binding => `Checked ${binding.name}: ${String(binding.value)}`)].join(' · ')}</span>{/if}
                           <span>Expected{activity.verification.inferred ? ' (inferred before execution)' : ''}: {activity.verification.expectation}</span>{#if activity.verification.observed}<span>Observed: {activity.verification.observed}</span>{/if}{#if activity.verification.judgedFrom}<span class="judged-from">{judgedFromText(activity.verification.judgedFrom)}</span>{/if}</span>{/if}
                       </span><small>{activity.replayOffsetMs === null ? '—' : formatDuration(activity.replayOffsetMs)}</small>
-                    </button>{#if activity.substep.reasoning}<details class="substep-thinking" open={activity.outcome === 'FAILED' || activity.outcome === 'ERROR' || activity.outcome === null}><summary>Thinking</summary><p>{activity.substep.reasoning}</p></details>{/if}{#if activity.logCheck && logLinesText(activity.logCheck)}<details class="substep-lines"><summary>{logLinesText(activity.logCheck)}</summary><pre>{activity.logCheck.lines.join('\n')}</pre></details>{/if}</li>{/each}
+                    </button>{#if activity.substep.reasoning}<details class="substep-thinking" open={activity.outcome === 'FAILED' || activity.outcome === 'ERROR' || activity.outcome === null}><summary>Thinking</summary><p>{activity.substep.reasoning}</p></details>{/if}{#if activity.substep.tools}<details class="substep-lines substep-tools" open={activity.outcome === 'FAILED' || activity.outcome === 'ERROR'}><summary>{activity.substep.tools.length === 1 ? '1 tool call' : `${activity.substep.tools.length} tool calls`}</summary><pre>{activity.substep.tools.map(tool => `${tool.name}(${tool.args ?? ''})${tool.result ? `\n  → ${tool.result}` : ''}`).join('\n')}</pre></details>{/if}{#if activity.logCheck && logLinesText(activity.logCheck)}<details class="substep-lines"><summary>{logLinesText(activity.logCheck)}</summary><pre>{activity.logCheck.lines.join('\n')}</pre></details>{/if}</li>{/each}
+                    {#if stepLogRecords?.runId === run.id}{@const logs = stepLogsOf(stepLogRecords, candidate.replayOffsetMs, candidate.completedReplayOffsetMs)}{#if logs}<li><details class="substep-lines step-logs" open={logs.lines.length > 0 && (candidate.outcome === 'FAILED' || candidate.outcome === 'ERROR')}><summary>Logs during this step · {logs.console} console · {logs.network} network</summary>{#if logs.lines.length}<pre>{logs.lines.join('\n')}</pre>{:else}<p>No errors, warnings or failed requests.</p>{/if}</details></li>{/if}{/if}
                     {#if candidate.outcome === 'STARTED'}{@const activePhase = [...candidate.activities].reverse().map(item => liveActivityLabel(item.substep.liveActivity)).find(Boolean) ?? 'Waiting…'}<li class="transcript-waiting"><span aria-hidden="true"></span><em>{activePhase}</em></li>{/if}</ul>
                   </section>
                 {/each}
