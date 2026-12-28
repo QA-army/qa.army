@@ -323,6 +323,10 @@ export function liveSubstepToRunEventV2(
     ...(substepFacts.liveActivity ? { live_activity: substepFacts.liveActivity } : {}),
     ...(substepFacts.reasoning ? { reasoning: substepFacts.reasoning } : {}),
     ...(substepFacts.decision ? { decision: substepFacts.decision } : {}),
+    ...(payload.tools && payload.tools.length > 0 ? { tools: payload.tools } : {}),
+    ...(payload.memory ? { memory: payload.memory } : {}),
+    ...(payload.policy ? { policy: payload.policy } : {}),
+    ...(payload.hitl ? { hitl: payload.hitl } : {}),
   };
 
   const eventType =

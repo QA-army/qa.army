@@ -248,6 +248,50 @@ export interface SubstepRecord {
   reasoning?: string;
   /** A policy's decision. */
   decision?: 'allowed' | 'denied';
+  /** A model call's tool calls, in the order it made them: each tool's name, its arguments and what came back, scrubbed and cut short. */
+  tools?: SubstepToolCall[];
+  /** A lookup in what QA.army remembers: a recording of an earlier run of this step, or the Project's memory. */
+  memory?: SubstepMemory;
+  /** A switch the run made on its own: from replaying a recording to the agent, or a policy that changed what the model may see. */
+  policy?: SubstepPolicy;
+  /** A step that waits on a person, by its capability id in docs/capabilities.md (platform), with what was asked and what came of it. */
+  hitl?: SubstepHitl;
+}
+
+export interface SubstepToolCall {
+  name: string;
+  /** The call's arguments as e2e reported them, scrubbed, at most 300 characters. */
+  args?: string;
+  /** What came back, scrubbed, at most 300 characters. */
+  result?: string;
+}
+
+export interface SubstepMemory {
+  source: 'replay' | 'project';
+  /** What was looked up, in words. */
+  query?: string;
+  /** How many entries were found (recorded actions for a replay). */
+  found?: number;
+  /** Whether the run used what it found. */
+  used: boolean;
+}
+
+export interface SubstepPolicy {
+  name: string;
+  from?: string;
+  to?: string;
+  reason?: string;
+}
+
+export type SubstepHitlOutcome = 'waiting' | 'answered' | 'skipped' | 'timed_out';
+
+export interface SubstepHitl {
+  /** A capability id from the catalog, such as hitl.otp.provide. */
+  capabilityId: string;
+  ask: string;
+  options?: string[];
+  outcome: SubstepHitlOutcome;
+  waitedMs?: number;
 }
 
 /** A LogCheck in exactly its shape: how the API reads log-checks.json and the run page reads a row's log_check. */

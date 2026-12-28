@@ -372,6 +372,8 @@ export interface FinalizedSessionArtifacts {
   readonly webmKey?: string;
   readonly consoleKey?: string;
   readonly networkKey?: string;
+  /** How many console and network records the session kept, and why saving them failed when it did. */
+  readonly logs?: { readonly console: number; readonly network: number; readonly error?: string };
   readonly recordingStartEpochMs: number;
   readonly durationMs: number;
   readonly closureVerified: boolean;

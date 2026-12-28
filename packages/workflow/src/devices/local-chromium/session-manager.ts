@@ -93,9 +93,18 @@ interface ActiveLocalSession {
   readonly consoleLines: string[];
   readonly networkLines: string[];
   readonly fallbackFrames: Buffer[];
+  /** Saves the logs every LOG_FLUSH_MS while the session runs, so a worker that dies mid-Run still leaves them. */
+  logFlush?: ReturnType<typeof setInterval>;
+  /** The record counts last saved, so an unchanged log isn't written again. */
+  logsSaved?: { console: number; network: number };
   finalizing?: Promise<FinalizedSessionArtifacts>;
   finalized?: FinalizedSessionArtifacts;
 }
+
+/** How often a running session saves its console and network logs. */
+const LOG_FLUSH_MS = 15_000;
+/** Each log upload is tried this many times, waiting 250 ms then 1 s between tries. */
+const LOG_PUT_DELAYS_MS = [250, 1_000] as const;
 
 function sanitizeWorkerId(raw: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
@@ -300,6 +309,8 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
 
       if (hostContext) {
         this.#attachDebuggerListeners(entry, hostContext);
+        entry.logFlush = setInterval(() => { void this.#saveLogs(entry, false); }, LOG_FLUSH_MS);
+        entry.logFlush.unref?.();
       }
       if (!hideLiveView && livePage) {
         const startPublisher = this.#o.startLiveFramePublisher ?? startPageLiveFramePublisher;
@@ -459,6 +470,45 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     await Promise.all(
       active.map((entry) => this.finalizeSession(entry.handle, { status: 'cancelled' }).catch(() => {})),
     );
+  }
+
+  /**
+   * Saves the session's console.ndjson and network.ndjson. While the session runs it writes only logs that grew;
+   * at the end it always writes both, empty or not, so every Run has them. Each upload is tried three times; a
+   * final failure is logged with the Run and returned, never thrown: the verdict never waits on the logs.
+   */
+  async #saveLogs(entry: ActiveLocalSession, final: boolean): Promise<{ console: boolean; network: boolean; error?: string }> {
+    const { job } = entry;
+    const counts = { console: entry.consoleLines.length, network: entry.networkLines.length };
+    if (!final && entry.logsSaved && entry.logsSaved.console === counts.console && entry.logsSaved.network === counts.network) {
+      return { console: true, network: true };
+    }
+    const put = async (name: string, lines: readonly string[]): Promise<string | null> => {
+      const body = new TextEncoder().encode(lines.length > 0 ? `${lines.join('\n')}\n` : '');
+      let last: unknown;
+      for (let attempt = 0; attempt <= LOG_PUT_DELAYS_MS.length; attempt++) {
+        try {
+          await this.#o.evidence.put(job.teamId, job.runId, name, body, { mediaType: 'application/x-ndjson' });
+          return null;
+        } catch (error) {
+          last = error;
+          const delay = LOG_PUT_DELAYS_MS[attempt];
+          if (delay !== undefined) await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+      return last instanceof Error ? last.message : String(last);
+    };
+    const [consoleError, networkError] = await Promise.all([
+      put(CONSOLE_NDJSON_FILE, [...entry.consoleLines]),
+      put(NETWORK_NDJSON_FILE, [...entry.networkLines]),
+    ]);
+    const error = [consoleError && `${CONSOLE_NDJSON_FILE}: ${consoleError}`, networkError && `${NETWORK_NDJSON_FILE}: ${networkError}`].filter(Boolean).join('; ');
+    if (error) {
+      console.warn(`qa-army-platform worker: run ${job.runId}: logs not saved${final ? '' : ' (periodic)'}: ${error.slice(0, 300)}`);
+    } else {
+      entry.logsSaved = counts;
+    }
+    return { console: !consoleError, network: !networkError, ...(error ? { error: error.slice(0, 300) } : {}) };
   }
 
   #lookup(idOrRef: string): ActiveLocalSession | undefined {
@@ -627,31 +677,20 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     let webmKey: string | undefined;
     let consoleKey: string | undefined;
     let networkKey: string | undefined;
+    let logsReport: FinalizedSessionArtifacts['logs'];
 
     try {
       await Promise.all([entry.livePublisher?.stop().catch(() => {}), entry.activityPublisher?.stop()]);
       entry.livePublisher = undefined;
       entry.activityPublisher = undefined;
 
-      // Upload host-owned continuous console & network debugger logs.
-      const consoleBody = entry.consoleLines.length > 0 ? `${entry.consoleLines.join('\n')}\n` : '';
-      const networkBody = entry.networkLines.length > 0 ? `${entry.networkLines.join('\n')}\n` : '';
-      await this.#o.evidence
-        .put(job.teamId, job.runId, CONSOLE_NDJSON_FILE, new TextEncoder().encode(consoleBody), {
-          mediaType: 'application/x-ndjson',
-        })
-        .then(() => {
-          consoleKey = CONSOLE_NDJSON_FILE;
-        })
-        .catch(() => {});
-      await this.#o.evidence
-        .put(job.teamId, job.runId, NETWORK_NDJSON_FILE, new TextEncoder().encode(networkBody), {
-          mediaType: 'application/x-ndjson',
-        })
-        .then(() => {
-          networkKey = NETWORK_NDJSON_FILE;
-        })
-        .catch(() => {});
+      // Upload host-owned continuous console & network debugger logs, retried; a failure is logged and reported.
+      if (entry.logFlush) clearInterval(entry.logFlush);
+      entry.logFlush = undefined;
+      const saved = await this.#saveLogs(entry, true);
+      if (saved.console) consoleKey = CONSOLE_NDJSON_FILE;
+      if (saved.network) networkKey = NETWORK_NDJSON_FILE;
+      logsReport = { console: entry.consoleLines.length, network: entry.networkLines.length, ...(saved.error ? { error: saved.error } : {}) };
 
       // Disconnect any attached CDP client, then release the ODR-owned persistent Chromium context
       // so Playwright flushes its single continuous `.webm` file and ODR verifies PGID closure.
@@ -668,6 +707,8 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
         webmKey = persisted.webmKey;
       }
     } finally {
+      if (entry.logFlush) clearInterval(entry.logFlush);
+      entry.logFlush = undefined;
       this.#byEndpointRef.delete(handle.endpointRef);
       this.#bySessionId.delete(handle.sessionId);
       await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
@@ -682,6 +723,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       ...(webmKey ? { webmKey } : {}),
       ...(consoleKey ? { consoleKey } : {}),
       ...(networkKey ? { networkKey } : {}),
+      ...(logsReport ? { logs: logsReport } : {}),
       recordingStartEpochMs: handle.recordingStartEpochMs,
       durationMs,
       closureVerified,
