@@ -121,16 +121,23 @@ export const execDoctor: DoctorExec = (command, args, { cwd, env, signal, timeou
 /** The reason a preflight gives when the run was cancelled before or during the doctor. */
 const CANCELLED = 'cancelled';
 const DEFAULT_PREFLIGHT_CACHE_TTL_MS = 300_000;
+/** Past the fresh TTL, a cached pass still lets a Run start while one background check refreshes it. */
+const DEFAULT_PREFLIGHT_STALE_MS = 3_600_000;
 const DEFAULT_TRANSIENT_RETRY_DELAY_MS = 1_500;
 const TRANSIENT_MODEL_FAILURE = /throttl|rate.?limit|too many requests|timed?\s*out|timeout|service unavailable|503|429/i;
 
 const preflightCache = new Map<string, { expiresAt: number }>();
 const inFlightPreflight = new Map<string, Promise<Preflight>>();
+const backgroundStops = new Set<AbortController>();
+let cacheEpoch = 0;
 
 /** Clear cached `modelPreflight` results and in-flight entries (for tests or credential rotation). */
 export function clearModelPreflightCache(): void {
+  cacheEpoch += 1;
   preflightCache.clear();
   inFlightPreflight.clear();
+  for (const stop of backgroundStops) stop.abort();
+  backgroundStops.clear();
 }
 
 function preflightCacheKey(mobileDir: string, env: NodeJS.ProcessEnv): string {
@@ -155,7 +162,7 @@ function isTransientModelFailure(result: Preflight): boolean {
   );
 }
 
-function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
+function sleepWithAbort(ms: number, signal: AbortSignal, unref = false): Promise<boolean> {
   if (ms <= 0) return Promise.resolve(!signal.aborted);
   if (signal.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -167,6 +174,7 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
       signal.removeEventListener('abort', onAbort);
       resolve(true);
     }, ms);
+    if (unref) timer.unref?.();
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -189,19 +197,25 @@ export async function modelPreflight(o: {
   graceMs?: number;
   exec?: DoctorExec;
   cacheTtlMs?: number;
+  staleTtlMs?: number;
   retryDelayMs?: number;
 }): Promise<Preflight> {
   // A run cancelled before the doctor (during the build fetch) starts no child.
   if (o.signal.aborted) return { outcome: 'unknown', reason: CANCELLED };
   const cacheTtlMs = o.cacheTtlMs ?? (o.exec ? 0 : DEFAULT_PREFLIGHT_CACHE_TTL_MS);
+  const staleTtlMs = o.staleTtlMs ?? DEFAULT_PREFLIGHT_STALE_MS;
   const retryDelayMs = o.retryDelayMs ?? DEFAULT_TRANSIENT_RETRY_DELAY_MS;
   const key = preflightCacheKey(o.mobileDir, o.env);
+  const epoch = cacheEpoch;
+  let stale = false;
   if (cacheTtlMs > 0) {
+    const now = Date.now();
     const cached = preflightCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > now) {
       return { outcome: 'ok' };
     }
-    preflightCache.delete(key);
+    stale = cached !== undefined && staleTtlMs > 0 && cached.expiresAt + staleTtlMs > now;
+    if (!stale) preflightCache.delete(key);
   }
 
   const raceCallerSignal = (work: Promise<Preflight>): Promise<Preflight> => {
@@ -219,14 +233,16 @@ export async function modelPreflight(o: {
   if (cacheTtlMs > 0) {
     const existing = inFlightPreflight.get(key);
     if (existing) {
-      return raceCallerSignal(existing);
+      return stale ? { outcome: 'ok' } : raceCallerSignal(existing);
     }
   }
 
-  const runSharedOrDirect = async (shared: boolean): Promise<Preflight> => {
+  const runSharedOrDirect = async (shared: boolean, background = false): Promise<Preflight> => {
     const stop = new AbortController();
+    if (background) backgroundStops.add(stop);
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
+    let onBackgroundStop: (() => void) | undefined;
     const racers: Promise<Preflight>[] = [];
     if (!shared) {
       racers.push(
@@ -238,6 +254,14 @@ export async function modelPreflight(o: {
           o.signal.addEventListener('abort', onAbort, { once: true });
         }),
       );
+    } else if (background) {
+      racers.push(
+        new Promise<Preflight>((resolve) => {
+          onBackgroundStop = () => resolve({ outcome: 'unknown', reason: CANCELLED });
+          if (stop.signal.aborted) onBackgroundStop();
+          else stop.signal.addEventListener('abort', onBackgroundStop, { once: true });
+        }),
+      );
     }
     // Our own clock as well as the exec's: a child that ignores its signal still can't hold the run.
     racers.push(
@@ -246,6 +270,7 @@ export async function modelPreflight(o: {
           resolve({ outcome: 'unknown', reason: `doctor timed out after ${o.timeoutMs} ms` });
           stop.abort();
         }, o.timeoutMs);
+        if (background) timer.unref?.();
       }),
     );
 
@@ -267,7 +292,7 @@ export async function modelPreflight(o: {
     const ran = (async (): Promise<Preflight> => {
       const first = await execOnce();
       if (!stop.signal.aborted && isTransientModelFailure(first)) {
-        const okToRetry = await sleepWithAbort(retryDelayMs, stop.signal);
+        const okToRetry = await sleepWithAbort(retryDelayMs, stop.signal, background);
         if (okToRetry) {
           return execOnce();
         }
@@ -277,23 +302,34 @@ export async function modelPreflight(o: {
 
     try {
       const result = await Promise.race([ran, ...racers]);
-      if (cacheTtlMs > 0 && result.outcome === 'ok') {
-        preflightCache.set(key, { expiresAt: Date.now() + cacheTtlMs });
+      if (cacheTtlMs > 0 && epoch === cacheEpoch) {
+        if (result.outcome === 'ok') {
+          preflightCache.set(key, { expiresAt: Date.now() + cacheTtlMs });
+        } else {
+          preflightCache.delete(key);
+        }
       }
       return result;
     } finally {
       clearTimeout(timer);
+      backgroundStops.delete(stop);
       if (onAbort) o.signal.removeEventListener('abort', onAbort);
+      if (onBackgroundStop) stop.signal.removeEventListener('abort', onBackgroundStop);
     }
   };
 
   if (cacheTtlMs > 0) {
-    const sharedPromise = runSharedOrDirect(true).finally(() => {
+    const sharedPromise = runSharedOrDirect(true, stale).finally(() => {
       if (inFlightPreflight.get(key) === sharedPromise) {
         inFlightPreflight.delete(key);
       }
     });
     inFlightPreflight.set(key, sharedPromise);
+    if (stale) {
+      // Background recheck must never surface an unhandled rejection.
+      sharedPromise.catch(() => {});
+      return { outcome: 'ok' };
+    }
     return raceCallerSignal(sharedPromise);
   }
 
