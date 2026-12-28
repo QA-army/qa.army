@@ -9,7 +9,7 @@ import type {
   WebPlanStepHandoff,
 } from '../runs/engine.ts';
 import type { RunError } from '../runs/lifecycle.ts';
-import type { ObservedExploreStep } from './discovery-run.ts';
+import type { ExploreFindingRecord, ObservedExploreStep } from './discovery-run.ts';
 import type { ExploreProgressState } from './explore-progress.ts';
 
 /** Canonical ADR-005 / ADR-007 two-queue topology (control vs elastic stateless soldier fleet). */
@@ -212,6 +212,15 @@ export const DISCOVERY_TURN_LOOP_PATCH = 'discovery-turn-loop-v1';
 
 /** The workflow's patch id for refusing an exploration step that already changed nothing (explore-progress.ts). */
 export const DISCOVERY_PROGRESS_PATCH = 'discovery-progress-v1';
+
+/**
+ * The workflows' patch id for explorations and hunts that ask before they start, save findings as they are seen, obey
+ * a cancelled cycle and always record how they ended (work-lifecycle.ts).
+ */
+export const WORK_LIFECYCLE_PATCH = 'work-lifecycle-v1';
+
+/** The workflows' patch id for telling a synthesis that is already running about a new trigger. */
+export const INTENT_SYNTHESIS_SIGNAL_PATCH = 'intent-synthesis-signal-v1';
 
 /** What one exploration turn may take in the browser, once its runner is up. */
 export const EXPLORE_TURN_TIMEOUT_MS = 18_000;
@@ -429,6 +438,10 @@ export interface ExploreObservationRef {
   readonly pageFingerprint?: string;
   /** Same-origin routes the page links to. */
   readonly linkRoutes?: readonly string[];
+  /** Kinds of controls or links that repeat on the page, such as "48 links like /products/..". Only the first of each is listed. */
+  readonly repeated?: readonly string[];
+  /** The page asks for a password. */
+  readonly asksForPassword?: boolean;
   readonly hasCanvasOrWebGL?: boolean;
   readonly consoleErrorCount?: number;
   readonly networkErrorCount?: number;
@@ -445,6 +458,8 @@ export interface ExploreStepDecision {
   readonly targetRoute?: string;
   readonly reason?: string;
   readonly stopReason?: 'finished' | 'step-limit' | 'time' | 'stuck' | 'policy';
+  /** Something on the page that looks wrong, seen while deciding. It is saved at once. */
+  readonly finding?: { readonly title: string; readonly expected: string; readonly actual: string; readonly severity?: 1 | 2 | 3 };
 }
 
 /** Compact (<16 KB) result returned by `executeExploreStepActivity`. */
@@ -483,4 +498,8 @@ export interface DiscoveryContinuationState {
   readonly observedSteps?: readonly ObservedExploreStep[];
   /** The address explored, when the site redirected the given one to its own other form. */
   readonly settledTargetUrl?: string;
+  readonly findings?: readonly ExploreFindingRecord[];
+  readonly signInRoute?: string;
+  /** Routes that were handed in while the exploration ran. */
+  readonly addedRoutes?: readonly string[];
 }

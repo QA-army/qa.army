@@ -3,25 +3,22 @@
 // persistDiscoveryArtifacts + keepScreengraph + placeOnAppMap -> releaseOdrSession in non-cancellable finally).
 import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
 import {
+  ActivityCancellationType,
   ActivityFailure,
   ApplicationFailure,
   CancellationScope,
+  ContinueAsNew,
   continueAsNew,
+  defineSignal,
   isCancellation,
   log,
-  ParentClosePolicy,
   patched,
   proxyActivities,
-  startChild,
-  WorkflowIdReusePolicy,
+  setHandler,
   workflowInfo,
 } from '@temporalio/workflow';
-import {
-  INTENT_SYNTHESIS_WORKFLOW_TYPE,
-  intentSynthesisWorkflowId,
-  type IntentSynthesisTriggerInput,
-} from './intent-synthesis.ts';
-import { ExploreProgress, type ExploreRecentStep } from './explore-progress.ts';
+import { requestSynthesis } from './intent-synthesis.ts';
+import { blockedAtTheDoor, ExploreProgress, openedRoute, routeOf, type ExploreRecentStep } from './explore-progress.ts';
 import {
   CONTROL_QUEUE,
   DISCOVERY_PROGRESS_PATCH,
@@ -37,7 +34,9 @@ import {
   type StepAttemptFailureCode,
   type StepRunnerKind,
   dedicatedSoldierQueue,
+  WORK_LIFECYCLE_PATCH,
 } from './shared.ts';
+import { beginWork, checkWork, endWork, saveWorkFinding, type ExploreBlocked, type WorkEnding, type WorkRef } from './work-lifecycle.ts';
 
 /** Number of turns executed per workflow history segment before rolling over with `continueAsNew`. */
 export const DISCOVERY_CONTINUE_AS_NEW_TURNS = 25;
@@ -116,6 +115,9 @@ export interface ExploreFindingRecord {
   readonly reproduction: readonly string[];
   readonly path?: string;
   readonly screenshotEvidenceId?: string;
+  /** The picture of the page and the moment in the recording where it was seen. */
+  readonly screenshotKey?: string;
+  readonly replayOffsetMs?: number;
 }
 
 export interface DiscoveryTargetJourney {
@@ -155,6 +157,10 @@ export interface DiscoveryRunInput {
   readonly explorationRound?: number;
   readonly contextEnriched?: boolean;
   readonly prContext?: ExplorePrContext;
+  /** The improvement cycle this exploration belongs to. When the cycle stops, the exploration stops. */
+  readonly cycleId?: string;
+  /** Many kinds of pages: see each once. Few: go deeper into what they offer. */
+  readonly strategy?: 'breadth' | 'depth';
   /** Compact session & progress state carried across `continueAsNew` boundaries every 25 turns. */
   readonly continuation?: DiscoveryContinuationState;
 }
@@ -196,6 +202,10 @@ export interface DiscoveryExecutionResult {
   readonly settledTargetUrl?: string;
   /** The other site the target redirects to. It was not explored. */
   readonly redirectedTo?: string;
+  /** Why the site, or a part of it, could not be seen. */
+  readonly blocked?: ExploreBlocked;
+  /** The page that asked for a password: a route, or a whole address on another host. */
+  readonly signInRoute?: string;
 }
 
 export interface ObserveScreenInput {
@@ -255,6 +265,9 @@ export interface CompileDiscoveryArtifactsInput {
   readonly blockedOriginCount: number;
   readonly findingsArtifactKey?: string;
   readonly observedSteps: readonly ObservedExploreStep[];
+  readonly findings?: readonly ExploreFindingRecord[];
+  readonly blocked?: ExploreBlocked;
+  readonly signInRoute?: string;
   /** The site's own links, for Tests when the exploration itself reached nothing. */
   readonly reconSeed?: ExploreReconSeed | null;
   readonly summary?: string;
@@ -362,7 +375,7 @@ async function maybeTriggerIntentSynthesis(
   result: DiscoveryExecutionResult,
 ): Promise<void> {
   if (!patched('intent-synthesis-trigger-v1')) return;
-  const synthInput: IntentSynthesisTriggerInput = {
+  await requestSynthesis({
     workspaceId: input.workspaceId,
     projectId: input.projectId,
     trigger: 'DISCOVERY_COMPLETED',
@@ -371,25 +384,28 @@ async function maybeTriggerIntentSynthesis(
       screensPlaced: result.screensPlaced,
       newScreens: result.newScreens,
     },
-  };
-  try {
-    await startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
-      workflowId: intentSynthesisWorkflowId(input.projectId),
-      taskQueue: CONTROL_QUEUE,
-      args: [synthInput],
-      parentClosePolicy: ParentClosePolicy.ABANDON,
-      workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
-    });
-  } catch (err) {
-    if (isCancellation(err)) throw err;
-    // Fail open: synthesis is debounced/deduplicated per project and must never break discovery.
-  }
+  });
+}
+
+/** Routes learned from elsewhere while the exploration runs, such as the site's own map. */
+export const addExploreRoutesSignal = defineSignal<[readonly string[]]>('addExploreRoutes');
+
+/** What an exploration shares with the wrapper that records how it ended. Absent on an exploration that began before that existed. */
+interface ExploreTracking {
+  readonly work: WorkRef;
+  readonly addedRoutes: string[];
+  closed: boolean;
+  /** Saves the pages and findings seen so far. Set while there is something to save. */
+  savePartial?: () => Promise<unknown>;
 }
 
 async function runWebDiscoveryTurnLoop(
   effectiveInput: DiscoveryRunInput,
   runnerQueue: string,
+  tracking?: ExploreTracking,
 ): Promise<{ readonly kind: 'fallback-monolithic' } | { readonly kind: 'completed'; readonly result: DiscoveryExecutionResult }> {
+  // A cancelled exploration closes its browser now. It does not wait for a model or a click to come back first.
+  const stopsAtOnce = tracking ? { cancellationType: ActivityCancellationType.TRY_CANCEL } : {};
   const acquireActs = proxyActivities<{
     acquireExploreSessionHandle(input: DiscoveryRunInput): Promise<SessionHandle>;
   }>({
@@ -405,6 +421,7 @@ async function runWebDiscoveryTurnLoop(
     taskQueue: CONTROL_QUEUE,
     startToCloseTimeout: '45 seconds',
     retry: { maximumAttempts: 3 },
+    ...stopsAtOnce,
   });
 
   const compileActs = proxyActivities<{
@@ -420,9 +437,12 @@ async function runWebDiscoveryTurnLoop(
       observeScreenActivity(input: ObserveScreenInput): Promise<ExploreObservationRef>;
     }>({
       taskQueue,
+      // A host's own queue has no other reader: without a limit, a lost host would hold the exploration for ever.
+      ...(taskQueue !== runnerQueue ? { scheduleToStartTimeout: '30 seconds' } : {}),
       startToCloseTimeout: '30 seconds',
       heartbeatTimeout: '15 seconds',
       retry: { maximumAttempts: 1 },
+      ...stopsAtOnce,
     });
 
   const executeProxyFor = (taskQueue: string) =>
@@ -430,9 +450,11 @@ async function runWebDiscoveryTurnLoop(
       executeExploreStepActivity(input: ExecuteExploreStepInput): Promise<ExploreTurnResult>;
     }>({
       taskQueue,
+      ...(taskQueue !== runnerQueue && taskQueue !== MIDSCENE_QUEUE ? { scheduleToStartTimeout: '30 seconds' } : {}),
       startToCloseTimeout: '90 seconds',
       heartbeatTimeout: '20 seconds',
       retry: { maximumAttempts: 1 },
+      ...stopsAtOnce,
     });
 
   const releaseProxyFor = (taskQueue: string) =>
@@ -482,7 +504,13 @@ async function runWebDiscoveryTurnLoop(
   const findingsArtifactKey =
     effectiveInput.continuation?.findingsArtifactKey ?? `explore/${effectiveInput.exploreRunId}/findings.json`;
   let lastFailureCode: StepAttemptFailureCode | undefined = effectiveInput.continuation?.lastFailureCode;
-  const progress = new ExploreProgress(effectiveInput.continuation?.progress);
+  const progress = new ExploreProgress(effectiveInput.continuation?.progress, tracking !== undefined);
+  const findings: ExploreFindingRecord[] = [...(effectiveInput.continuation?.findings ?? [])];
+  const saving: Promise<void>[] = [];
+  let signInRoute = effectiveInput.continuation?.signInRoute;
+  let blocked: ExploreBlocked | undefined;
+  tracking?.addedRoutes.unshift(...(effectiveInput.continuation?.addedRoutes ?? []));
+  if (tracking) tracking.closed = false;
   let turnsInThisExecution = 0;
   let ended: DiscoveryExecutionResult['ended'] = 'finished';
   let stopSummary = '';
@@ -507,7 +535,34 @@ async function runWebDiscoveryTurnLoop(
     progress: progress.state(),
     observedSteps: observedSteps.slice(-MAX_CARRIED_STEPS),
     ...(settledTargetUrl ? { settledTargetUrl } : {}),
+    ...(findings.length > 0 ? { findings } : {}),
+    ...(signInRoute ? { signInRoute } : {}),
+    ...(tracking?.addedRoutes.length ? { addedRoutes: tracking.addedRoutes } : {}),
   });
+  const compile = (how: DiscoveryExecutionResult['ended']) =>
+    compileActs.compileAndPersistDiscoveryArtifacts({
+      exploreRunId: effectiveInput.exploreRunId,
+      ...(effectiveInput.runId ? { runId: effectiveInput.runId } : {}),
+      workspaceId: effectiveInput.workspaceId,
+      projectId: effectiveInput.projectId,
+      targetUrl: effectiveInput.targetUrl,
+      ...(effectiveInput.startRoute ? { startRoute: effectiveInput.startRoute } : {}),
+      ...(effectiveInput.goal ? { goal: effectiveInput.goal } : {}),
+      ...(effectiveInput.personaId ? { personaId: effectiveInput.personaId } : {}),
+      session: heldSessionHandle,
+      ended: how,
+      turnsCompleted,
+      visitedRoutes: [...visitedRoutes],
+      blockedOriginCount,
+      ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+      observedSteps,
+      ...(findings.length > 0 ? { findings } : {}),
+      ...(blocked ? { blocked } : {}),
+      ...(signInRoute ? { signInRoute } : {}),
+      ...(effectiveInput.reconSeed ? { reconSeed: effectiveInput.reconSeed } : {}),
+      ...(stopSummary ? { summary: stopSummary } : {}),
+    });
+  if (tracking) tracking.savePartial = async () => (visitedRoutes.size > 0 || findings.length > 0 ? compile('aborted') : undefined);
 
   try {
     while (turnsCompleted < maxSteps) {
@@ -521,7 +576,7 @@ async function runWebDiscoveryTurnLoop(
       const stepId = `explore-turn-${turn}`;
 
       // 1. Observe current live screen (compact <16 KB ExploreObservationRef).
-      const obs = await observeProxyFor(sessionQueue).observeScreenActivity({
+      const observing = observeProxyFor(sessionQueue).observeScreenActivity({
         exploreRunId: effectiveInput.exploreRunId,
         ...(effectiveInput.runId ? { runId: effectiveInput.runId } : {}),
         workspaceId: effectiveInput.workspaceId,
@@ -530,8 +585,32 @@ async function runWebDiscoveryTurnLoop(
         turn,
         targetOrigin,
       });
+      const [obs, answer] = await Promise.all([observing, tracking?.work.cycleId ? checkWork(tracking.work) : undefined]);
+      if (answer && !answer.allowed) {
+        ended = answer.reason === 'BUDGET_SPENT' ? 'time' : 'aborted';
+        stopSummary = answer.reason === 'BUDGET_SPENT' ? 'This cycle has used its device time.' : 'This cycle was stopped.';
+        break;
+      }
 
       const onTarget = isSameOriginObservation(obs, targetOrigin);
+      if (tracking) {
+        blocked = turn === 1 ? blockedAtTheDoor(obs, `${targetOrigin}${startRoute}`) : blocked;
+        if (blocked) {
+          ended = 'aborted';
+          stopSummary = blocked.detail;
+          break;
+        }
+        if (obs.asksForPassword) {
+          const at = onTarget ? (routeOf(obs.routePath) ?? '/') : obs.observedUrl.split(/[?#]/, 1)[0]!;
+          signInRoute ??= at;
+          const last = progress.recentSteps.at(-1);
+          const wanted = last ? (routeOf(last.targetRoute) ?? openedRoute(last.instruction)) : startRoute;
+          // Asking for the sign-in page is no wall. Being sent there instead of the page that was asked for is one.
+          if (!effectiveInput.testAccountId && (turn === 1 || (wanted && wanted !== at))) {
+            blocked = { reason: 'SIGN_IN_WALL', detail: `${wanted ?? startRoute} asks for a sign-in at ${at}.` };
+          }
+        }
+      }
       const changed = progress.observe(obs, !onTarget);
       if (changed !== undefined && lastStepObserved) observedSteps.push({ ...observedSteps.pop()!, changed });
       lastStepObserved = false;
@@ -544,6 +623,7 @@ async function runWebDiscoveryTurnLoop(
           redirectedTo = obs.observedOrigin;
           ended = 'aborted';
           stopSummary = `${targetOrigin}${startRoute} redirects to ${redirectedTo}, which is outside this address, so it was not explored.`;
+          if (tracking) blocked ??= { reason: 'SITE_BLOCKED', detail: stopSummary };
           break;
         }
         driftedTo = obs.observedOrigin;
@@ -595,6 +675,10 @@ async function runWebDiscoveryTurnLoop(
       const safeObsRoute = normalizeSafeRelativeRoute(obs.routePath);
       if (safeObsRoute) visitedRoutes.add(safeObsRoute);
 
+      const hints = tracking?.addedRoutes.length
+        ? { ...effectiveInput, reconSeed: { ...effectiveInput.reconSeed, routes: [...(effectiveInput.reconSeed?.routes ?? []), ...tracking.addedRoutes] } }
+        : effectiveInput;
+
       // 3. Decide next exploration step on CONTROL_QUEUE (fast/cost-disciplined planner).
       const planned = await decideActs.decideNextExploreStepActivity({
         run: effectiveInput,
@@ -605,13 +689,30 @@ async function runWebDiscoveryTurnLoop(
         blockedOriginCount,
         ...(lastFailureCode ? { lastFailureCode } : {}),
         ...(progress.recentSteps.length > 0 ? { recentSteps: progress.recentSteps } : {}),
-        unvisitedRoutes: progress.unvisitedRoutes(effectiveInput, visitedRoutes).slice(0, 25),
+        unvisitedRoutes: progress.unvisitedRoutes(hints, visitedRoutes).slice(0, 25),
         ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
       });
       const runnerFor = (d: ExploreStepDecision): StepRunnerKind =>
         d.runner ?? (obs.hasCanvasOrWebGL || lastFailureCode === 'NOT_ACTIONABLE' ? 'midscene' : 'e2e');
-      const decision = holdsProgress ? progress.redirect(planned, runnerFor(planned), obs, effectiveInput, visitedRoutes) : planned;
+      const decision = holdsProgress ? progress.redirect(planned, runnerFor(planned), obs, hints, visitedRoutes) : planned;
       if (decision !== planned) log.info('exploration step replaced', { turn, planned: planned.instruction, reason: decision.reason });
+
+      if (tracking && planned.finding && !findings.some((f) => f.title === planned.finding!.title)) {
+        const finding: ExploreFindingRecord = {
+          id: `fnd_${effectiveInput.exploreRunId}_${turn}`,
+          kind: 'issue',
+          severity: planned.finding.severity ?? 2,
+          title: planned.finding.title,
+          expected: planned.finding.expected,
+          actual: planned.finding.actual,
+          reproduction: progress.pathHere(),
+          path: safeObsRoute ?? '/',
+          ...(obs.screenshotKey ? { screenshotKey: obs.screenshotKey } : {}),
+          replayOffsetMs: obs.replayOffsetMs,
+        };
+        findings.push(finding);
+        saving.push(saveWorkFinding(tracking.work, finding));
+      }
 
       if (decision.action === 'stop') {
         ended = mapStopReasonToEnded(decision.stopReason);
@@ -695,25 +796,9 @@ async function runWebDiscoveryTurnLoop(
       ended = 'step-limit';
     }
 
-    const compiled = await compileActs.compileAndPersistDiscoveryArtifacts({
-      exploreRunId: effectiveInput.exploreRunId,
-      ...(effectiveInput.runId ? { runId: effectiveInput.runId } : {}),
-      workspaceId: effectiveInput.workspaceId,
-      projectId: effectiveInput.projectId,
-      targetUrl: effectiveInput.targetUrl,
-      ...(effectiveInput.startRoute ? { startRoute: effectiveInput.startRoute } : {}),
-      ...(effectiveInput.goal ? { goal: effectiveInput.goal } : {}),
-      ...(effectiveInput.personaId ? { personaId: effectiveInput.personaId } : {}),
-      session,
-      ended,
-      turnsCompleted,
-      visitedRoutes: [...visitedRoutes],
-      blockedOriginCount,
-      ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
-      observedSteps,
-      ...(effectiveInput.reconSeed ? { reconSeed: effectiveInput.reconSeed } : {}),
-      ...(stopSummary ? { summary: stopSummary } : {}),
-    });
+    await Promise.all(saving);
+    const compiled = await compile(ended);
+    if (tracking) delete tracking.savePartial;
     const result: DiscoveryExecutionResult = {
       ...compiled,
       ...(settledTargetUrl ? { settledTargetUrl } : {}),
@@ -756,6 +841,7 @@ async function runWebDiscoveryTurnLoop(
             throw releaseErr;
           }
         }
+        if (tracking) tracking.closed = true;
       }).catch((releaseErr: unknown) => {
         // The host frees a browser it still holds when it stops. A finished exploration keeps its result.
         if (!holdsProgress || isCancellation(releaseErr) || releaseOutcome !== 'ok') throw releaseErr;
@@ -766,6 +852,60 @@ async function runWebDiscoveryTurnLoop(
 }
 
 export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<DiscoveryExecutionResult> {
+  if (!patched(WORK_LIFECYCLE_PATCH)) return explore(input);
+
+  const tracking: ExploreTracking = {
+    work: {
+      purpose: 'EXPLORE',
+      sourceId: input.exploreRunId,
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      ...(input.cycleId ? { cycleId: input.cycleId } : {}),
+    },
+    addedRoutes: [],
+    closed: true,
+  };
+  setHandler(addExploreRoutesSignal, (routes) => {
+    tracking.addedRoutes.push(...routes.slice(0, 50));
+  });
+
+  let ending: Omit<WorkEnding, 'closed'> | undefined;
+  try {
+    if (!input.continuation) {
+      const answer = await beginWork({ ...tracking.work, reservedMs: input.timeoutMs });
+      if (!answer.allowed) {
+        ending = { status: 'CANCELLED' };
+        return {
+          ended: 'aborted',
+          summary: answer.reason === 'BUDGET_SPENT' ? 'This cycle has used its device time.' : 'This cycle was stopped.',
+          stepsCompleted: 0, findings: [], screensPlaced: 0, newScreens: 0,
+        };
+      }
+    }
+    const result = await explore(input, tracking);
+    ending = { status: 'COMPLETED', ...(result.blocked ? { blocked: result.blocked } : {}) };
+    return result;
+  } catch (error) {
+    if (!(error instanceof ContinueAsNew)) {
+      ending = isCancellation(error)
+        ? { status: 'CANCELLED' }
+        : { status: 'FAILED', blocked: { reason: 'OUR_FAULT', detail: 'The exploration stopped because of a problem on our side.' } };
+    }
+    throw error;
+  } finally {
+    if (ending) {
+      await endWork(tracking.work, { ...ending, closed: tracking.closed });
+      const { savePartial } = tracking;
+      if (savePartial) {
+        await CancellationScope.nonCancellable(savePartial).catch((error: unknown) => {
+          log.warn('what the exploration saw could not be saved', { exploreRunId: input.exploreRunId, error: String(error).slice(0, 200) });
+        });
+      }
+    }
+  }
+}
+
+async function explore(input: DiscoveryRunInput, tracking?: ExploreTracking): Promise<DiscoveryExecutionResult> {
   const runnerQueue = input.dedicatedSoldier ? dedicatedSoldierQueue(input.workspaceId) : SOLDIER_QUEUE;
 
   const controlActs = proxyActivities<{
@@ -784,6 +924,7 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
     startToCloseTimeout: '20 minutes',
     heartbeatTimeout: '45 seconds',
     retry: { maximumAttempts: 1 },
+    ...(tracking ? { cancellationType: ActivityCancellationType.TRY_CANCEL } : {}),
   });
 
   let effectiveInput = input;
@@ -798,7 +939,7 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
   }
 
   if (effectiveInput.surface === 'web' && patched(DISCOVERY_TURN_LOOP_PATCH)) {
-    const turnLoop = await runWebDiscoveryTurnLoop(effectiveInput, runnerQueue);
+    const turnLoop = await runWebDiscoveryTurnLoop(effectiveInput, runnerQueue, tracking);
     if (turnLoop.kind === 'completed') {
       return turnLoop.result;
     }
@@ -809,6 +950,7 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
 
   try {
     lease = await soldierActs.acquireExploreSession(effectiveInput);
+    if (tracking) tracking.closed = false;
     const result = await soldierActs.executeExploreOrScout({ run: effectiveInput, lease });
     await controlActs.persistDiscoveryArtifacts({
       exploreRunId: effectiveInput.exploreRunId,
@@ -834,6 +976,7 @@ export async function DiscoveryRunWorkflow(input: DiscoveryRunInput): Promise<Di
           lease: heldLease,
           outcome: releaseOutcome,
         });
+        if (tracking) tracking.closed = true;
       });
     }
   }

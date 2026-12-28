@@ -2,6 +2,7 @@
 // changed nothing. Pure and deterministic: it runs inside the Temporal workflow sandbox, so every planner
 // (the built-in one or an injected one) is held to it.
 import type { ExploreObservationRef, ExploreStepDecision, StepAttemptFailureCode, StepRunnerKind } from './shared.ts';
+import type { ExploreBlocked } from './work-lifecycle.ts';
 
 /** One earlier turn, as the planner sees it. */
 export interface ExploreRecentStep {
@@ -60,6 +61,40 @@ export function openedRoute(instruction: string): string | null {
   return routeOf(OPEN_RE.exec(instruction)?.[1]);
 }
 
+/** From this many on, pages under one address are taken as copies of one kind: the products of a shop, the posts of a blog. */
+const SAME_KIND = 4;
+
+/** What kind of page a route is: "/products/red-shoe" and 49 more like it are all "/products/*". A lone page is its own kind. */
+export function routeKinds(routes: Iterable<string>): (route: string) => string {
+  const parentOf = (route: string) => route.slice(0, route.lastIndexOf('/'));
+  const siblings = new Map<string, number>();
+  for (const route of new Set(routes)) siblings.set(parentOf(route), (siblings.get(parentOf(route)) ?? 0) + 1);
+  return (route) => {
+    const parent = parentOf(route);
+    return parent && (siblings.get(parent) ?? 0) >= SAME_KIND ? `${parent}/*` : route;
+  };
+}
+
+/** How long and how wide to look at a site with this many known routes. Few kinds of pages: go deeper into each. */
+export function explorePlan(routes: readonly string[]): { readonly strategy: 'breadth' | 'depth'; readonly maxSteps: number } {
+  const known = routes.map(routeOf).filter((route): route is string => route !== null);
+  const kinds = new Set(known.map(routeKinds(known))).size;
+  return kinds > 6 ? { strategy: 'breadth', maxSteps: 12 } : { strategy: 'depth', maxSteps: Math.max(6, kinds + 4) };
+}
+
+/** The first page shows that nothing behind it can be explored: the site is down, or its protection turned the browser away. */
+export function blockedAtTheDoor(seen: ExploreObservationRef, address: string): ExploreBlocked | undefined {
+  if (seen.observedUrl.startsWith('chrome-error:')) return { reason: 'SITE_UNREACHABLE', detail: `${address} did not open in the browser.` };
+  const status = seen.httpStatus ?? 200;
+  if (/^(?:just a moment|attention required|access denied|verify(?:ing)? you are human|are you a robot|security check(?:point)?)\b/i.test(seen.pageTitle ?? '')) {
+    return { reason: 'SITE_BLOCKED', detail: `${address} shows a bot check ("${seen.pageTitle}") instead of the site.` };
+  }
+  if (seen.asksForPassword) return undefined;
+  if (status >= 500) return { reason: 'SITE_UNREACHABLE', detail: `${address} answered with an error (HTTP ${status}).` };
+  if (status === 401 || status === 403 || status === 429) return { reason: 'SITE_BLOCKED', detail: `${address} turned the browser away (HTTP ${status}).` };
+  return undefined;
+}
+
 function plain(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}/ ]+/gu, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -100,7 +135,8 @@ export class ExploreProgress {
   #linkRoutes: Set<string>;
   #pending: { key: string; fingerprint?: string; route: string } | null = null;
 
-  constructor(state?: ExploreProgressState) {
+  /** `oneOfAKind`: after one page of a kind, others of that kind come last. */
+  constructor(state?: ExploreProgressState, private readonly oneOfAKind = false) {
     this.#recent = [...(state?.recentSteps ?? [])];
     this.#deadEnds = new Set(state?.deadEnds);
     this.#triedRoutes = new Set(state?.triedRoutes);
@@ -132,7 +168,19 @@ export class ExploreProgress {
       if (UNSAFE_ROUTE_RE.test(route) || avoid.some((a) => route === a || route.startsWith(`${a}/`))) continue;
       out.push(route);
     }
-    return out;
+    if (!this.oneOfAKind) return out;
+    const kindOf = routeKinds([...visited, ...this.#triedRoutes, ...this.#linkRoutes, ...out]);
+    const known = new Set([...visited, ...this.#triedRoutes].map(kindOf));
+    const fresh = out.filter((route) => !known.has(kindOf(route)) && known.add(kindOf(route)));
+    // Copies of a page already seen teach nothing new. They stay out, except the ones somebody asked for.
+    const wanted = new Set((hints.focusRoutes ?? []).map(routeOf));
+    return out.filter((route) => wanted.has(route) || fresh.includes(route));
+  }
+
+  /** How to get to the page on screen again: the steps since the last address that was opened. */
+  pathHere(): string[] {
+    const from = this.#recent.findLastIndex((step) => openedRoute(step.instruction) !== null);
+    return this.#recent.slice(Math.max(0, from)).filter((step) => step.changed !== false).map((step) => step.instruction);
   }
 
   /** Takes in a new look at the page: settles whether the last action changed anything. Returns that answer. */

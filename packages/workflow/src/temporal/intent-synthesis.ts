@@ -5,13 +5,19 @@
 import {
   ActivityFailure,
   defineSignal,
+  getExternalWorkflowHandle,
   isCancellation,
   log,
+  ParentClosePolicy,
+  patched,
   proxyActivities,
   setHandler,
   sleep,
+  startChild,
+  WorkflowExecutionAlreadyStartedError,
+  WorkflowIdReusePolicy,
 } from '@temporalio/workflow';
-import { CONTROL_QUEUE } from './shared.ts';
+import { CONTROL_QUEUE, INTENT_SYNTHESIS_SIGNAL_PATCH } from './shared.ts';
 
 export const INTENT_SYNTHESIS_WORKFLOW_TYPE = 'IntentScreengraphSynthesisWorkflow';
 export const INTENT_SYNTHESIS_SIGNAL_NAME = 'triggerSynthesis';
@@ -99,6 +105,38 @@ export interface IntentSynthesisActivities {
 }
 
 export const triggerSynthesisSignal = defineSignal<[IntentSynthesisTriggerInput]>(INTENT_SYNTHESIS_SIGNAL_NAME);
+
+/**
+ * Asks for a synthesis of the Project from another workflow: starts one, or tells the one already running that there
+ * is something new. Never fails its caller, except when the caller is cancelled.
+ */
+export async function requestSynthesis(input: IntentSynthesisTriggerInput): Promise<void> {
+  const workflowId = intentSynthesisWorkflowId(input.projectId);
+  const start = () =>
+    startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
+      workflowId,
+      taskQueue: CONTROL_QUEUE,
+      args: [input],
+      parentClosePolicy: ParentClosePolicy.ABANDON,
+      workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+    });
+  try {
+    await start();
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    if (!(error instanceof WorkflowExecutionAlreadyStartedError) || !patched(INTENT_SYNTHESIS_SIGNAL_PATCH)) return;
+    try {
+      // It may end between the two calls. Then nothing is running and a new one can start.
+      await getExternalWorkflowHandle(workflowId).signal(triggerSynthesisSignal, input).catch(async (gone: unknown) => {
+        if (isCancellation(gone)) throw gone;
+        await start();
+      });
+    } catch (again) {
+      if (isCancellation(again)) throw again;
+      log.warn('synthesis could not be requested', { projectId: input.projectId, error: String(again).slice(0, 200) });
+    }
+  }
+}
 
 const synthesisActs = proxyActivities<IntentSynthesisActivities>({
   taskQueue: CONTROL_QUEUE,

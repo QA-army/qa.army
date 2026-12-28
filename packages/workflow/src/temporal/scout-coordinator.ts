@@ -3,11 +3,7 @@
 // `maxRunsPerDay`, and consecutive-failure circuit breakers so background scouts never starve CI/PR gates.
 import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
 import { isCancellation, ParentClosePolicy, patched, proxyActivities, startChild, WorkflowIdReusePolicy } from '@temporalio/workflow';
-import {
-  INTENT_SYNTHESIS_WORKFLOW_TYPE,
-  intentSynthesisWorkflowId,
-  type IntentSynthesisTriggerInput,
-} from './intent-synthesis.ts';
+import { requestSynthesis, type IntentSynthesisTriggerInput } from './intent-synthesis.ts';
 import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, RUN_SCOUT_WORKFLOW_TYPE } from './shared.ts';
 import type { DiscoveryExecutionResult, DiscoveryRunInput } from './discovery-run.ts';
 import type { DiscoveryRunWorkflow } from './discovery-run.ts';
@@ -137,19 +133,8 @@ export async function ScoutCoordinatorWorkflow(
   }
 
   if (synthesisProjects.size > 0 && patched('intent-synthesis-trigger-v1')) {
-    for (const [projectId, synthInput] of synthesisProjects) {
-      try {
-        await startChild(INTENT_SYNTHESIS_WORKFLOW_TYPE, {
-          workflowId: intentSynthesisWorkflowId(projectId),
-          taskQueue: CONTROL_QUEUE,
-          args: [synthInput],
-          parentClosePolicy: ParentClosePolicy.ABANDON,
-          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
-        });
-      } catch (err) {
-        if (isCancellation(err)) throw err;
-        // Fail open: synthesis is debounced per project and must never fail scout coordination.
-      }
+    for (const synthInput of synthesisProjects.values()) {
+      await requestSynthesis(synthInput);
     }
   }
 
