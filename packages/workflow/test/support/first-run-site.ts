@@ -22,8 +22,17 @@ const PAGES: Record<string, { title: string; body: string }> = {
 
 export const SITE_ROUTES = NAV.map(([route]) => route).filter((route) => route !== '/');
 
-export async function startFirstRunSite(): Promise<{ origin: string; close(): Promise<void> }> {
+/** Browsers send every name under .localhost to this machine, so one server can stand in for several sites. */
+const REDIRECTS: Record<string, string> = { localhost: 'www.localhost', 'partner.localhost': 'login.localhost' };
+
+export async function startFirstRunSite(): Promise<{ origin: string; originOf(host: string): string; close(): Promise<void> }> {
   const server: Server = createServer((req, res) => {
+    const [host, port] = (req.headers.host ?? '').split(':');
+    const elsewhere = REDIRECTS[host!];
+    if (elsewhere) {
+      res.writeHead(301, { location: `http://${elsewhere}:${port}${req.url}` }).end();
+      return;
+    }
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
     const page = PAGES[path];
     const nav = NAV.map(([href, label]) => `<a href="${href}">${label}</a>`).join(' ');
@@ -35,6 +44,7 @@ export async function startFirstRunSite(): Promise<{ origin: string; close(): Pr
   if (!address || typeof address === 'string') throw new Error('fixture site has no port');
   return {
     origin: `http://127.0.0.1:${address.port}`,
+    originOf: (host) => `http://${host}:${address.port}`,
     close: () => new Promise((done) => { server.closeAllConnections(); server.close(() => done()); }),
   };
 }

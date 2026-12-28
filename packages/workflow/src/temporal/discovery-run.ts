@@ -192,6 +192,10 @@ export interface DiscoveryExecutionResult {
   readonly visitedRoutes?: readonly string[];
   readonly compiledTests?: readonly CompiledOnboardingTestCandidate[];
   readonly appMap?: CompiledExploreAppMap;
+  /** The address explored, when the site redirected the given one between its "www." and bare forms or to https. */
+  readonly settledTargetUrl?: string;
+  /** The other site the target redirects to. It was not explored. */
+  readonly redirectedTo?: string;
 }
 
 export interface ObserveScreenInput {
@@ -457,6 +461,12 @@ async function runWebDiscoveryTurnLoop(
   }
 
   const targetOrigin = normalizeOrigin(session.targetOrigin || effectiveInput.targetUrl);
+  // The session names the origin the first page landed on. From here on that is the target, for every activity.
+  const givenTargetUrl = effectiveInput.targetUrl;
+  if (targetOrigin && targetOrigin !== normalizeOrigin(givenTargetUrl)) {
+    effectiveInput = { ...effectiveInput, targetUrl: targetOrigin + givenTargetUrl.replace(/^https?:\/\/[^/?#]+/i, '') };
+  }
+  const settledTargetUrl = effectiveInput.targetUrl === givenTargetUrl ? effectiveInput.continuation?.settledTargetUrl : effectiveInput.targetUrl;
   const startRoute = normalizeSafeRelativeRoute(effectiveInput.startRoute) ?? '/';
   const maxSteps = Math.max(1, Math.floor(effectiveInput.maxSteps || 1));
   const timeoutMs = Math.max(1_000, Math.floor(effectiveInput.timeoutMs || 15 * 60_000));
@@ -480,6 +490,9 @@ async function runWebDiscoveryTurnLoop(
   let continuingAsNew = false;
   const observedSteps: ObservedExploreStep[] = [...(effectiveInput.continuation?.observedSteps ?? [])];
   let lastStepObserved = false;
+  /** Where the site led on the turn before, when that was another site. */
+  let driftedTo: string | undefined;
+  let redirectedTo: string | undefined;
 
   const sessionQueue = session.stickyTaskQueue ?? runnerQueue;
   const heldSessionHandle = session;
@@ -493,6 +506,7 @@ async function runWebDiscoveryTurnLoop(
     ...(lastFailureCode ? { lastFailureCode } : {}),
     progress: progress.state(),
     observedSteps: observedSteps.slice(-MAX_CARRIED_STEPS),
+    ...(settledTargetUrl ? { settledTargetUrl } : {}),
   });
 
   try {
@@ -525,6 +539,14 @@ async function runWebDiscoveryTurnLoop(
       // 2. Deterministic same-origin guardrail: reject cross-origin drift (e.g. example.com -> app.example.com/confirm).
       if (!onTarget) {
         blockedOriginCount += 1;
+        // Going back to the start page led to the same other site again, and would every time.
+        if (holdsProgress && obs.observedOrigin && obs.observedOrigin === driftedTo) {
+          redirectedTo = obs.observedOrigin;
+          ended = 'aborted';
+          stopSummary = `${targetOrigin}${startRoute} redirects to ${redirectedTo}, which is outside this address, so it was not explored.`;
+          break;
+        }
+        driftedTo = obs.observedOrigin;
         const policyReason = `Blocked cross-origin drift to ${obs.observedUrl || obs.observedOrigin} (allowed origin: ${targetOrigin})`;
         log.warn('discovery cross-origin drift blocked', {
           turn,
@@ -566,6 +588,8 @@ async function runWebDiscoveryTurnLoop(
         }
         continue;
       }
+
+      driftedTo = undefined;
 
       // Only same-origin relative routes may enter visitedRoutes.
       const safeObsRoute = normalizeSafeRelativeRoute(obs.routePath);
@@ -671,7 +695,7 @@ async function runWebDiscoveryTurnLoop(
       ended = 'step-limit';
     }
 
-    const result = await compileActs.compileAndPersistDiscoveryArtifacts({
+    const compiled = await compileActs.compileAndPersistDiscoveryArtifacts({
       exploreRunId: effectiveInput.exploreRunId,
       ...(effectiveInput.runId ? { runId: effectiveInput.runId } : {}),
       workspaceId: effectiveInput.workspaceId,
@@ -690,6 +714,11 @@ async function runWebDiscoveryTurnLoop(
       ...(effectiveInput.reconSeed ? { reconSeed: effectiveInput.reconSeed } : {}),
       ...(stopSummary ? { summary: stopSummary } : {}),
     });
+    const result: DiscoveryExecutionResult = {
+      ...compiled,
+      ...(settledTargetUrl ? { settledTargetUrl } : {}),
+      ...(redirectedTo ? { redirectedTo } : {}),
+    };
 
     await maybeTriggerIntentSynthesis(effectiveInput, result);
     return { kind: 'completed', result };

@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { Connection, WorkflowClient } from '@temporalio/client';
 import { Worker } from '@temporalio/worker';
 import { LocalChromiumSessionManager } from '../src/devices/local-chromium/session-manager.ts';
@@ -44,7 +44,23 @@ function oneTrackPlanner(input: DecideNextExploreStepInput): ExploreStepDecision
     : { action: 'stop', stopReason: 'finished' };
 }
 
-test('a first exploration moves on from a dead button, reaches the site and is done before its video is', { timeout: 300_000 }, async (t) => {
+interface Explored {
+  readonly result: DiscoveryExecutionResult;
+  readonly performed: readonly { route: string; url: string; instruction: string; runner: StepRunnerKind }[];
+  /** How often the planner was asked. */
+  readonly planned: number;
+  readonly releasedAfterMs: number;
+  readonly sessionManager: LocalChromiumSessionManager;
+  readonly evidence: LocalEvidenceStore;
+  stopWorker(): Promise<void>;
+}
+
+/** Explores `targetUrl` with a worker of its own, replays the finished workflow, and hands over what happened. */
+async function explore(
+  t: TestContext,
+  options: { readonly host?: string; readonly validateTargetUrl?: (url: string) => Promise<unknown> },
+  check: (explored: Explored) => void | Promise<void>,
+): Promise<void> {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'qa-first-run-')));
   const site = await startFirstRunSite();
   const port = await freePort();
@@ -63,16 +79,16 @@ test('a first exploration moves on from a dead button, reaches the site and is d
 
     const evidence = new LocalEvidenceStore(join(work, 'evidence'));
     const sessionManager = new LocalChromiumSessionManager({ workDir: join(work, 'runs'), evidence, workerId: 'first-run', ffmpeg: slowFfmpeg });
-    const performed: { route: string; instruction: string; runner: StepRunnerKind }[] = [];
+    const performed: { route: string; url: string; instruction: string; runner: StepRunnerKind }[] = [];
     const runner = (kind: StepRunnerKind): StepRunnerPort => ({
       runner: kind,
       async runStep(input) {
         const started = Date.now();
         const page = sessionManager.getLivePage(input.session.sessionId)!;
         const instruction = input.step.title;
-        performed.push({ route: new URL(page.url()).pathname, instruction, runner: kind });
+        performed.push({ route: new URL(page.url()).pathname, url: page.url(), instruction, runner: kind });
         const open = /^open\s+(\S+)$/i.exec(instruction);
-        if (open) await page.goto(new URL(open[1]!, site.origin).href);
+        if (open) await page.goto(new URL(open[1]!, page.url()).href);
         else await page.getByText(/"([^"]+)"/.exec(instruction)![1]!, { exact: true }).click({ timeout: 5_000 });
         await page.waitForLoadState('domcontentloaded');
         return {
@@ -82,12 +98,14 @@ test('a first exploration moves on from a dead button, reaches the site and is d
       },
     });
     let explored = 0;
+    let planned = 0;
     worker = await createPrCheckWorker({
       hosted: false,
       ports: {
         evidence,
         users: null,
-        decideNextExploreStep: async (input) => oneTrackPlanner(input),
+        decideNextExploreStep: async (input) => { planned += 1; return oneTrackPlanner(input); },
+        ...(options.validateTargetUrl ? { validateTargetUrl: options.validateTargetUrl } : {}),
         onDiscoveryComplete: async () => { explored = Date.now(); },
       },
       temporal: { address: `127.0.0.1:${port}`, namespace: 'default' },
@@ -102,7 +120,7 @@ test('a first exploration moves on from a dead button, reaches the site and is d
     running = worker.run();
 
     const input: DiscoveryRunInput = {
-      exploreRunId: RUN, runId: RUN, workspaceId: WORKSPACE, projectId: 'prj_local', targetUrl: `${site.origin}/`,
+      exploreRunId: RUN, runId: RUN, workspaceId: WORKSPACE, projectId: 'prj_local', targetUrl: `${options.host ? site.originOf(options.host) : site.origin}/`,
       surface: 'web', goal: 'Explore the main journeys', mode: 'read-only', maxSteps: 10, timeoutMs: 180_000, contextEnriched: true,
       reconSeed: { routes: SITE_ROUTES, provider: 'http-probe' },
     };
@@ -110,6 +128,24 @@ test('a first exploration moves on from a dead button, reaches the site and is d
     const result = (await handle.result()) as DiscoveryExecutionResult;
     const releasedAfterMs = Date.now() - explored;
 
+
+    await Worker.runReplayHistory({ workflowsPath: WORKFLOWS_PATH }, await handle.fetchHistory());
+    await check({
+      result, performed, planned, releasedAfterMs, sessionManager, evidence,
+      stopWorker: async () => { worker!.shutdown(); await running; },
+    });
+  } finally {
+    try { worker?.shutdown(); } catch { /* already stopped */ }
+    await running?.catch(() => {});
+    await connection?.close().catch(() => {});
+    temporal.kill('SIGKILL');
+    await site.close();
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+test('a first exploration moves on from a dead button, reaches the site and is done before its video is', { timeout: 300_000 }, async (t) => {
+  await explore(t, {}, async ({ result, performed, releasedAfterMs, sessionManager, evidence, stopWorker }) => {
     const seen = new Set<string>();
     const repeats = performed.filter(({ route, instruction, runner: kind }) => {
       const key = `${kind} ${route} ${instruction}`;
@@ -128,19 +164,47 @@ test('a first exploration moves on from a dead button, reaches the site and is d
     assert.equal(sessionManager.activeSessionCount(), 0, 'the browser slot is free');
     assert.ok(releasedAfterMs < TRANSCODE_SECONDS * 1_000, `done ${releasedAfterMs} ms after exploring, without the transcode`);
 
-    await Worker.runReplayHistory({ workflowsPath: WORKFLOWS_PATH }, await handle.fetchHistory());
-
     // Shutdown waits for the recording, so it is saved even when the worker stops right after a Run.
-    worker.shutdown();
-    await running;
+    await stopWorker();
     const video = await evidence.get(WORKSPACE, RUN, 'video.mp4');
     assert.ok(video && video.bytes.byteLength > 0, 'the recording is saved');
-  } finally {
-    try { worker?.shutdown(); } catch { /* already stopped */ }
-    await running?.catch(() => {});
-    await connection?.close().catch(() => {});
-    temporal.kill('SIGKILL');
-    await site.close();
-    rmSync(work, { recursive: true, force: true });
-  }
+  });
+});
+
+test('a site that redirects to its own www address is explored there', { timeout: 300_000 }, async (t) => {
+  await explore(t, { host: 'localhost' }, ({ result, performed, planned }) => {
+    const www = result.settledTargetUrl!;
+    console.log(JSON.stringify({ settledTargetUrl: www, planned, routes: result.visitedRoutes, tests: result.compiledTests?.map((c) => c.title) }));
+    assert.match(www, /^http:\/\/www\.localhost:\d+\/$/);
+    assert.ok(planned > 1, 'the planner was asked');
+    for (const route of ['/', ...SITE_ROUTES, '/waitlist']) assert.ok(result.visitedRoutes?.includes(route), `${route} was reached`);
+    assert.ok(performed.every(({ url }) => url.startsWith(www)), 'every step ran on the www address');
+    assert.ok(result.compiledTests?.some((c) => c.title === 'Go from Pricing to Waitlist'), 'the path from pricing to the waitlist is one Test');
+    assert.equal(result.redirectedTo, undefined);
+  });
+});
+
+test('a site that redirects to another host is left alone, with the reason', { timeout: 300_000 }, async (t) => {
+  await explore(t, { host: 'partner.localhost' }, ({ result, performed, planned }) => {
+    console.log(JSON.stringify({ redirectedTo: result.redirectedTo, turns: result.stepsCompleted, summary: result.summary }));
+    assert.equal(planned, 0);
+    assert.equal(performed.length, 0);
+    assert.match(result.redirectedTo ?? '', /^http:\/\/login\.localhost:\d+$/);
+    assert.match(result.summary, /partner\.localhost:\d+\/ redirects to http:\/\/login\.localhost:\d+, which is outside this address/);
+    assert.equal(result.settledTargetUrl, undefined);
+    assert.deepEqual(result.observedSteps ?? [], []);
+    assert.equal(result.stepsCompleted, 1, 'it stopped at the first repeat');
+  });
+});
+
+test('a www address that fails the address check is not explored', { timeout: 300_000 }, async (t) => {
+  const checked: string[] = [];
+  const validateTargetUrl = async (url: string) => { checked.push(url); throw new Error('resolves to a private network'); };
+  await explore(t, { host: 'localhost', validateTargetUrl }, ({ result, planned }) => {
+    assert.equal(checked.length, 1);
+    assert.match(checked[0]!, /^http:\/\/www\.localhost:\d+$/);
+    assert.equal(planned, 0);
+    assert.equal(result.settledTargetUrl, undefined);
+    assert.match(result.redirectedTo ?? '', /www\.localhost/);
+  });
 });

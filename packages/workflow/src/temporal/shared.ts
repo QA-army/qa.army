@@ -481,4 +481,6 @@ export interface DiscoveryContinuationState {
   readonly lastFailureCode?: StepAttemptFailureCode;
   readonly progress?: ExploreProgressState;
   readonly observedSteps?: readonly ObservedExploreStep[];
+  /** The address explored, when the site redirected the given one to its own other form. */
+  readonly settledTargetUrl?: string;
 }

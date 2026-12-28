@@ -47,6 +47,7 @@ import {
   type StepRunnerKind,
   type StepRunnerPort,
 } from './runs/session-handle.ts';
+import { sameSiteLanding } from './runs/target-origin.ts';
 import { accountsFromEnv, TestUserPool } from './qa-army/users.ts';
 import { SqliteStore } from './store/sqlite.ts';
 import type { Store } from './store/store.ts';
@@ -128,6 +129,11 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   scoutActivities?: Partial<ScoutCoordinatorActivities>;
   /** Optional control-queue activities for BugHuntWorkflow. */
   bugHuntActivities?: Partial<BugHuntActivities>;
+  /**
+   * Rejects an address an exploration must not work on, with the checks the typed address went through.
+   * Asked when a site redirects between its "www." and bare forms. A hosted worker without it stays on the typed address.
+   */
+  validateTargetUrl?: (url: string) => Promise<unknown>;
   /** Optional context enricher run on CONTROL_QUEUE before DiscoveryRunWorkflow executes. */
   enrichExploreContext?: (input: DiscoveryRunInput) => Promise<DiscoveryRunInput>;
   /** Optional Wave 3 turn-level discovery planner run on CONTROL_QUEUE (e.g. hosted Bedrock planner). */
@@ -455,11 +461,13 @@ function createTurnLoopDiscoveryActivities(deps: {
   readonly legacyRelease: DiscoveryActivities['releaseExploreSession'];
   readonly tryReserveLocalSlot: () => (() => void) | null;
   readonly onStepEvent?: PrCheckWorkerPorts['onStepEvent'];
+  /** Rejects when the exploration must not move to the address the site redirected to. */
+  readonly validateTargetUrl: (url: string) => Promise<unknown>;
 }): Pick<
   DiscoveryActivities,
   'acquireExploreSessionHandle' | 'observeScreenActivity' | 'executeExploreStepActivity' | 'releaseExploreSession'
 > {
-  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease, tryReserveLocalSlot, onStepEvent } = deps;
+  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease, tryReserveLocalSlot, onStepEvent, validateTargetUrl } = deps;
 
   return {
     async acquireExploreSessionHandle(input: DiscoveryRunInput): Promise<SessionHandle> {
@@ -492,6 +500,12 @@ function createTurnLoopDiscoveryActivities(deps: {
           const livePage = sessionManager.getLivePage(handle.sessionId);
           if (livePage && typeof livePage.goto === 'function') {
             await livePage.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+            const landed = sameSiteLanding(startUrl, livePage.url());
+            if (landed && landed !== handle.targetOrigin) {
+              const allowed = await validateTargetUrl(landed).then(() => true, () => false);
+              console.log(JSON.stringify({ event: 'explore_target_redirected', from: handle.targetOrigin, to: landed, allowed }));
+              if (allowed) return { ...handle, targetOrigin: landed };
+            }
           }
           return handle;
         } finally {
@@ -1098,6 +1112,12 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
             legacyRelease: explore.releaseExploreSession,
             tryReserveLocalSlot,
             ...(ports.onStepEvent ? { onStepEvent: ports.onStepEvent } : {}),
+            validateTargetUrl:
+              ports.validateTargetUrl ??
+              (async () => {
+                // A local worker takes any address it is given, its own machine's included.
+                if (options.hosted) throw new Error('This worker has no check for the address a site redirects to');
+              }),
           })
         : null;
 
