@@ -12,7 +12,7 @@
   import type { EvidencePanel, RunClient, RunExploration, RunMetric, RunPageState, RunTest } from './model';
   import { projectRecordingAvailability } from './recording-availability';
   import { projectNativeDevice, projectRunActivity, projectRunMediaKind, type NativeRunDevice } from './run-presentation';
-  import { projectRunTimeline, projectTranscript, type TranscriptStep } from './run-transcript';
+  import { projectTimelineFromTranscript, projectTranscript, type TranscriptStep } from './run-transcript';
   import { judgedFromText } from './judged-from';
   import { hitlText, liveActivityLabel, logLinesText, memoryText, policyText, substepRow } from './substep-row';
   import { stepLogsOf } from './step-logs';
@@ -30,9 +30,10 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
   import RunTitleMenu from './RunTitleMenu.svelte';
   import RunScreenshots from './RunScreenshots.svelte';
 
-  let { page, test = null, client, shareUrl = null, initialSeekMs = null, sourceTestHref = undefined, onNavigateLink = undefined, onClose, onRefresh, onRerun, onCancel, onRunAssistant = undefined, productName = 'qa-army-platform', themeStorageKey = 'qa-army-platform-ui-theme', hasRecording = true, mediaKind = 'unknown', nativeDevice = null, awaitingFinalResult = false, cancellationRequested = false, historyOnly = false, rerunDisabled = false, rerunDisabledTitle = undefined, rerunError = null, cancelError = null, externalCancelling = undefined, externalRerunning = undefined, recordingNote = null, panels = undefined, metrics = undefined, exploration = null, details, review, reviewedRows = undefined, issues, summaryExtra, overlays, rerunErrorExtra, warningBanner, themeControl, topBar, themeToggle = true }: {
+  let { page, test = null, client, shareUrl = null, initialSeekMs = null, liveElapsedMs = undefined, sourceTestHref = undefined, onNavigateLink = undefined, onClose, onRefresh, onRerun, onCancel, onRunAssistant = undefined, productName = 'qa-army-platform', themeStorageKey = 'qa-army-platform-ui-theme', hasRecording = true, mediaKind = 'unknown', nativeDevice = null, awaitingFinalResult = false, cancellationRequested = false, historyOnly = false, rerunDisabled = false, rerunDisabledTitle = undefined, rerunError = null, cancelError = null, externalCancelling = undefined, externalRerunning = undefined, recordingNote = null, panels = undefined, metrics = undefined, exploration = null, details, review, reviewedRows = undefined, issues, summaryExtra, overlays, rerunErrorExtra, warningBanner, themeControl, topBar, themeToggle = true }: {
     page: RunPageState; test?: RunTest | null; client: RunClient; shareUrl?: string | null;
     initialSeekMs?: number | null;
+    liveElapsedMs?: number | null;
     sourceTestHref?: (testId: string) => string;
     onNavigateLink?: (event: MouseEvent) => void;
     onClose: () => void; onRefresh: () => void;
@@ -137,7 +138,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     return () => target.removeEventListener('scroll', read);
   });
   // Each step's console and network lines: the evidence panels read them, and hand them over here once the Run has ended.
-  let stepLogRecords = $state<{ runId: string; console: readonly BrowserDebuggerRecord[]; network: readonly BrowserDebuggerRecord[] } | null>(null);
+  let stepLogRecords = $state.raw<{ runId: string; console: readonly BrowserDebuggerRecord[]; network: readonly BrowserDebuggerRecord[] } | null>(null);
   let summaryRecording = $derived(terminal && recording?.runId === run?.id ? recording : null);
   let strictTruth = $derived(page.capturedPlan !== undefined);
   let planSteps = $derived(page.capturedPlan === false ? undefined : test?.steps);
@@ -181,21 +182,48 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
         : (projectRunMediaKind(events, mediaAttempt) === 'native' ? 'native' : 'browser'),
   );
   let liveViewReady = $derived(run ? (strictTruth ? projectRunActivity(run, events).liveViewReady : events.some(event => (event.kind === 'browser.state' || event.kind === 'device.state') && event.type === 'LIVE_VIEW_READY')) : false);
-  let activeAttempt = $derived(Math.max(1, ...events.map(event => event.attempt ?? 0)));
-  let timeline = $derived(projectRunTimeline(events, test?.steps));
-  let mediaTimeline = $derived(terminal && typeof mediaAttempt === 'number' ? projectRunTimeline(events.filter(event => event.attempt === mediaAttempt), test?.steps) : timeline);
+  let activeAttempt = $derived.by(() => {
+    let max = 1;
+    for (const event of events) {
+      if ((event.attempt ?? 0) > max) max = event.attempt!;
+    }
+    return max;
+  });
+  let timeline = $derived(projectTimelineFromTranscript(steps));
+  let mediaTimeline = $derived(terminal && typeof mediaAttempt === 'number' ? projectTimelineFromTranscript(steps, mediaAttempt) : timeline);
+  let eventsById = $derived.by(() => {
+    const map = new Map<string, (typeof events)[number]>();
+    for (const event of events) {
+      if (!map.has(event.eventId)) map.set(event.eventId, event);
+    }
+    return map;
+  });
   let selectedId = $derived.by(() => {
-    const chosen = events.find(event => event.eventId === selection.eventId);
+    const chosen = selection.eventId ? eventsById.get(selection.eventId) : undefined;
     const latest = mediaTimeline.at(-1) ?? timeline.at(-1);
     if (!terminal && latest && chosen?.correlation.stepId !== latest.stepId) return latest.eventId;
     return chosen?.eventId ?? (terminal ? (timeline.find(step => step.outcome === 'FAILED' || step.outcome === 'ERROR') ?? timeline[0])?.eventId : latest?.eventId) ?? null;
   });
   let recordedViewport = $derived.by(() => {
-    const attempt = mediaAttempt !== undefined ? mediaAttempt : Math.max(0, ...events.map(candidate => candidate.attempt ?? 0));
-    const event = [...events].reverse().find(event => (!strictTruth || event.attempt === attempt) && event.kind === 'browser.state' && (!strictTruth || ['ALLOCATED', 'LIVE_VIEW_READY'].includes(event.type)) && Number.isInteger(event.safePayload.viewport_width) && Number.isInteger(event.safePayload.viewport_height));
-    return event ? { width: Number(event.safePayload.viewport_width), height: Number(event.safePayload.viewport_height) } : null;
+    let attempt: number | null;
+    if (mediaAttempt !== undefined) {
+      attempt = mediaAttempt;
+    } else {
+      let max = 0;
+      for (const candidate of events) {
+        if ((candidate.attempt ?? 0) > max) max = candidate.attempt!;
+      }
+      attempt = max;
+    }
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]!;
+      if ((!strictTruth || event.attempt === attempt) && event.kind === 'browser.state' && (!strictTruth || ['ALLOCATED', 'LIVE_VIEW_READY'].includes(event.type)) && Number.isInteger(event.safePayload.viewport_width) && Number.isInteger(event.safePayload.viewport_height)) {
+        return { width: Number(event.safePayload.viewport_width), height: Number(event.safePayload.viewport_height) };
+      }
+    }
+    return null;
   });
-  let selectedEvent = $derived(events.find(event => event.eventId === selectedId));
+  let selectedEvent = $derived(selectedId ? eventsById.get(selectedId) : undefined);
   let mediaSelection = $derived(terminal && typeof mediaAttempt === 'number' && selectedEvent?.attempt !== mediaAttempt ? undefined : selectedEvent);
   let result = $derived(resultSummary(events, strictTruth ? steps.filter(step => step.attempts.length > 0) : steps, strictTruth));
   let outcomeSummaryText = $derived.by(() => {
@@ -214,7 +242,23 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     const errEvent = [...events].reverse().find(e => e.error?.code);
     return errEvent?.error?.code ?? null;
   });
-  let duration = $derived(strictTruth ? finalDuration(events, run?.status) : finalDuration(events));
+  let projectedDuration = $derived(strictTruth ? finalDuration(events, run?.status) : finalDuration(events));
+  let duration = $derived(!terminal && liveElapsedMs !== undefined ? liveElapsedMs : projectedDuration);
+  let tokenTotals = $derived.by(() => {
+    let input = 0;
+    let output = 0;
+    for (const step of steps) {
+      for (const candidate of step.attempts) {
+        for (const item of candidate.activities) {
+          if (item.substep.tokens) {
+            input += item.substep.tokens.input;
+            output += item.substep.tokens.output;
+          }
+        }
+      }
+    }
+    return { input, output };
+  });
   let fallbackMetrics = $derived.by<readonly RunMetric[]>(() => {
     const items: RunMetric[] = [];
     if (duration !== null) items.push({ label: 'Duration', value: formatDuration(duration) });
@@ -227,22 +271,10 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     }
     const vp = recordedViewport ?? resolvedNativeDevice?.viewport ?? null;
     if (vp) items.push({ label: 'Viewport', value: `${vp.width} × ${vp.height}` });
-    let inputTokens = 0;
-    let outputTokens = 0;
-    for (const step of steps) {
-      for (const candidate of step.attempts) {
-        for (const item of candidate.activities) {
-          if (item.substep.tokens) {
-            inputTokens += item.substep.tokens.input;
-            outputTokens += item.substep.tokens.output;
-          }
-        }
-      }
-    }
-    if (inputTokens + outputTokens > 0) {
+    if (tokenTotals.input + tokenTotals.output > 0) {
       items.push({
         label: 'Model tokens',
-        value: `${(inputTokens + outputTokens).toLocaleString()} (${inputTokens.toLocaleString()} in / ${outputTokens.toLocaleString()} out)`,
+        value: `${(tokenTotals.input + tokenTotals.output).toLocaleString()} (${tokenTotals.input.toLocaleString()} in / ${tokenTotals.output.toLocaleString()} out)`,
       });
     }
     if (activeAttempt > 1) items.push({ label: 'Attempts', value: String(activeAttempt) });

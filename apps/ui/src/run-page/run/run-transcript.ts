@@ -78,6 +78,7 @@ export function projectTranscript(
   const ordered = [...events].sort((left, right) => left.sequence - right.sequence);
   const stepSnapshots = new Map<string, { position: number; title: string; stepType: string; enabled: boolean }>();
   const attempts = new Map<string, MutableAttempt>();
+  const attemptsByStep = new Map<string, MutableAttempt[]>();
   const plannedIds = new Set(planSteps.map(step => step.id));
   const byEvent = new Map(presentations.map(item => [item.eventId, item]));
 
@@ -97,12 +98,22 @@ export function projectTranscript(
       if (!step) continue;
       if (!plannedIds.has(stepId)) stepSnapshots.set(stepId, step);
       const key = attemptKey(stepId, event.attempt);
-      const current = attempts.get(key) ?? {
-        attempt: event.attempt, stepEventId: event.eventId, startedEventId: event.eventId,
-        outcome: null, elapsedMs: event.elapsedMs,
-        replayOffsetMs: event.replayOffsetMs, completedReplayOffsetMs: null,
-        activities: new Map<string, TranscriptActivity>(),
-      };
+      let current = attempts.get(key);
+      if (!current) {
+        current = {
+          attempt: event.attempt, stepEventId: event.eventId, startedEventId: event.eventId,
+          outcome: null, elapsedMs: event.elapsedMs,
+          replayOffsetMs: event.replayOffsetMs, completedReplayOffsetMs: null,
+          activities: new Map<string, TranscriptActivity>(),
+        };
+        attempts.set(key, current);
+        let list = attemptsByStep.get(stepId);
+        if (!list) {
+          list = [];
+          attemptsByStep.set(stepId, list);
+        }
+        list.push(current);
+      }
       current.stepEventId = event.eventId;
       current.elapsedMs = event.elapsedMs;
       if (event.type === "STARTED") {
@@ -156,9 +167,8 @@ export function projectTranscript(
       stepId,
       capturedPlan: plannedIds.has(stepId),
       ...snapshot,
-      attempts: [...attempts.entries()]
-        .filter(([key]) => key.startsWith(`${stepId}:`))
-        .map(([, attempt]) => ({
+      attempts: (attemptsByStep.get(stepId) ?? [])
+        .map((attempt) => ({
           attempt: attempt.attempt,
           ...(attempt.presentation ? { presentation: attempt.presentation } : {}),
           stepEventId: attempt.stepEventId,
@@ -174,9 +184,11 @@ export function projectTranscript(
     .sort((left, right) => Number(right.capturedPlan) - Number(left.capturedPlan) || left.position - right.position || left.stepId.localeCompare(right.stepId));
 }
 
-export function projectRunTimeline(events: readonly RunEvent[], planSteps: readonly TranscriptPlanStep[] = []): readonly RunTimelineStep[] {
-  return projectTranscript(events, planSteps).flatMap((step) => {
-    const attempt = step.attempts.at(-1);
+export function projectTimelineFromTranscript(steps: readonly TranscriptStep[], onlyAttempt?: number): readonly RunTimelineStep[] {
+  return steps.flatMap((step) => {
+    const attempt = onlyAttempt !== undefined
+      ? step.attempts.find((candidate) => candidate.attempt === onlyAttempt)
+      : step.attempts.at(-1);
     if (!attempt || attempt.replayOffsetMs === null || attempt.outcome === null || attempt.outcome === "SKIPPED") return [];
     const activity = attempt.activities.at(-1);
     return [{
@@ -191,6 +203,10 @@ export function projectRunTimeline(events: readonly RunEvent[], planSteps: reado
       detail: activity?.label ?? null,
     }];
   });
+}
+
+export function projectRunTimeline(events: readonly RunEvent[], planSteps: readonly TranscriptPlanStep[] = []): readonly RunTimelineStep[] {
+  return projectTimelineFromTranscript(projectTranscript(events, planSteps));
 }
 
 interface MutableAttempt {
