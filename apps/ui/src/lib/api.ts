@@ -17,6 +17,7 @@ export type TestGroup = Schemas["TestGroup"];
 export type TestVersion = Schemas["TestVersion"];
 export type Memory = Schemas["Memory"];
 export type Run = Schemas["Run"];
+export type RunSummary = Schemas["RunSummary"];
 export type Admission = Schemas["Admission"];
 export type Candidate = Schemas["Candidate"];
 export type RunEvent = Schemas["RunEvent"];
@@ -63,6 +64,28 @@ function isProblem(value: unknown): value is Problem {
 }
 
 const seg = encodeURIComponent;
+
+export interface RunListOptions {
+  idempotencyKey?: string;
+  testId?: string;
+  limit?: number;
+  offset?: number;
+  before?: string;
+  latestPerTest?: boolean;
+}
+
+function runQuery(options?: RunListOptions) {
+  if (!options) return "";
+  const params = new URLSearchParams();
+  if (options.idempotencyKey) params.set("idempotencyKey", options.idempotencyKey);
+  if (options.testId) params.set("testId", options.testId);
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.before) params.set("before", options.before);
+  if (options.latestPerTest !== undefined) params.set("latestPerTest", options.latestPerTest ? "true" : "false");
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
 
 async function request<T>(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
   let response: Response;
@@ -152,9 +175,15 @@ export const api = {
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "post">>(
       `/v1/workspaces/${seg(admission.workspaceId)}/projects/${seg(admission.projectId)}/runs`,
       { method: "POST", body: JSON.stringify(admission) }),
-  listRuns: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
-    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "get">>(
-      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs`, {}, signal),
+  listRuns: (workspaceId: string, projectId: string, optionsOrSignal?: RunListOptions | AbortSignal, signal?: AbortSignal) => {
+    const opts = optionsOrSignal instanceof AbortSignal ? undefined : optionsOrSignal;
+    const sig = optionsOrSignal instanceof AbortSignal ? optionsOrSignal : signal;
+    return request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs${runQuery(opts)}`, {}, sig);
+  },
+  listRunSummaries: (workspaceId: string, projectId: string, options?: Omit<RunListOptions, "idempotencyKey">, signal?: AbortSignal) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs/summaries", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs/summaries${runQuery(options)}`, {}, signal),
   resolveRun: (runId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/runs/{runId}/location", "get">>(`/v1/runs/${seg(runId)}/location`, {}, signal),
   getRun: (location: RunLocation, signal?: AbortSignal) =>

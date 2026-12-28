@@ -152,14 +152,14 @@
       if (project) {
         [memories, tests, runs, testAccounts] = await Promise.all([
           api.listMemory(project.workspaceId, project.id), api.listTests(project.workspaceId, project.id),
-          api.listRuns(project.workspaceId, project.id),
+          api.listRuns(project.workspaceId, project.id, { limit: 100 }),
           api.listTestAccounts(project.workspaceId, project.id).catch(() => [] as TestAccount[]),
         ]);
       } else {
         const [memList, testLists, runLists, acctList] = await Promise.all([
           api.listWorkspaceMemory(activeWorkspaceId),
           Promise.all(availableProjects.map((item) => api.listTests(activeWorkspaceId, item.id))),
-          Promise.all(availableProjects.map((item) => api.listRuns(activeWorkspaceId, item.id))),
+          Promise.all(availableProjects.map((item) => api.listRuns(activeWorkspaceId, item.id, { limit: 100 }))),
           api.listWorkspaceTestAccounts(activeWorkspaceId).catch(() => [] as TestAccount[]),
         ]);
         memories = memList;
