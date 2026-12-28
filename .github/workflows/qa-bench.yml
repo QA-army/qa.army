@@ -5,6 +5,8 @@ name: QA Bench (QA.army bug hunt)
 # judge, and with the October grader the published Mo and Codex rows were scored with.
 # Paid: model tokens for the hunt and for grading. It runs only when someone pushes to a
 # bench/qa-bench-* branch or dispatches it by hand, never on pull requests or main.
+# A push to bench/qa-bench-dryrun-* is a dry run that spends nothing: it uses a fake key and a dead model
+# address, so every step runs (fixtures boot, hunts start, reports are saved and merged) but no model is called.
 on:
   push:
     branches: ['bench/qa-bench-*']
@@ -44,7 +46,8 @@ env:
   QA_BENCH_REF: b6dbceeaeffd066a48fce063045f2a8ba70fbe27
   # The leaderboard's grading commit: its fixtures, labels and grader.
   QA_BENCH_OCTOBER_REF: e77c72b
-  FIXTURES: ${{ inputs.fixtures || 'gitea/areas/labels' }}
+  FIXTURES: ${{ inputs.fixtures || (startsWith(github.ref, 'refs/heads/bench/qa-bench-dryrun') && 'gitea/areas/labels,metabase/areas/admin,saleor/areas/vouchers,twenty/areas/workflows') || 'gitea/areas/labels' }}
+  DRY_RUN: ${{ startsWith(github.ref, 'refs/heads/bench/qa-bench-dryrun') && '1' || '' }}
   E2E_TELEMETRY_DISABLED: '1'
 
 jobs:
@@ -55,7 +58,7 @@ jobs:
     timeout-minutes: 10
     env:
       QA_ARMY_MODEL: ${{ inputs.model || 'openai/gpt-6.1-sol' }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_API_KEY: ${{ startsWith(github.ref, 'refs/heads/bench/qa-bench-dryrun') && 'sk-dry-run-not-a-key' || secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
@@ -65,6 +68,7 @@ jobs:
       - name: Check the keys this run needs
         run: |
           set -euo pipefail
+          if [ "$DRY_RUN" = 1 ]; then echo "::notice::Dry run: no key needed, no model is called, nothing is spent."; exit 0; fi
           # Both judges are OpenAI models, whatever QA.army itself runs on.
           test -n "${OPENAI_API_KEY}" || { echo "::error::OPENAI_API_KEY is not available to this repository: QA Bench's judge needs it."; exit 1; }
           case "$QA_ARMY_MODEL" in
@@ -97,18 +101,26 @@ jobs:
         fixture: ${{ fromJSON(needs.plan.outputs.fixtures) }}
     env:
       QA_ARMY_MODEL: ${{ inputs.model || 'openai/gpt-6.1-sol' }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_API_KEY: ${{ startsWith(github.ref, 'refs/heads/bench/qa-bench-dryrun') && 'sk-dry-run-not-a-key' || secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
       QA_BENCH_FIXTURE_HOST: local-docker
       FIXTURE: ${{ matrix.fixture }}
-      MINUTES: ${{ inputs.minutes || '60' }}
+      MINUTES: ${{ inputs.minutes || (startsWith(github.ref, 'refs/heads/bench/qa-bench-dryrun') && '10') || '60' }}
       RUNS: ${{ inputs.runs || '1' }}
       QA_ARMY_CONCURRENCY: ${{ inputs.concurrency || '4' }}
       QA_ARMY_MAX_USD: ${{ inputs.max_usd || '10' }}
       QA_ARMY_REPORT: ${{ inputs.report || 'not-rejected' }}
     steps:
+      - name: Dry run, point every model call at a dead address
+        if: env.DRY_RUN == '1'
+        run: |
+          {
+            echo "OPENAI_BASE_URL=http://127.0.0.1:9/v1"
+            echo "GRADING_BASE_URL=http://127.0.0.1:9/v1"
+            echo "QA_ARMY_VIDEO=0"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           path: qa.army
@@ -176,8 +188,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_API_KEY: ${{ startsWith(github.ref, 'refs/heads/bench/qa-bench-dryrun') && 'sk-dry-run-not-a-key' || secrets.OPENAI_API_KEY }}
     steps:
+      - name: Dry run, point every model call at a dead address
+        if: env.DRY_RUN == '1'
+        run: |
+          {
+            echo "OPENAI_BASE_URL=http://127.0.0.1:9/v1"
+            echo "GRADING_BASE_URL=http://127.0.0.1:9/v1"
+            echo "QA_ARMY_VIDEO=0"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           path: qa.army
