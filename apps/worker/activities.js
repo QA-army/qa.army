@@ -60,6 +60,9 @@ async function defaultSweepOrphanedSessions(scratchRoot) {
   return { swept, unverified };
 }
 
+// Well inside the 20 second heartbeat timeout that workflows.js sets.
+const SLOT_HEARTBEAT_MS = 5000;
+
 export function makeActivities(store, { runner = executeRun, localModel, sweepSessions, scratchRoot, stateDir = process.env.QA_ARMY_MACOS_STATE_DIR } = {}) {
   let busy = Promise.resolve();
   const serialize = (fn) => {
@@ -67,6 +70,40 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
     busy = next.catch(() => {});
     return next;
   };
+  // One process polls several task queues but executes one attempt at a time.
+  // An attempt waiting for its turn is alive, so it keeps heartbeating. One
+  // cancelled before its turn leaves at once and never claims the Run.
+  async function inSlot(fn) {
+    const context = Context.current();
+    const signal = context.cancellationSignal;
+    let started = false;
+    let leave;
+    const cancelled = new Promise((_, reject) => {
+      leave = () => { if (!started) reject(new Error("Cancelled before execution.")); };
+    });
+    const timer = setInterval(() => context.heartbeat(), SLOT_HEARTBEAT_MS);
+    timer.unref();
+    signal.addEventListener("abort", leave, { once: true });
+    try {
+      if (signal.aborted) leave();
+      await Promise.race([cancelled, serialize(() => {
+        if (signal.aborted) return;
+        started = true;
+        clearInterval(timer);
+        return fn();
+      })]);
+    } finally {
+      clearInterval(timer);
+      signal.removeEventListener("abort", leave);
+    }
+  }
+  // The outcome is already durable. Publish the verdict now instead of behind
+  // every queued attempt. The workflow still schedules finalizeAttempt, which
+  // is idempotent and completes the Run if this write fails.
+  async function publishOutcome(ref) {
+    try { await finalizeAttempt(store, ref); }
+    catch { console.error("QA.army could not publish a Run outcome immediately. The finalizeAttempt activity will publish it."); }
+  }
   async function execute(ref) {
     const context = Context.current();
     context.heartbeat();
@@ -80,6 +117,7 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
       if (!input) return;
       if (!supports(input.run.admission.engine)) {
         await recordOutcome(store, ref, input.test, { state: "error", steps: [], evidence: [], cleanupState: "complete" });
+        await publishOutcome(ref);
         return;
       }
 
@@ -115,6 +153,7 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
         } else {
           await writeWithRetry(() => recordOutcome(store, ref, input.test, result));
         }
+        await publishOutcome(ref);
       } finally {
         clearInterval(timer);
         await poll;
@@ -127,7 +166,7 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
   }
   return {
     async executeAttempt(ref) {
-      try { await serialize(() => execute(ref)); }
+      try { await inSlot(() => execute(ref)); }
       catch { throw new Error("Attempt execution was interrupted."); }
     },
     async finalizeAttempt(ref) {
