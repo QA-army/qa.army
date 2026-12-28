@@ -649,9 +649,9 @@ export class E2eDeviceEngine implements Engine {
     });
 
     /** The farm's own evidence for an attempt, and its word on the phone, which the run records in place of the asked one. */
-    const collect = async (videoUrl: string | null) => {
+    const collect = async (videoUrl: string | null, signal: AbortSignal = context.signal) => {
       if (disableVideo) return;
-      const used = await farm.collect(job, { videoUrl, signal: context.signal, record: context.record });
+      const used = await farm.collect(job, { videoUrl, signal, record: context.record });
       if (!used) return;
       device = used;
       await context.record?.({ input: { device: { provider: used.provider, name: used.name, os: used.os, kind: used.kind } } });
@@ -711,10 +711,24 @@ export class E2eDeviceEngine implements Engine {
       new Set([...record.steps.flatMap((step) => step.screenshots), ...record.attemptScreenshots, ...record.attemptLogs].map((path) => join(outDir, 'results', path)));
     /** An attempt's evidence: its steps with their screenshots, e2e's own files, and the device session's video. */
     const keep = async (outDir: string, record: AttemptRecord, noVerdict = false) => {
-      const stored = await keepSteps(outDir, record, noVerdict);
-      await collect(record.videoUrl);
-      await noteVideo();
-      return stored;
+      // The replay is converted while the screenshots upload; neither needs the other.
+      // Both branches are always awaited to completion/cleanup (via allSettled) before any error propagates.
+      const collectAbort = new AbortController();
+      const forwardAbort = () => collectAbort.abort(context.signal.reason);
+      if (context.signal.aborted) forwardAbort();
+      else context.signal.addEventListener('abort', forwardAbort, { once: true });
+      try {
+        const stepsPromise = keepSteps(outDir, record, noVerdict);
+        stepsPromise.catch(() => collectAbort.abort());
+        const collectPromise = collect(record.videoUrl, collectAbort.signal);
+        const [stepsResult, collectResult] = await Promise.allSettled([stepsPromise, collectPromise]);
+        if (stepsResult.status === 'rejected') throw stepsResult.reason;
+        if (collectResult.status === 'rejected') throw collectResult.reason;
+        await noteVideo();
+        return stepsResult.value;
+      } finally {
+        context.signal.removeEventListener('abort', forwardAbort);
+      }
     };
     const e2eCache = this.#o.e2eCache;
     const cacheTestKey = plan ? plan.key : job.testId;

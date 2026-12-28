@@ -66,6 +66,118 @@ test('modelPreflight deduplicates concurrent checks, caches ok results across TT
   clearModelPreflightCache();
 });
 
+test('modelPreflight serves stale cache immediately with coalesced background refresh, invalidates on failure, and blocks past stale window', async () => {
+  clearModelPreflightCache();
+  const okReport = JSON.stringify({
+    schemaVersion: 'doctor-1',
+    checks: [{ id: 'model', status: 'pass' }],
+  });
+  const failReport = JSON.stringify({
+    schemaVersion: 'doctor-1',
+    checks: [{ id: 'model', status: 'fail', code: 'NO_ACCESS', message: 'model provider down' }],
+  });
+
+  const env = { QAARMY_AGENT_PROVIDER: 'bedrock', QAARMY_AGENT_MODEL: 'sonnet-swr', QAARMY_JUDGE_MODEL: 'haiku-swr' };
+  let calls = 0;
+  let nextResult = { exit: 0, stdout: okReport };
+  let execDelayMs = 60;
+  const runCheck = (overrides = {}) =>
+    modelPreflight({
+      mobileDir: '/tmp/qa-doctor-swr-test',
+      env,
+      signal: new AbortController().signal,
+      timeoutMs: 5_000,
+      cacheTtlMs: 40,
+      staleTtlMs: 250,
+      retryDelayMs: 0,
+      exec: async () => {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, execDelayMs));
+        return nextResult;
+      },
+      ...overrides,
+    });
+
+  // 1. Cold cache blocks synchronously.
+  const tCold = performance.now();
+  assert.deepEqual(await runCheck(), { outcome: 'ok' });
+  assert.ok(performance.now() - tCold >= 45, 'cold cache must block until doctor completes');
+  assert.equal(calls, 1);
+
+  // 2. Fresh cache (< cacheTtlMs) skips doctor immediately.
+  const tFresh = performance.now();
+  assert.deepEqual(await runCheck(), { outcome: 'ok' });
+  assert.ok(performance.now() - tFresh < 25, 'fresh cache must return immediately');
+  assert.equal(calls, 1);
+
+  // 3. Stale cache (cacheTtlMs .. cacheTtlMs + staleTtlMs) returns immediately,
+  //    coalesces concurrent callers into 1 background probe, and refreshes the cache.
+  await new Promise((r) => setTimeout(r, 55));
+  const tStale = performance.now();
+  const staleResults = await Promise.all([runCheck(), runCheck(), runCheck()]);
+  assert.deepEqual(staleResults, [{ outcome: 'ok' }, { outcome: 'ok' }, { outcome: 'ok' }]);
+  assert.ok(performance.now() - tStale < 30, 'stale cache must return without blocking on background probe');
+  assert.equal(calls, 2, 'concurrent stale callers must coalesce into one background probe');
+
+  // Wait for background refresh to finish, then confirm cache is fresh again (no extra call).
+  await new Promise((r) => setTimeout(r, 85));
+  assert.deepEqual(await runCheck(), { outcome: 'ok' });
+  assert.equal(calls, 2, 'successful background refresh must keep cache fresh');
+
+  // 4. Failed background recheck drops the cached pass so the next Run blocks and fails fast.
+  await new Promise((r) => setTimeout(r, 55));
+  nextResult = { exit: 2, stdout: failReport };
+  assert.deepEqual(await runCheck(), { outcome: 'ok' });
+  assert.equal(calls, 3);
+  await new Promise((r) => setTimeout(r, 85));
+
+  const tAfterFail = performance.now();
+  const failed = await runCheck();
+  assert.equal(failed.outcome, 'model-failed');
+  assert.ok(performance.now() - tAfterFail >= 45, 'next Run after failed background recheck must block synchronously');
+  assert.equal(calls, 4);
+
+  // 5. Cache older than cacheTtlMs + staleTtlMs blocks synchronously (fail-closed).
+  nextResult = { exit: 0, stdout: okReport };
+  execDelayMs = 30;
+  assert.deepEqual(await runCheck({ cacheTtlMs: 20, staleTtlMs: 30 }), { outcome: 'ok' });
+  assert.equal(calls, 5);
+  await new Promise((r) => setTimeout(r, 70));
+  nextResult = { exit: 2, stdout: failReport };
+  const tExpired = performance.now();
+  const expired = await runCheck({ cacheTtlMs: 20, staleTtlMs: 30 });
+  assert.equal(expired.outcome, 'model-failed', 'expired past stale window must fail-closed');
+  assert.ok(performance.now() - tExpired >= 20, 'expired past stale window must block synchronously');
+  assert.equal(calls, 6);
+
+  // 6. clearModelPreflightCache aborts an in-flight background probe and prevents stale repopulation.
+  nextResult = { exit: 0, stdout: okReport };
+  execDelayMs = 10;
+  assert.deepEqual(await runCheck({ cacheTtlMs: 20, staleTtlMs: 200 }), { outcome: 'ok' });
+  await new Promise((r) => setTimeout(r, 30));
+  let bgAborted = false;
+  await runCheck({
+    cacheTtlMs: 20,
+    staleTtlMs: 200,
+    exec: async (_cmd, _args, opts) => {
+      calls += 1;
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 100);
+        opts.signal.addEventListener('abort', () => {
+          bgAborted = true;
+          clearTimeout(t);
+          resolve();
+        }, { once: true });
+      });
+      return { exit: 0, stdout: okReport };
+    },
+  });
+  clearModelPreflightCache();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bgAborted, true, 'clearModelPreflightCache must abort active background probes');
+  clearModelPreflightCache();
+});
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = createServer();

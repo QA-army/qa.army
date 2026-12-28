@@ -298,106 +298,176 @@ async function traceFiles(reportDir: string): Promise<string[]> {
   return found;
 }
 
+/** Conservative per-Run upload concurrency cap so concurrent Run finishes do not starve a small DB pool. */
+const EVIDENCE_UPLOAD_CONCURRENCY = 6;
+
 export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: AttemptEvidence): Promise<StoredStep[]> {
-  const put = (name: string, bytes: Uint8Array, mediaType?: string) => evidence.put(job.teamId, job.runId, name, bytes, mediaType ? { mediaType } : undefined);
-  const stored: StoredStep[] = [];
-  /** Each kept screenshot by its basename, to pair it with the screen read taken at the same moment. */
-  const shots = new Map<string, { name: string; position: number }>();
-  /** The rows whose screenshot is the frame they were judged on: an extra never replaces it. */
-  const decided = new Set<number>();
-  const plan = planTitles(a.plan);
-  for (const [i, step] of a.steps.entries()) {
-    const names: string[] = [];
-    // A check's deciding frame, the image its judge was sent (judged.ts), comes first: it is the row's
-    // screenshot, and its failure screenshot when it failed. Every other screenshot is an extra after it.
-    // One from a second look is a JPEG, kept as PNG: a verdict's screenshot may be nothing else.
-    const jpeg = !!step.judgedScreenshot && extname(step.judgedScreenshot) === '.jpg';
-    const judged = !step.judgedScreenshot ? null : jpeg ? await jpegToPng(join(a.reportDir, step.judgedScreenshot)) : await readFile(join(a.reportDir, step.judgedScreenshot)).catch(() => null);
-    if (judged && step.judgedScreenshot) {
-      const ext = jpeg ? 'png' : extname(step.judgedScreenshot).slice(1) || 'png';
-      const name = `step-${i + 1}-judged.${ext}`;
-      await put(name, judged, JUDGED_MEDIA_TYPES[ext] ?? 'image/png');
-      names.push(name);
+  const uploads = new Set<Promise<void>>();
+  let activePuts = 0;
+  const waiters: Array<() => void> = [];
+  let uploadError: { error: unknown } | undefined;
+
+  const acquireSlot = async (): Promise<void> => {
+    if (activePuts >= EVIDENCE_UPLOAD_CONCURRENCY) {
+      await new Promise<void>((resolve) => waiters.push(resolve));
     }
-    for (const [k, shot] of step.screenshots.entries()) {
-      const bytes = await readFile(join(a.reportDir, shot)).catch(() => null);
-      if (!bytes) continue;
-      const name = `step-${i + 1}-${k + 1}.png`;
-      await put(name, bytes, 'image/png');
-      shots.set(basename(shot, '.png'), { name, position: i + 1 });
-      names.push(name);
-    }
-    const startedAtMs = Date.parse(step.startedAt);
-    // With no verdict, the step that stopped the attempt judged nothing: ERROR, and so is its check's
-    // verdict. An earlier step keeps its own status (a wait that timed out before its assert is FAILED).
-    const stopped = step.unsettled || (!!a.noVerdict && !!step.stopped);
-    const status = stopped ? 'ERROR' : step.status === 'passed' ? 'PASSED' : step.status === 'cancelled' ? 'SKIPPED' : 'FAILED';
-    const activities = step.activities ?? [];
-    stored.push({
-      position: i + 1,
-      type: stepTypeOf({ kind: step.kind, api: step.api, title: step.label, activities: step.activities }, plan),
-      command: step.kind,
-      title: step.label,
-      summary: step.error ?? step.label,
-      status,
-      startedAtMs: Number.isNaN(startedAtMs) ? null : startedAtMs,
-      durationMs: step.durationMs,
-      activities: stopped ? activities.map((activity) => (activity.kind === 'assertion' && activity.status !== 'PASSED' ? { ...activity, status: 'ERROR' } : activity)) : [...activities],
-      screenshot: names[0] ?? null,
-      failureScreenshot: status === 'PASSED' ? null : judged ? names[0]! : (names.at(-1) ?? null),
-      evidence: names,
-    });
-    if (judged) decided.add(i + 1);
-  }
-  // The failure screenshot belongs to the step that stopped the attempt (ERROR), else the step that
-  // failed: without it a failed agent step has no picture.
-  const extra = a.attemptScreenshots ?? [];
-  const owner = stored.find((s) => s.status === 'ERROR') ?? stored.find((s) => s.status === 'FAILED') ?? stored.at(-1);
-  for (const [k, shot] of extra.entries()) {
-    const bytes = await readFile(join(a.reportDir, shot)).catch(() => null);
-    if (!bytes || !owner) continue;
-    const name = `step-${owner.position}-${basename(shot, '.png')}-${k + 1}.png`;
-    await put(name, bytes, 'image/png');
-    owner.evidence.push(name);
-    owner.screenshot ??= name;
-    if (owner.status !== 'PASSED' && !decided.has(owner.position)) owner.failureScreenshot = name;
-  }
-  // e2e's own record of the attempt, as it wrote it.
-  const logs = a.attemptLogs ?? [];
-  for (const path of [...logs, ...(await traceFiles(a.reportDir))]) {
-    const bytes = await readFile(join(a.reportDir, path)).catch(() => null);
-    if (bytes) await put(basename(path), bytes, 'text/plain');
-  }
-  if (a.reportFile) {
-    const bytes = await readFile(a.reportFile).catch(() => null);
-    if (bytes) await put('report.json', bytes, 'application/json');
-  }
-  if (a.aiTraceFile) await keepAiTrace(evidence, job, a.aiTraceFile, a.secrets ?? []);
-  await keepBugCandidates(evidence, job, a.bugCandidatesFile ?? join(a.reportDir, BUG_CANDIDATES_FILE), a.secrets ?? []);
-  await keepStepTelemetry(evidence, job, a.stepTelemetryFile ?? join(a.reportDir, STEP_TELEMETRY_FILE), a.secrets ?? []);
-  await keepDebuggerNdjson(evidence, job, CONSOLE_NDJSON_FILE, a.consoleNdjsonFile ?? join(a.reportDir, CONSOLE_NDJSON_FILE), a.secrets ?? []);
-  await keepDebuggerNdjson(evidence, job, NETWORK_NDJSON_FILE, a.networkNdjsonFile ?? join(a.reportDir, NETWORK_NDJSON_FILE), a.secrets ?? []);
-  const screens = await keepScreens(evidence, job, a, shots);
-  const videoStartedAtMs = Date.parse(a.videoStartedAt ?? '');
-  const steps: StoredSteps = {
-    version: 1,
-    flow: a.flow,
-    steps: stored,
-    ...(screens ? { screens } : {}),
-    ...(Number.isNaN(videoStartedAtMs) ? {} : { recording: { startedAtMs: videoStartedAtMs, source: 'e2e-report' as const } }),
-    ...(a.attempt ? { attempt: a.attempt } : {}),
-    ...(a.noVerdict ? {} : { verdict: true as const }),
+    activePuts += 1;
   };
-  await put(STEPS_FILE, new TextEncoder().encode(JSON.stringify(steps)), 'application/json');
-  if (a.video) {
-    const bytes = await readFile(join(a.reportDir, a.video)).catch(() => null);
-    if (bytes && isMp4(bytes)) await put(VIDEO_FILE, bytes, 'video/mp4');
+  const releaseSlot = (): void => {
+    activePuts -= 1;
+    waiters.shift()?.();
+  };
+
+  /** Bounds every put across step artifacts and sidecar files to EVIDENCE_UPLOAD_CONCURRENCY in flight. */
+  const boundedEvidence: EvidenceStore = {
+    put: async (teamId, runId, name, bytes, meta) => {
+      await acquireSlot();
+      try {
+        return await evidence.put(teamId, runId, name, bytes, meta);
+      } finally {
+        releaseSlot();
+      }
+    },
+    get: (teamId, runId, name) => evidence.get(teamId, runId, name),
+    list: (teamId, runId) => evidence.list(teamId, runId),
+  };
+
+  /** Waits for a free upload slot so at most EVIDENCE_UPLOAD_CONCURRENCY files are buffered in flight. */
+  const waitSlot = async (): Promise<void> => {
+    while (uploads.size >= EVIDENCE_UPLOAD_CONCURRENCY) await Promise.race(uploads);
+    if (uploadError) throw uploadError.error;
+  };
+  /** Starts an upload; `flushUploads()` waits for all of them. steps.json goes last, once everything it names is stored. */
+  const put = async (name: string, bytes: Uint8Array, mediaType?: string): Promise<void> => {
+    await waitSlot();
+    const upload: Promise<void> = boundedEvidence
+      .put(job.teamId, job.runId, name, bytes, mediaType ? { mediaType } : undefined)
+      .then(
+        () => {},
+        (error: unknown) => {
+          uploadError ??= { error };
+        },
+      )
+      .finally(() => {
+        uploads.delete(upload);
+      });
+    uploads.add(upload);
+  };
+  const flushUploads = async (): Promise<void> => {
+    await Promise.allSettled(uploads);
+    if (uploadError) throw uploadError.error;
+  };
+
+  try {
+    const stored: StoredStep[] = [];
+    /** Each kept screenshot by its basename, to pair it with the screen read taken at the same moment. */
+    const shots = new Map<string, { name: string; position: number }>();
+    /** The rows whose screenshot is the frame they were judged on: an extra never replaces it. */
+    const decided = new Set<number>();
+    const plan = planTitles(a.plan);
+    for (const [i, step] of a.steps.entries()) {
+      const names: string[] = [];
+      // A check's deciding frame, the image its judge was sent (judged.ts), comes first: it is the row's
+      // screenshot, and its failure screenshot when it failed. Every other screenshot is an extra after it.
+      // One from a second look is a JPEG, kept as PNG: a verdict's screenshot may be nothing else.
+      const jpeg = !!step.judgedScreenshot && extname(step.judgedScreenshot) === '.jpg';
+      const judged = !step.judgedScreenshot ? null : jpeg ? await jpegToPng(join(a.reportDir, step.judgedScreenshot)) : await readFile(join(a.reportDir, step.judgedScreenshot)).catch(() => null);
+      if (judged && step.judgedScreenshot) {
+        const ext = jpeg ? 'png' : extname(step.judgedScreenshot).slice(1) || 'png';
+        const name = `step-${i + 1}-judged.${ext}`;
+        await put(name, judged, JUDGED_MEDIA_TYPES[ext] ?? 'image/png');
+        names.push(name);
+      }
+      for (const [k, shot] of step.screenshots.entries()) {
+        const bytes = await readFile(join(a.reportDir, shot)).catch(() => null);
+        if (!bytes) continue;
+        const name = `step-${i + 1}-${k + 1}.png`;
+        await put(name, bytes, 'image/png');
+        shots.set(basename(shot, '.png'), { name, position: i + 1 });
+        names.push(name);
+      }
+      const startedAtMs = Date.parse(step.startedAt);
+      // With no verdict, the step that stopped the attempt judged nothing: ERROR, and so is its check's
+      // verdict. An earlier step keeps its own status (a wait that timed out before its assert is FAILED).
+      const stopped = step.unsettled || (!!a.noVerdict && !!step.stopped);
+      const status = stopped ? 'ERROR' : step.status === 'passed' ? 'PASSED' : step.status === 'cancelled' ? 'SKIPPED' : 'FAILED';
+      const activities = step.activities ?? [];
+      stored.push({
+        position: i + 1,
+        type: stepTypeOf({ kind: step.kind, api: step.api, title: step.label, activities: step.activities }, plan),
+        command: step.kind,
+        title: step.label,
+        summary: step.error ?? step.label,
+        status,
+        startedAtMs: Number.isNaN(startedAtMs) ? null : startedAtMs,
+        durationMs: step.durationMs,
+        activities: stopped ? activities.map((activity) => (activity.kind === 'assertion' && activity.status !== 'PASSED' ? { ...activity, status: 'ERROR' } : activity)) : [...activities],
+        screenshot: names[0] ?? null,
+        failureScreenshot: status === 'PASSED' ? null : judged ? names[0]! : (names.at(-1) ?? null),
+        evidence: names,
+      });
+      if (judged) decided.add(i + 1);
+    }
+    // The failure screenshot belongs to the step that stopped the attempt (ERROR), else the step that
+    // failed: without it a failed agent step has no picture.
+    const extra = a.attemptScreenshots ?? [];
+    const owner = stored.find((s) => s.status === 'ERROR') ?? stored.find((s) => s.status === 'FAILED') ?? stored.at(-1);
+    for (const [k, shot] of extra.entries()) {
+      const bytes = await readFile(join(a.reportDir, shot)).catch(() => null);
+      if (!bytes || !owner) continue;
+      const name = `step-${owner.position}-${basename(shot, '.png')}-${k + 1}.png`;
+      await put(name, bytes, 'image/png');
+      owner.evidence.push(name);
+      owner.screenshot ??= name;
+      if (owner.status !== 'PASSED' && !decided.has(owner.position)) owner.failureScreenshot = name;
+    }
+    // e2e's own record of the attempt, as it wrote it.
+    const logs = a.attemptLogs ?? [];
+    for (const path of [...logs, ...(await traceFiles(a.reportDir))]) {
+      const bytes = await readFile(join(a.reportDir, path)).catch(() => null);
+      if (bytes) await put(basename(path), bytes, 'text/plain');
+    }
+    if (a.reportFile) {
+      const bytes = await readFile(a.reportFile).catch(() => null);
+      if (bytes) await put('report.json', bytes, 'application/json');
+    }
+    const sidecars = await Promise.allSettled([
+      keepScreens(boundedEvidence, job, a, shots),
+      ...(a.aiTraceFile ? [keepAiTrace(boundedEvidence, job, a.aiTraceFile, a.secrets ?? [])] : []),
+      keepBugCandidates(boundedEvidence, job, a.bugCandidatesFile ?? join(a.reportDir, BUG_CANDIDATES_FILE), a.secrets ?? []),
+      keepStepTelemetry(boundedEvidence, job, a.stepTelemetryFile ?? join(a.reportDir, STEP_TELEMETRY_FILE), a.secrets ?? []),
+      keepDebuggerNdjson(boundedEvidence, job, CONSOLE_NDJSON_FILE, a.consoleNdjsonFile ?? join(a.reportDir, CONSOLE_NDJSON_FILE), a.secrets ?? []),
+      keepDebuggerNdjson(boundedEvidence, job, NETWORK_NDJSON_FILE, a.networkNdjsonFile ?? join(a.reportDir, NETWORK_NDJSON_FILE), a.secrets ?? []),
+      flushUploads(),
+    ]);
+    for (const settled of sidecars) {
+      if (settled.status === 'rejected') throw settled.reason;
+    }
+    const screens = sidecars[0]!.status === 'fulfilled' ? (sidecars[0]!.value as string | null) : null;
+    const videoStartedAtMs = Date.parse(a.videoStartedAt ?? '');
+    const steps: StoredSteps = {
+      version: 1,
+      flow: a.flow,
+      steps: stored,
+      ...(screens ? { screens } : {}),
+      ...(Number.isNaN(videoStartedAtMs) ? {} : { recording: { startedAtMs: videoStartedAtMs, source: 'e2e-report' as const } }),
+      ...(a.attempt ? { attempt: a.attempt } : {}),
+      ...(a.noVerdict ? {} : { verdict: true as const }),
+    };
+    await put(STEPS_FILE, new TextEncoder().encode(JSON.stringify(steps)), 'application/json');
+    if (a.video) {
+      const bytes = await readFile(join(a.reportDir, a.video)).catch(() => null);
+      if (bytes && isMp4(bytes)) await put(VIDEO_FILE, bytes, 'video/mp4');
+    }
+    if (a.logcatFile) {
+      const logcat = await readFile(a.logcatFile, 'utf8').catch(() => '');
+      if (logcat) await keepConsole(boundedEvidence, job, logcat.split('\n').filter(Boolean), { anchorMs: stored[0]?.startedAtMs ?? null });
+    }
+    await flushUploads();
+    return stored;
+  } finally {
+    await Promise.allSettled(uploads);
   }
-  if (a.logcatFile) {
-    const logcat = await readFile(a.logcatFile, 'utf8').catch(() => '');
-    if (logcat) await keepConsole(evidence, job, logcat.split('\n').filter(Boolean), { anchorMs: stored[0]?.startedAtMs ?? null });
-  }
-  return stored;
 }
 
 const READ_ERRORS: readonly string[] = ['timeout', 'slow-stop', 'budget', 'failed', 'too-big', 'not-text'];
