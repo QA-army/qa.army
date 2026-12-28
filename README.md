@@ -246,10 +246,11 @@ QA.army separates benchmark evidence into distinct tiers across the [Benchmarks 
 
 ### Public leaderboards
 
-How QA.army compares on the public benchmarks a technical reader will check us against. A QA.army cell reads **not yet measured** until a finished run's results are committed; we never fill it with a modeled number. Only the bug-detection rows are evidence that QA.army catches regressions. The device-layer rows measure whether [OpenDeviceRouter](https://github.com/QA-army/open-device-router) can drive real apps, which QA depends on but is not QA. Full caveats, corrections and sources: [bench/PUBLIC_BENCHMARKS.md](bench/PUBLIC_BENCHMARKS.md).
+How QA.army compares on the public benchmarks a technical reader will check us against. A QA.army cell reads **not yet measured** until a finished run's results are committed; we never fill it with a modeled number. The two filled cells both come from one recorded run (2026-12-19, GPT-6.3 Astra high, 90 attempts). Only the bug-detection rows are evidence that QA.army catches regressions. The device-layer rows measure whether [OpenDeviceRouter](https://github.com/QA-army/open-device-router) can drive real apps, which QA depends on but is not QA. Full caveats, corrections and sources: [bench/PUBLIC_BENCHMARKS.md](bench/PUBLIC_BENCHMARKS.md).
 
 | Benchmark | What it proves | Bar to beat (holder) | QA.army |
 | :--- | :--- | :--- | :--- |
+| [e2e-bench](https://github.com/e2e-inc/e2e-bench) Dashboard track | Bug detection | 97.5% overall (Gemini Helium); same model as ours, GPT-6.3 Astra high, 93.7% overall | **75.0%** balanced accuracy, 95% CI 32.0–100.0%, 90 attempts, Dashboard track only ([report](bench/E2E_BENCH.md), 2026-12-19) |
 | [QA-Bench](https://github.com/momentic-ai/qa-bench) recall @ 60 min | Bug detection | 19.3%, 269 of 1,396 bugs (Momentic Mo) | not yet measured |
 | QA-Bench precision @ 60 min | Bug detection | 86.0% (Codex + GPT-6.1 Sol + Playwright MCP) | not yet measured |
 | QA-Bench cost per matched bug | Bug detection | $0.27 (Codex + GPT-6.1 Terra + agent-browser) | not yet measured |
@@ -261,7 +262,7 @@ How QA.army compares on the public benchmarks a technical reader will check us a
 | [MobileWorld](https://tongyi-mai.github.io/MobileWorld/) success rate | Device layer (ODR), live board | 82.1% self-reported (Qwen-UI-Agent) | not yet measured |
 | [AndroidWorld](https://benchmarkingagents.com/androidworld/) pass@1 | Device layer (ODR), board closed | 100%, saturated and archived Nov 2026 | not yet measured |
 | [AppControlBench](https://github.com/software-mansion/app-control-bench) completion | Device layer (ODR), iOS only | 97.5% published (haiku-4.5 + argent) | not yet measured |
-| QA.army run reliability | Pass rate across repeats, flake rate, time and cost per Run | our own numbers, no public board | not yet measured |
+| QA.army run reliability | Pass rate across repeats, flake rate, time and cost per Run | our own numbers, no public board | **76.7%** of 30 case variants right on all 3 repeats, 10.0% flaky, 36 s per attempt, cost not recorded ([details](bench/PUBLIC_BENCHMARKS.md#5-qaarmy-run-reliability-our-own-numbers), from the 2026-12-19 e2e-bench run) |
 
 ## Support QA.army
 
