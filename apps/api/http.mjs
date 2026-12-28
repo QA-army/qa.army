@@ -2,6 +2,8 @@
 // Copyright (c) 2026 QA.army
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { validateContract } from "@qa-army/contracts";
 import { sendEvidence } from "./media.mjs";
 import { operations, Problem } from "./service.mjs";
@@ -94,9 +96,59 @@ function readParams(route, match, op, search) {
   return params;
 }
 
-function json(res, status, value) {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(value));
+const gzipAsync = promisify(gzip);
+const gzipMinBytes = 1024;
+
+function parseQuality(params) {
+  for (const param of params) {
+    const match = /^q\s*=\s*(.+)$/i.exec(param.trim());
+    if (!match) continue;
+    const raw = match[1].trim();
+    if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(raw)) return 0;
+    return Number(raw);
+  }
+  return 1;
+}
+
+function acceptsGzip(header) {
+  const value = Array.isArray(header) ? header.join(",") : header;
+  if (typeof value !== "string" || !value.trim()) return false;
+  let gzipQ;
+  let starQ;
+  for (const part of value.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const [rawCoding, ...params] = trimmed.split(";");
+    const coding = rawCoding.trim().toLowerCase();
+    if (!coding) continue;
+    const q = parseQuality(params);
+    if (coding === "gzip" || coding === "x-gzip") {
+      gzipQ = gzipQ === undefined ? q : Math.max(gzipQ, q);
+    } else if (coding === "*") {
+      starQ = starQ === undefined ? q : Math.max(starQ, q);
+    }
+  }
+  if (gzipQ !== undefined) return gzipQ > 0;
+  return starQ !== undefined && starQ > 0;
+}
+
+async function json(req, res, status, value) {
+  const raw = Buffer.from(JSON.stringify(value), "utf8");
+  const useGzip = raw.length >= gzipMinBytes && acceptsGzip(req.headers["accept-encoding"]);
+  const body = useGzip ? await gzipAsync(raw) : raw;
+  if (res.writableEnded || res.destroyed) return;
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": String(body.length),
+    vary: "Accept-Encoding",
+  };
+  if (useGzip) headers["content-encoding"] = "gzip";
+  res.writeHead(status, headers);
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  res.end(body);
 }
 
 /** @param {{store: Awaited<ReturnType<typeof import("./store.mjs").openStore>>, workspaceId?: string, publicOrigin?: string, env?: NodeJS.ProcessEnv}} options */
@@ -160,17 +212,18 @@ export function createApiServer({ store, workspaceId, publicOrigin, env = proces
           if (schema.type === "array") result.forEach((v) => validateContract(name, v));
           else validateContract(name, result);
         }
-        json(res, Number(status), result);
+        await json(req, res, Number(status), result);
       }
     } catch (error) {
       req.resume();
-      if (error instanceof Problem) return json(res, error.status, {
+      if (res.headersSent || res.writableEnded || res.destroyed) return;
+      if (error instanceof Problem) return await json(req, res, error.status, {
         code: error.code, message: error.message,
         ...(error.admittedRunIds && { admittedRunIds: error.admittedRunIds }),
       });
       // Only record the error class. Query details and customer data stay outside logs.
       console.error("API operation failed", error?.name ?? "Error");
-      json(res, 500, { code: "internal_error", message: "The operation could not be completed." });
+      await json(req, res, 500, { code: "internal_error", message: "The operation could not be completed." });
     }
   });
 }
