@@ -99,6 +99,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspaceId}/memory/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getWorkspaceMemoryContext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspaceId}/memory/{memoryId}/versions/{revision}": {
         parameters: {
             query?: never;
@@ -707,6 +723,25 @@ export interface components {
             }[];
             testAccountId?: string;
             continueOnAssertionFailure?: boolean;
+        };
+        TestVersionSummary: {
+            id: string;
+            projectId: string;
+            revision: number;
+            name: string;
+            memoryRevisions: {
+                id: string;
+                revision: number;
+            }[];
+            testAccountId?: string;
+        };
+        WorkspaceMemoryContext: {
+            memories: components["schemas"]["Memory"][];
+            testAccounts: components["schemas"]["TestAccount"][];
+            tests: components["schemas"]["TestVersionSummary"][];
+            provenanceRunProjects: {
+                [key: string]: string;
+            };
         };
         Engine: {
             name: string;
@@ -1525,6 +1560,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Memory"][];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getWorkspaceMemoryContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace Memory, Test Accounts, slim Test revision metadata without steps, and provenance Run project map */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemoryContext"];
                 };
             };
             /** @description Request failed */

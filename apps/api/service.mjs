@@ -726,6 +726,47 @@ export function operations(store, workspaceId, env) {
       await workspace(store, p);
       return documents(store, "SELECT document FROM qa_memory WHERE workspace_id=$1 ORDER BY id,revision DESC", [p.workspaceId]);
     },
+    async getWorkspaceMemoryContext(p) {
+      await workspace(store, p);
+      const [memRes, acctRes, testRes] = await Promise.all([
+        store.query("SELECT document FROM qa_memory WHERE workspace_id=$1 ORDER BY id,revision DESC", [p.workspaceId]),
+        store.query("SELECT document,revoked FROM qa_test_accounts WHERE workspace_id=$1 ORDER BY document->>'name',id", [p.workspaceId]),
+        store.query(
+          `SELECT project_id, id, revision,
+             document->>'name' AS name,
+             document->>'testAccountId' AS test_account_id,
+             COALESCE(document->'memoryRevisions', '[]'::jsonb) AS memory_revisions
+           FROM qa_tests
+           WHERE workspace_id=$1
+           ORDER BY project_id, id, revision DESC`,
+          [p.workspaceId],
+        ),
+      ]);
+      const memories = memRes.rows.map((row) => row.document);
+      const testAccounts = acctRes.rows.map((row) => ({ ...row.document, revoked: row.revoked }));
+      const tests = testRes.rows.map((row) => ({
+        id: row.id,
+        projectId: row.project_id,
+        revision: Number(row.revision),
+        name: row.name,
+        memoryRevisions: row.memory_revisions,
+        ...(row.test_account_id ? { testAccountId: row.test_account_id } : {}),
+      }));
+      const runIds = [...new Set(
+        memories
+          .filter((m) => !m.projectId && m.provenance?.runId)
+          .map((m) => m.provenance.runId),
+      )];
+      const provenanceRunProjects = {};
+      if (runIds.length) {
+        const runRes = await store.query(
+          "SELECT run_id, project_id FROM qa_runs WHERE workspace_id=$1 AND run_id = ANY($2::text[])",
+          [p.workspaceId, runIds],
+        );
+        for (const row of runRes.rows) provenanceRunProjects[row.run_id] = row.project_id;
+      }
+      return { memories, testAccounts, tests, provenanceRunProjects };
+    },
     async listRuns(p) {
       await project(store, p);
       const { sql, params } = buildRunQuery(p, false);

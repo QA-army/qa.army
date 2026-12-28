@@ -203,6 +203,16 @@ export async function installSyntheticApi() {
     if (parts.length === 1) return json(200, [(workspaceExample as S["WorkspaceView"]).workspace]);
     if (parts[1] !== WS) return problem(404, "not_found", "The scoped resource does not exist.");
     if (parts.length === 2) return json(200, { workspace: (workspaceExample as S["WorkspaceView"]).workspace, projects });
+    const allTests: S["TestVersion"][] = [testExample as S["TestVersion"], courseTest, courseTestV1];
+    const allMemories: S["Memory"][] = [memoryExample as S["Memory"], ...courseMemory];
+    if (parts[2] === "memory" && parts.length === 3) return json(200, allMemories);
+    if (parts[2] === "memory" && parts[3] === "context" && parts.length === 4) {
+      const tests: S["TestVersionSummary"][] = allTests.map(({ id, projectId: pid, revision, name, memoryRevisions, testAccountId }) => ({
+        id, projectId: pid, revision, name, memoryRevisions, ...(testAccountId ? { testAccountId } : {}),
+      }));
+      return json(200, { memories: allMemories, testAccounts: [], tests, provenanceRunProjects: {} });
+    }
+    if (parts[2] === "test-accounts" && parts.length === 3) return json(200, []);
     const projectId = parts[3];
     if (parts[2] !== "projects" || !projects.some((item) => item.id === projectId)) return problem(404, "not_found", "The scoped resource does not exist.");
     const resource = parts[4];
@@ -216,6 +226,7 @@ export async function installSyntheticApi() {
       }
     }
     if (resource === "memory" && parts.length === 5) return json(200, projectId === COURSES ? courseMemory : [memoryExample]);
+    if (resource === "test-accounts" && parts.length === 5) return json(200, []);
     if (resource !== "runs") return problem(404, "not_found", "Unknown API path.");
     if (parts.length === 5) {
       const list = ["run-example", "run-course-failed", "run-course-cancelled", "run-course-live"].map(find).filter((item): item is Stored => item !== null && item.run.projectId === projectId).map((item) => item.run);

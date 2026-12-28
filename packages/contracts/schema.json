@@ -370,6 +370,99 @@
         }
       }
     },
+    "TestVersionSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "projectId",
+        "revision",
+        "name",
+        "memoryRevisions"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memoryRevisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        },
+        "testAccountId": {
+          "type": "string",
+          "pattern": "^tac_[0-9a-f]{32}$"
+        }
+      }
+    },
+    "WorkspaceMemoryContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "memories",
+        "testAccounts",
+        "tests",
+        "provenanceRunProjects"
+      ],
+      "properties": {
+        "memories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Memory"
+          }
+        },
+        "testAccounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TestAccount"
+          }
+        },
+        "tests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TestVersionSummary"
+          }
+        },
+        "provenanceRunProjects": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+          }
+        }
+      }
+    },
     "Engine": {
       "type": "object",
       "additionalProperties": false,
