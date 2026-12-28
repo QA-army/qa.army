@@ -100,7 +100,10 @@ export class HostBreaker extends ProviderBreaker {
     super.reset(provider);
     this.write();
   }
-  /** Takes in what other processes wrote. An entry lasts one cooldown at most, whatever the file says. */
+  /**
+   * Takes in what other processes wrote. No process writes an entry that ends later than one cooldown from now, so one
+   * that does (the clock was set back, or the file is damaged) is dropped: shortened, it would be renewed at every read.
+   */
   private read(): void {
     let saved: unknown;
     try {
@@ -114,8 +117,7 @@ export class HostBreaker extends ProviderBreaker {
     const now = this.now();
     this.openUntil = new Map(
       Object.entries(saved)
-        .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] > now)
-        .map(([provider, until]) => [provider, Math.min(until, now + this.cooldownMs)]),
+        .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] > now && entry[1] <= now + this.cooldownMs),
     );
   }
   private unsaved = false;

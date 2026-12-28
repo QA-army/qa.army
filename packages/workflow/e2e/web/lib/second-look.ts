@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { writeFrame } from './judged.ts';
 import { shownAddress } from './link-targets.ts';
 import { getActiveWebSurface } from './live-frame-capture.ts';
+import { withoutPrivateValues } from './page-fields.ts';
 import type { WaitGate } from './wait-gate.ts';
 
 /** One screen of this Run, as the second look is shown it. */
@@ -62,7 +63,7 @@ export const MAX_EARLIER = 9;
 export const MAX_CURRENT = 9;
 
 /** The page the Run is on, once one is open. */
-function livePage(): Page | undefined {
+export function livePage(): Page | undefined {
   try {
     return getActiveWebSurface()?.page();
   } catch {
@@ -587,7 +588,8 @@ export async function lookAgain(
     abortSignal: signal,
     maxRetries: 1,
   });
-  return settle(ANSWER.parse(output), look.screens, look.first.failed);
+  const settled = settle(ANSWER.parse(output), look.screens, look.first.failed);
+  return { ...settled, reason: await withoutPrivateValues(settled.reason) };
 }
 
 /** On the verdict: the frame that decided it, relative to E2E_OUTPUT. */
@@ -629,7 +631,7 @@ async function isOnPage(page: Page, o: { model: LanguageModel; check: string; si
  * the wait: null says nothing about it. Every claim has to be shown by the page as it is now, so it counts only while
  * the page still says what it said when it was photographed. What an earlier screen showed is left to the second look.
  */
-export async function earlyLook(o: { model: LanguageModel; context: string; check: string; outDir: string; checkedAt: number; until: number; gate: WaitGate; signal: AbortSignal }): Promise<DecidedOn | null> {
+export async function earlyLook(o: { model: LanguageModel; context: string; check: string; outDir: string; checkedAt: number; until: number; gate: WaitGate; signal: AbortSignal; fields?: () => Promise<{ params: unknown; key: string } | undefined> }): Promise<DecidedOn | null> {
   const { gate, signal } = o;
   const over = new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }));
   const said = await Promise.race([gate.first, over]);
@@ -638,6 +640,7 @@ export async function earlyLook(o: { model: LanguageModel; context: string; chec
   if (!said || said.verdict === 'holds' || !page || !inTime() || !(await hasMoreBelow())) return null;
   if (!(await isOnPage(page, o).catch(() => false)) || !inTime() || !(await hasMoreBelow())) return null;
   const before = await pageSays(page);
+  const fields = await o.fields?.();
   let pictured: PageSays | null = null;
   const { screens, whole } = await gate.whileScrolled((seen) => scanPage(Date.now() + 8_000, { signal, seen: async () => {
     pictured = await pageSays(page);
@@ -647,12 +650,12 @@ export async function earlyLook(o: { model: LanguageModel; context: string; chec
   const says = pictured as PageSays | null;
   if (!says || says.page !== before?.page || signal.aborted) return null;
   const first = { failed: said.verdict === 'fails', reason: said.explanation.slice(0, 1_000) };
-  const settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole, leftOut: 0, waitedMs: Date.now() - o.checkedAt }, { signal });
+  const settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole, leftOut: 0, waitedMs: Date.now() - o.checkedAt, fields: fields?.params }, { signal });
   if (settled.verdict !== 'holds' || signal.aborted) return null;
   const decidedOn = keepDecider(o.outDir, screens, settled);
   await gate.pass(settled.reason, async () => {
     const now = await pageSays(page);
-    return now?.page === says.page && now.text === says.text;
+    return now?.page === says.page && now.text === says.text && (await o.fields?.())?.key === fields?.key;
   }, (told) => stir(page, Promise.race([told, over])));
   return decidedOn ? { decidedOn } : {};
 }
@@ -660,7 +663,7 @@ export async function earlyLook(o: { model: LanguageModel; context: string; chec
 interface PageSays { page: string; text: string }
 
 /** Which page it is, whatever its scrolling adds to the address, and all that it says. Null when it does not answer. */
-const pageSays = (page: Page): Promise<PageSays | null> => ask(page.evaluate(() => ({ page: `${performance.timeOrigin} ${location.pathname}${location.search}`, text: document.body?.innerText ?? '' })), null);
+export const pageSays = (page: Page): Promise<PageSays | null> => ask(page.evaluate(() => ({ page: `${performance.timeOrigin} ${location.pathname}${location.search}`, text: document.body?.innerText ?? '' })), null);
 
 /** Moves a long page by a screen until the wait has noticed: it asks its judge again only when the screen changes. */
 async function stir(page: Page, noticed: Promise<unknown>): Promise<void> {

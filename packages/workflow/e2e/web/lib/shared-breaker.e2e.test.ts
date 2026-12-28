@@ -68,6 +68,11 @@ test('an empty Anthropic account is asked once per host, and every call gets an 
   assert.equal(await run({ QAARMY_FALLBACK_COOLDOWN_MS: '0' }), 'from anthropic', 'it comes back when the cooldown ends');
   assert.equal(asked.splice(0)[0]!.body.output_config?.effort, 'high', 'effort is sent, high by default');
 
+  // As after the clock was set back: an entry that ends later than any process can have meant.
+  writeFileSync(breaker, JSON.stringify({ 'anthropic/claude-sonnet-5-6': Date.now() + 365 * 86_400_000 }));
+  assert.equal(await run(), 'from anthropic', 'a far-future entry is dropped, not renewed');
+  asked.splice(0);
+
   writeFileSync(breaker, 'not json');
   assert.equal(await run({ QAARMY_AGENT_EFFORT: 'low' }), 'from anthropic', 'a damaged file never blocks a call');
   assert.equal(asked.splice(0)[0]!.body.output_config?.effort, 'low');

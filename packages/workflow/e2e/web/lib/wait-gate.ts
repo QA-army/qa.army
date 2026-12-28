@@ -79,6 +79,11 @@ export class WaitGate {
     await (this.#moved = move(this.#told));
   }
 
+  /** Something the picture need not show has changed: the judge's last answer is no answer to the same picture any more. */
+  changed(): void {
+    this.#lastPicture = null;
+  }
+
   /** What the look said, while that goes for the page as it is now. Once it does not, the judge has the word again. */
   async passed(): Promise<string | null> {
     if (this.#passed && !(await this.#passed.still())) this.#passed = null;
