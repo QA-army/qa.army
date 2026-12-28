@@ -113,11 +113,14 @@ function hitlOf(value: unknown): SubstepFacts["hitl"] {
   };
 }
 
-/** A memory lookup in words: 'Recording of an earlier run · 6 actions · used'. */
+/** A memory lookup in words: 'Recording of an earlier run · 6 recorded actions · replayed'. */
 export function memoryText(memory: NonNullable<SubstepFacts["memory"]>): string {
-  const what = memory.source === "replay" ? "Recording of an earlier run" : "Project memory";
-  const found = memory.found !== undefined ? ` · ${plural(memory.found, memory.source === "replay" ? "action" : "note")}` : "";
-  return `${what}${found} · ${memory.used ? "used" : "not used"}`;
+  if (memory.source === "replay") {
+    const found = memory.found !== undefined ? ` · ${plural(memory.found, "recorded action")}` : "";
+    return `Recording of an earlier run${found} · ${memory.used ? "replayed" : "not replayed"}`;
+  }
+  const found = memory.found !== undefined ? ` · ${plural(memory.found, "note")}` : "";
+  return `Project memory${found} · ${memory.used ? "used" : "not used"}`;
 }
 
 /** A policy switch in words: 'replay: recording → agent'. */
@@ -127,7 +130,8 @@ export function policyText(policy: NonNullable<SubstepFacts["policy"]>): string 
 }
 
 /** A human step's state in words: 'Waiting on you · 0:18', 'Answered after 42 s'. */
-export function hitlText(hitl: NonNullable<SubstepFacts["hitl"]>): string {
+export function hitlText(hitl: NonNullable<SubstepFacts["hitl"]>, runEnded = false): string {
+  if (hitl.outcome === "waiting" && runEnded) return "Not answered before the Run ended";
   const waited = hitl.waitedMs !== undefined ? (hitl.waitedMs < 60_000 ? `${Math.round(hitl.waitedMs / 1000)} s` : `${Math.floor(hitl.waitedMs / 60_000)} min`) : null;
   if (hitl.outcome === "waiting") return waited ? `Waiting on a person · ${waited}` : "Waiting on a person";
   if (hitl.outcome === "answered") return waited ? `Answered after ${waited}` : "Answered";
