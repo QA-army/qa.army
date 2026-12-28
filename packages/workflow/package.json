@@ -77,6 +77,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify:saved-sign-in": "node verify-saved-sign-in.mjs",
     "verify:odr-sweep": "node verify-odr-sweep.mjs",
     "verify:e2e-handoff-primitives": "node verify-e2e-handoff-primitives.mjs",
     "verify:step-handoff-planner": "node verify-step-handoff-planner.mjs",

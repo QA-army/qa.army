@@ -11,6 +11,7 @@ import { qaArmyAgent, qaArmyArbiterAgent, qaArmyFastAgent } from './lib/agent.ts
 import { setActiveWebSurface } from './lib/live-frame-capture.ts';
 import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 import { viewportFromJobEnv } from './lib/run-job-viewport.ts';
+import { savedSignInSecret } from './lib/sign-in-scope.ts';
 
 /** The e2e target the local Chromium farm hands the engine (FarmSession.target). */
 const WEB_TARGET = 'web-chromium';
@@ -46,11 +47,11 @@ const webOptions = {
     : {}),
 };
 
-const secrets: Record<string, string> = {
+const secrets: Record<string, string | (() => Promise<string>)> = {
   ...(process.env.QAARMY_USER_PASSWORD
     ? {
-        'qaarmy-user-password': process.env.QAARMY_USER_PASSWORD,
-        ...(process.env.QAARMY_USER_OTP ? { 'qaarmy-user-otp': process.env.QAARMY_USER_OTP } : {}),
+        'qaarmy-user-password': savedSignInSecret(process.env.QAARMY_USER_PASSWORD),
+        ...(process.env.QAARMY_USER_OTP ? { 'qaarmy-user-otp': savedSignInSecret(process.env.QAARMY_USER_OTP) } : {}),
       }
     : {}),
   ...(bypassSecret ? { 'qaarmy-vercel-bypass': bypassSecret } : {}),

@@ -179,6 +179,7 @@ jobs:
           npm run build:packages
           npm run verify:link-target-checks --workspace @qa-army/workflow
           npm run verify:unsettled-checks --workspace @qa-army/workflow
+          npm run verify:saved-sign-in --workspace @qa-army/workflow
           npm run verify:provider-fallback --workspace @qa-army/workflow
           npm run verify:live-view-policy --workspace @qa-army/workflow
           npm run verify:model-tier --workspace @qa-army/workflow

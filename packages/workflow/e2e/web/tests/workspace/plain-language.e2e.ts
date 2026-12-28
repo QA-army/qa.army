@@ -14,7 +14,8 @@
 //               fills the password as a secret (secrets.get('qaarmy-user-password'), declared in
 //               e2e.config.ts): it sees only the name, e2e types the value, masks it in screenshots when
 //               the field is a password input, and redacts it from reports and traces
-//               (https://e2e.com/docs/authentication). After it, the login's outcome is checked as on
+//               (https://e2e.com/docs/authentication), and only on a site the account may sign in to
+//               (lib/sign-in-scope.ts). After it, the login's outcome is checked as on
 //               e2e/mobile. The Web lane's signal for "signed in" is generic (the login screen is gone):
 //               the reference's account button belongs to its own app. A one-time passcode is not on the
 //               Web lane yet (the reference types it with a phone-only helper)
@@ -35,11 +36,13 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expect, secrets, type VisionMode } from 'e2e';
+import { ConfigurationError } from '@e2e-dev/core/engine';
 import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import { writeSettledCheck } from '../../lib/judged.ts';
+import { assertSignInEntered, stopAtRefusal } from '../../lib/sign-in-scope.ts';
 import { type DecidedOn, earlyLook, isAnswer, pictureNow, ScreenTrail, secondLook } from '../../lib/second-look.ts';
 import { WaitGate } from '../../lib/wait-gate.ts';
 import {
@@ -275,6 +278,7 @@ async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent'
     await doStep(step, fixtures, label);
   } finally {
     await trail.stop();
+    assertSignInEntered();
   }
   return {};
 }
@@ -340,7 +344,7 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
       // Return as soon as the form is submitted so settledOnWeb() below waits up to 45s for post-submit redirect.
       await agent.act(
         'Log in: on the login screen (open it first if not already visible), enter the email {email} and enter the password {password} (continuing after email if it is a two-step form), then submit the sign-in form once. Do not wait in a loop if the button says "Signing in…": finish as soon as the sign-in form has been submitted or the login screen is gone.',
-        { params: { email, password: secrets.get('qaarmy-user-password') } },
+        { params: { email, password: secrets.get('qaarmy-user-password') }, ...stopAtRefusal },
       );
       return;
     }
@@ -354,6 +358,7 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
       if (email && password) {
         await agent.act(`${step.title} using email {email} and password {password}.`, {
           params: { email, password: secrets.get('qaarmy-user-password') },
+          ...stopAtRefusal,
         });
       } else {
         await agent.act(step.title);
@@ -369,6 +374,7 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
       if (otp) {
         await agent.act(`${step.title} using passcode {otp}.`, {
           params: { otp: secrets.get('qaarmy-user-otp') },
+          ...stopAtRefusal,
         });
       } else {
         await agent.act(step.title);
@@ -481,7 +487,7 @@ async function executePlanSteps(
         }
       } catch (err) {
         const message = (err as Error).message;
-        if (step.setup && process.env.E2E_OUTPUT) {
+        if (step.setup && process.env.E2E_OUTPUT && !(err instanceof ConfigurationError)) {
           writeFileSync(join(process.env.E2E_OUTPUT, SETUP_FAILED_FILE), JSON.stringify({ step: i + 1, title: step.title, message }));
         }
         const isAssertion = step.type === 'assert' && !step.setup;

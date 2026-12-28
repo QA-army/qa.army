@@ -17,6 +17,7 @@
 // worker takes its account back at its next sign of life (renew), if no new run took it first.
 import type { RunJob } from '../runs/engine.ts';
 import { EngineError } from '../runs/engine.ts';
+import { signInOrigins, webOrigin } from '../runs/sign-in-scope.ts';
 import type { TestUser } from '../runs/e2e/device-engine.ts';
 import type { AccountLabel, UserPool } from '../temporal/activities.ts';
 
@@ -46,12 +47,13 @@ export function userFromEnv(env: NodeJS.ProcessEnv): TestUser | undefined {
   const email = env.QA_ARMY_USER_EMAIL;
   const password = env.QA_ARMY_USER_PASSWORD;
   if (!email || !password) return undefined;
-  return { email, password, ...(env.QA_ARMY_USER_OTP ? { otp: env.QA_ARMY_USER_OTP } : {}) };
+  const origins = signInOrigins(null, (env.QA_ARMY_USER_ORIGINS ?? '').split(','));
+  return { email, password, ...(env.QA_ARMY_USER_OTP ? { otp: env.QA_ARMY_USER_OTP } : {}), ...(origins.length > 0 ? { origins } : {}) };
 }
 
 /**
- * QA_ARMY_TEST_USERS, {"users":[{"email","password","otp"?,"product"?,"label"?}, …]}, as pool
- * accounts. product is arcade, storefront or any, in any case (ETDGE's ARCADE). Other fields
+ * QA_ARMY_TEST_USERS, {"users":[{"email","password","otp"?,"product"?,"label"?,"origins"?}, …]}, as pool
+ * accounts. origins lists the addresses the account may sign in on besides the Run's own site. product is arcade, storefront or any, in any case (ETDGE's ARCADE). Other fields
  * (ETDGE's state, accountId) are ignored. An entry without an otp uses
  * `fallbackOtp` (QA_ARMY_USER_OTP): TEST's MFA code is a fixed value. Empty, absent, or no users: [].
  * Anything else throws, naming the entry and the field, never a value.
@@ -62,10 +64,10 @@ export function poolAccountsFrom(raw: string | undefined, fallbackOtp?: string):
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error('QA_ARMY_TEST_USERS is not JSON: it is {"users":[{"email","password","otp"?,"product"?,"label"?}]}');
+    throw new Error('QA_ARMY_TEST_USERS is not JSON: it is {"users":[{"email","password","otp"?,"product"?,"label"?,"origins"?}]}');
   }
   const users = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { users?: unknown }).users : undefined;
-  if (!Array.isArray(users)) throw new Error('QA_ARMY_TEST_USERS has no "users" list: it is {"users":[{"email","password","otp"?,"product"?,"label"?}]}');
+  if (!Array.isArray(users)) throw new Error('QA_ARMY_TEST_USERS has no "users" list: it is {"users":[{"email","password","otp"?,"product"?,"label"?,"origins"?}]}');
   if (users.length > MAX_POOL) throw new Error(`QA_ARMY_TEST_USERS has ${users.length} users; the most a pool takes is ${MAX_POOL}`);
   const labels = new Set<string>();
   return users.map((entry, i) => {
@@ -83,6 +85,7 @@ export function poolAccountsFrom(raw: string | undefined, fallbackOtp?: string):
     if (typeof label !== 'string' || !LABEL.test(label) || label.includes('@')) throw new Error(`${where}'s label must be 1 to 40 letters, digits, spaces or ._#- (it is shown on run pages)`);
     if (labels.has(label)) throw new Error(`${where}'s label is another user's too: each label names one account`);
     labels.add(label);
+    if (u.origins !== undefined && !(Array.isArray(u.origins) && u.origins.every((o) => typeof o === 'string' && webOrigin(o)))) throw new Error(`${where}'s origins is not a list of web addresses`);
     const otp = (u.otp as string | undefined) || fallbackOtp;
     return {
       ref: `${POOL_REF_PREFIX}${label}`,
@@ -90,7 +93,7 @@ export function poolAccountsFrom(raw: string | undefined, fallbackOtp?: string):
       label,
       product: product as Product,
       kind: 'pool' as const,
-      user: { email: u.email as string, password: u.password as string, ...(otp ? { otp } : {}) },
+      user: { email: u.email as string, password: u.password as string, ...(otp ? { otp } : {}), ...(u.origins ? { origins: signInOrigins(null, u.origins as string[]) } : {}) },
     };
   });
 }

@@ -24,6 +24,7 @@ import { CHECK_APIS, DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, R
 import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, readLiveActivity, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
 import { readJudgedFrames, readSettledChecks, type SettledCheck, withJudgedFrames } from './judged.ts';
+import { SIGN_IN_ORIGINS_ENV } from '../sign-in-scope.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
 import { scrubSecrets, scrubText, secretPatterns } from './substeps.ts';
 import { readWatches, withWatches } from './watch.ts';
@@ -315,6 +316,8 @@ export interface TestUser {
   password: string;
   /** TEST's one-time passcode, asked for after the password. */
   otp?: string;
+  /** Where both may be entered besides the Run's own site: the account's sign-in address and its other allowed ones. */
+  origins?: readonly string[];
 }
 
 export interface E2eCacheBundle {
@@ -839,7 +842,7 @@ export class E2eDeviceEngine implements Engine {
             // The package e2e launches: the build's own, so one target serves every app.
             ...(build.package ? { APP_ID: build.package } : {}),
             ...(planForAttempt ? { QAARMY_PLAN_FILE: planFile } : {}),
-            ...(user ? { QAARMY_USER_EMAIL: user.email, QAARMY_USER_PASSWORD: user.password, ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}) } : {}),
+            ...(user ? { QAARMY_USER_EMAIL: user.email, QAARMY_USER_PASSWORD: user.password, [SIGN_IN_ORIGINS_ENV]: JSON.stringify(user.origins ?? []), ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}) } : {}),
             E2E_TELEMETRY_DISABLED: '1',
             DO_NOT_TRACK: '1',
           },
