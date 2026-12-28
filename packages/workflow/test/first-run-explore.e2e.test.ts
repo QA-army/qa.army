@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,11 +61,11 @@ interface Explored {
 /** Explores `targetUrl` with a worker of its own, replays the finished workflow, and hands over what happened. */
 async function explore(
   t: TestContext,
-  options: { readonly host?: string; readonly validateTargetUrl?: (url: string) => Promise<unknown> },
+  options: { readonly host?: string; readonly validateTargetUrl?: (url: string) => Promise<unknown>; readonly privateUrl?: string; readonly routes?: readonly string[]; readonly allowExploreAddress?: (address: string) => boolean },
   check: (explored: Explored) => void | Promise<void>,
 ): Promise<void> {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'qa-first-run-')));
-  const site = await startFirstRunSite();
+  const site = await startFirstRunSite(options.privateUrl);
   const port = await freePort();
   const temporal = spawn('temporal', ['server', 'start-dev', '--ip', '127.0.0.1', '--port', String(port), '--headless'], { stdio: 'ignore' });
   let connection: Connection | undefined;
@@ -90,7 +91,7 @@ async function explore(
         const instruction = input.step.title;
         performed.push({ route: new URL(page.url()).pathname, url: page.url(), instruction, runner: kind });
         const open = /^open\s+(\S+)$/i.exec(instruction);
-        if (open) await page.goto(new URL(open[1]!, page.url()).href);
+        if (open) await page.goto(new URL(open[1]!, input.session.targetOrigin).href).catch(() => {});
         else await page.getByText(/"([^"]+)"/.exec(instruction)![1]!, { exact: true }).click({ timeout: 5_000 });
         await page.waitForLoadState('domcontentloaded');
         return {
@@ -108,6 +109,7 @@ async function explore(
         users: null,
         decideNextExploreStep: async (input) => { planned += 1; return oneTrackPlanner(input); },
         ...(options.validateTargetUrl ? { validateTargetUrl: options.validateTargetUrl } : {}),
+        ...(options.allowExploreAddress ? { allowExploreAddress: options.allowExploreAddress } : {}),
         onDiscoveryComplete: async () => { explored = Date.now(); },
       },
       temporal: { address: `127.0.0.1:${port}`, namespace: 'default' },
@@ -124,7 +126,7 @@ async function explore(
     const input: DiscoveryRunInput = {
       exploreRunId: RUN, runId: RUN, workspaceId: WORKSPACE, projectId: 'prj_local', targetUrl: `${options.host ? site.originOf(options.host) : site.origin}/`,
       surface: 'web', goal: 'Explore the main journeys', mode: 'read-only', maxSteps: 10, timeoutMs: 180_000, contextEnriched: true,
-      reconSeed: { routes: SITE_ROUTES, provider: 'http-probe' },
+      reconSeed: { routes: options.routes ?? SITE_ROUTES, provider: 'http-probe' },
     };
     const handle = await new WorkflowClient({ connection }).start(DISCOVERY_RUN_WORKFLOW_TYPE, { taskQueue: CONTROL_QUEUE, workflowId: 'wf-first-run', args: [input] });
     const result = (await handle.result()) as DiscoveryExecutionResult;
@@ -242,5 +244,24 @@ test('a Run opens a page on the www address its site redirects to, without a mod
     await manager.finalizeSession(session).catch(() => {});
     await site.close();
     rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('an exploration never connects to an address that is not public, not even through a redirect', { timeout: 300_000 }, async (t) => {
+  let reached = 0;
+  const internal = createHttpServer((_req, res) => { reached += 1; res.end('internal'); });
+  await new Promise<void>((done) => internal.listen(0, '::1', done));
+  const privateUrl = `http://[::1]:${(internal.address() as { port: number }).port}/latest/meta-data/`;
+  const asked = new Set<string>();
+  try {
+    await explore(t, { privateUrl, routes: ['/internal', '/pricing'], allowExploreAddress: (address) => { asked.add(address); return address === '127.0.0.1'; } }, ({ result, performed }) => {
+      console.log(JSON.stringify({ reached, asked: [...asked], routes: result.visitedRoutes }));
+      assert.ok(asked.has('::1'), 'the browser tried');
+      assert.equal(reached, 0, 'and never got through');
+      assert.ok(performed.some(({ instruction }) => /internal/.test(instruction)), 'the redirecting page was opened');
+      assert.ok(result.visitedRoutes?.includes('/pricing'), 'the rest of the site was still explored');
+    });
+  } finally {
+    await new Promise((done) => internal.close(done));
   }
 });

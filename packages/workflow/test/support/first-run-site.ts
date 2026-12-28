@@ -25,7 +25,8 @@ export const SITE_ROUTES = NAV.map(([route]) => route).filter((route) => route !
 /** Browsers send every name under .localhost to this machine, so one server can stand in for several sites. */
 const REDIRECTS: Record<string, string> = { localhost: 'www.localhost', 'partner.localhost': 'login.localhost' };
 
-export async function startFirstRunSite(): Promise<{ origin: string; originOf(host: string): string; close(): Promise<void> }> {
+/** `privateUrl`: an address no exploration may reach. Every page loads it, and /internal redirects to it. */
+export async function startFirstRunSite(privateUrl?: string): Promise<{ origin: string; originOf(host: string): string; close(): Promise<void> }> {
   const server: Server = createServer((req, res) => {
     const [host, port] = (req.headers.host ?? '').split(':');
     const elsewhere = REDIRECTS[host!];
@@ -34,10 +35,14 @@ export async function startFirstRunSite(): Promise<{ origin: string; originOf(ho
       return;
     }
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (privateUrl && path === '/internal') {
+      res.writeHead(302, { location: privateUrl }).end();
+      return;
+    }
     const page = PAGES[path];
     const nav = NAV.map(([href, label]) => `<a href="${href}">${label}</a>`).join(' ');
     res.writeHead(page ? 200 : 404, { 'content-type': 'text/html' });
-    res.end(`<!doctype html><title>${page?.title ?? 'Not found'}</title><nav>${nav}</nav><main>${page?.body ?? '<h1>Not found</h1>'}</main>`);
+    res.end(`<!doctype html><title>${page?.title ?? 'Not found'}</title><nav>${nav}</nav><main>${page?.body ?? '<h1>Not found</h1>'}</main>${privateUrl ? `<img src="${privateUrl}"><script>fetch(${JSON.stringify(privateUrl)}).catch(() => {})</script>` : ''}`);
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = server.address();

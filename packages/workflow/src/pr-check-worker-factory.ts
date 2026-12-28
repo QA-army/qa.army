@@ -21,6 +21,7 @@ import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promi
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startEgressGuard, type EgressGuard } from '@qa-army/runner/egress-guard';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import type { DeviceFarm } from './devices/farm.ts';
@@ -134,6 +135,11 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
    * Asked when a site redirects between its "www." and bare forms. A hosted worker without it stays on the typed address.
    */
   validateTargetUrl?: (url: string) => Promise<unknown>;
+  /**
+   * Whether an exploration's browser may connect to this IP address. When given, every connection the browser makes
+   * is checked before it opens, redirects and page resources included. Without it the host's own network applies.
+   */
+  allowExploreAddress?: (address: string) => boolean;
   /** Optional context enricher run on CONTROL_QUEUE before DiscoveryRunWorkflow executes. */
   enrichExploreContext?: (input: DiscoveryRunInput) => Promise<DiscoveryRunInput>;
   /** Optional Wave 3 turn-level discovery planner run on CONTROL_QUEUE (e.g. hosted Bedrock planner). */
@@ -463,11 +469,22 @@ function createTurnLoopDiscoveryActivities(deps: {
   readonly onStepEvent?: PrCheckWorkerPorts['onStepEvent'];
   /** Rejects when the exploration must not move to the address the site redirected to. */
   readonly validateTargetUrl: (url: string) => Promise<unknown>;
+  readonly allowExploreAddress?: (address: string) => boolean;
 }): Pick<
   DiscoveryActivities,
   'acquireExploreSessionHandle' | 'observeScreenActivity' | 'executeExploreStepActivity' | 'releaseExploreSession'
 > {
-  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease, tryReserveLocalSlot, onStepEvent, validateTargetUrl } = deps;
+  const { sessionManager, e2eStepRunner, midsceneStepRunner, evidence, legacyRelease, tryReserveLocalSlot, onStepEvent, validateTargetUrl, allowExploreAddress } = deps;
+  // One proxy serves every exploration on this host.
+  let guard: Promise<EgressGuard> | undefined;
+  const proxyServer = async () => {
+    if (!allowExploreAddress) return undefined;
+    guard ??= startEgressGuard({
+      allowAddress: allowExploreAddress,
+      onRefused: (host) => console.log(JSON.stringify({ event: 'explore_address_refused', host })),
+    });
+    return (await guard).url;
+  };
 
   return {
     async acquireExploreSessionHandle(input: DiscoveryRunInput): Promise<SessionHandle> {
@@ -491,10 +508,12 @@ function createTurnLoopDiscoveryActivities(deps: {
         try {
           const startUrl = resolveExploreStartUrl(input.targetUrl, input.startRoute);
           const job = makeSyntheticExploreRunJob(input, startUrl, 'Open start route', `Open ${startUrl}`);
+          const proxy = await proxyServer();
           const handle = await sessionManager.openSession({
             job,
             lane: 'real',
             attemptId: `explore-${input.exploreRunId}`,
+            ...(proxy ? { proxyServer: proxy } : {}),
           });
           rt.heartbeat({ stage: 'acquire-explore-session', sessionId: handle.sessionId });
           const livePage = sessionManager.getLivePage(handle.sessionId);
@@ -1112,6 +1131,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
             legacyRelease: explore.releaseExploreSession,
             tryReserveLocalSlot,
             ...(ports.onStepEvent ? { onStepEvent: ports.onStepEvent } : {}),
+            ...(ports.allowExploreAddress ? { allowExploreAddress: ports.allowExploreAddress } : {}),
             validateTargetUrl:
               ports.validateTargetUrl ??
               (async () => {
