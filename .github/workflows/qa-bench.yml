@@ -143,8 +143,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund --prefix qa.army/packages/workflow/e2e/web
-          npx --prefix qa.army/packages/workflow/e2e/web @e2e-dev/web install chromium
-          (cd qa.army/packages/workflow/e2e/web && npx playwright-core install ffmpeg)
+          (cd qa.army/packages/workflow/e2e/web && npx --no-install playwright-core install --with-deps --only-shell chromium ffmpeg)
           npm test --prefix qa.army/packages/hunt
       - name: Run on the October fixture
         working-directory: qa-bench

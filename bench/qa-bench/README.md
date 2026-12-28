@@ -70,7 +70,7 @@ git checkout b6dbcee && git apply /path/to/qa.army/bench/qa-bench/local-docker.p
 (cd ../qa-bench-e77 && git apply /path/to/qa.army/bench/qa-bench/october-regrade.patch && pnpm install)
 node /path/to/qa.army/bench/qa-bench/october-fixtures.mjs ../qa-bench-e77/fixtures/oss /tmp/october-fixtures
 npm ci --prefix /path/to/qa.army/packages/workflow/e2e/web
-npx --prefix /path/to/qa.army/packages/workflow/e2e/web @e2e-dev/web install chromium
+(cd /path/to/qa.army/packages/workflow/e2e/web && npx --no-install playwright-core install --with-deps --only-shell chromium ffmpeg)
 export OPENAI_API_KEY=...            # the judge, and QA.army's default model
 
 QA_BENCH_DIR=$PWD QA_BENCH_FIXTURE_HOST=local-docker QA_ARMY_MAX_USD=10 \
