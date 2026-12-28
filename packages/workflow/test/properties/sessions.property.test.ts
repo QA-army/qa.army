@@ -158,7 +158,7 @@ test('897a75b: the new names for the slot limits win over the old ones, and none
   );
 });
 
-test('897a75b: the old name for the local limit stops at 50 too', { todo: 'QA_ARMY_LOCAL_BROWSER_SLOTS has no upper bound, LOCAL_CHROMIUM_CONCURRENCY has' }, () => {
+test('897a75b: the old name for the local limit stops at 50 too', () => {
   fc.assert(fc.property(fc.integer({ min: 51, max: 500 }), (n) => assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: String(n) }, true), 50)));
 });
 

@@ -106,7 +106,6 @@ test("091388a: bug ingestion deduplicates by fingerprint, increments occurrences
 
 test(
   "091388a: re-ingesting an IGNORED bug suppresses duplicates instead of creating a new OPEN bug",
-  { todo: "ingestBugCandidates (apps/api/bugs.mjs:88-140) queries active and RESOLVED rows but never IGNORED rows, so re-ingesting an ignored fingerprint inserts a brand-new OPEN duplicate" },
   async () => {
     await fc.assert(
       fc.asyncProperty(fc.constantFrom("ignore", "snooze", "mark_duplicate"), async (action) => {

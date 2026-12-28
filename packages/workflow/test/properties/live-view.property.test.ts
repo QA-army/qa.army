@@ -45,7 +45,7 @@ test('ee20c5f: Live View shows a Run exactly when its recording is kept, sign-in
   );
 });
 
-test('ee20c5f: a Run that opens a sign-in link is hidden in a step-by-step session too', { todo: 'the session manager reads job.capturePolicy alone, so a verify_link step without one is recorded and shown' }, async () => {
+test('ee20c5f: a Run that opens a sign-in link is hidden in a step-by-step session too', async () => {
   await fc.assert(
     fc.asyncProperty(fc.array(stepType, { maxLength: 3 }), async (types) => {
       const job = jobWith([...types, 'verify_link']);
@@ -159,7 +159,7 @@ test('07ca2e0: a protected Run by the fallback runner shows a viewer none of its
   );
 });
 
-test('07ca2e0: a protected Run by the fallback runner is not recorded or shown either', { todo: 'MidsceneDeviceEngine records video and publishes Live View frames whatever the capture policy says' }, async () => {
+test('07ca2e0: a protected Run by the fallback runner is not recorded or shown either', async () => {
   await fc.assert(
     fc.asyncProperty(anyJob, async (job) => {
       const { hidden, evidence, launched } = await followed(job);
@@ -275,7 +275,7 @@ test('bd06bd7, c62fdf6: a step the fallback runner could not carry out never pas
   );
 });
 
-test('bd06bd7: a step that stopped with only white space for a message says so in words', { todo: 'only an empty message gets words, so " " leaves the step without a reason' }, async () => {
+test('bd06bd7: a step that stopped with only white space for a message says so in words', async () => {
   await fc.assert(
     fc.asyncProperty(fc.stringMatching(/^[ \n\t]{1,3}$/), async (words) => {
       const { result } = await midsceneRun(webJob(), () => ({ aiAct: async () => { throw new Error(words); }, aiAssert: async () => {} }));

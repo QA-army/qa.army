@@ -42,7 +42,7 @@ const readsPageForList = (minLength: number) =>
 
 test('258b6ab: a check that lists four or more things always reads the page', () => readsPageForList(4));
 
-test('258b6ab: a check that lists exactly three things reads the page too', { todo: 'SET_CLAIM_RE needs two commas, so "A, B and C" is still judged from one screenshot' }, () =>
+test('258b6ab: a check that lists exactly three things reads the page too', () =>
   readsPageForList(3));
 
 test('0b43f72: a link target keeps what the check names and never shows a query value it does not', () => {

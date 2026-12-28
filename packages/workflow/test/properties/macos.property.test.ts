@@ -41,7 +41,7 @@ test('151c098: a Mac without the runner a Test asks for never passes it, whateve
   );
 });
 
-test('151c098: a Run on a Mac passes only when its runner says it passed', { todo: 'MacosHermesEngine reads every verdict but FAILED as PASS, and runMacosDesktopRun reads none at all as PASSED' }, async () => {
+test('151c098: a Run on a Mac passes only when its runner says it passed', async () => {
   await fc.assert(
     fc.asyncProperty(fc.constantFrom(...runners), fc.constantFrom('BLOCKED', undefined), async (runner, verdict) => {
       const { ended } = await runOnMac(runner, { [runner]: async () => (verdict ? { verdict } : {}) });
