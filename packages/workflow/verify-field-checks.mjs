@@ -28,12 +28,31 @@ const FORM = `<!doctype html><title>Sign up</title><h1>Create your account</h1><
   <p><label>Email <input type="email" name="email" placeholder="you@company.com"></label></p>
   <p><label>Password <input type="password" name="password" placeholder="At least 12 characters"></label></p>
   <button type="button">Continue with email</button></form>`;
+// Values nobody asked about: none of them may reach the judge, whatever the site calls its fields.
+const NEIGHBOURS = { card: "4111 1111 1111 1111", cvc: "9731", verification: "K7Q2ZX", ssn: "078-05-1120", key: "made-up-words", pin: "8264", phone: "5550142377" };
+const CHECKOUT = `<!doctype html><title>Checkout</title><h1>Checkout</h1><form>
+  <p><label>Coupon <input name="coupon" placeholder="SAVE10"></label></p>
+  <p><label>Card number <input name="f1" value="${NEIGHBOURS.card}"></label></p>
+  <p><label>Security code <input name="f2" value="${NEIGHBOURS.cvc}"></label></p>
+  <p><label>Verification code <input name="f3" value="${NEIGHBOURS.verification}"></label></p>
+  <p><label>SSN <input name="f4" value="${NEIGHBOURS.ssn}"></label></p>
+  <p><label>API key <input name="f5" value="${NEIGHBOURS.key}"></label></p>
+  <p><label>Door <input name="f6" style="-webkit-text-security: disc" value="${NEIGHBOURS.pin}"></label></p>
+  <p><label>Phone <input name="f7" value="${NEIGHBOURS.phone}"></label></p>
+  <p><label style="visibility:hidden">Trap <input name="trap" value="trap-value"></label></p></form>`;
+// The page clears its field a second after it opened.
+const CLEARS = `<!doctype html><title>Search</title><h1>Search</h1><label>Query <input name="query" value="old words"></label>
+  <script>setTimeout(() => { document.querySelector("[name=query]").value = ""; }, 4000)</script>`;
+// The hint of an empty field changes all the time, and so does a field without a name.
+const TICKER = `<!doctype html><title>Ticker</title><h1>Ticker</h1><label>Email <input name="email" value="someone@example.test" placeholder="a"></label><input id="n">
+  <script>let n = 0; setInterval(() => { n++; document.querySelector("[name=email]").placeholder = "hint " + n; document.querySelector("#n").placeholder = "try " + n; document.querySelector("#n").value = n; }, 100)</script>`;
+const PAGES = { "/checkout": CHECKOUT, "/clears": CLEARS, "/ticker": TICKER };
 let judging = false;
 const site = createServer((req, res) => {
   if (req.url === "/judging") return void res.end(String(judging));
   // On /late the page fills the field itself, but only once the judge has begun to look at it.
   const late = `<script>const t = setInterval(async () => { if (await (await fetch("/judging")).text() === "true") { clearInterval(t); document.querySelector("[name=email]").value = "saved@example.test"; } }, 50)</script>`;
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(FORM + (req.url === "/late" ? late : ""));
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGES[req.url] ?? FORM + (req.url === "/late" ? late : ""));
 });
 
 const requests = [];
@@ -54,6 +73,10 @@ const judge = createServer(async (req, res) => {
     const ok = text.includes("the Password field is filled in") ? field("Password")?.empty === false : field("Email")?.empty === true;
     [verdict, explanation] = [ok ? "holds" : "fails", `The Email field holds "${field("Email")?.value}"`];
   }
+  if (fields && text.includes("the Coupon field is empty")) [verdict, explanation] = [field("Coupon")?.empty === true ? "holds" : "fails", "The Coupon field is empty"];
+  // A judge that reads the card off the screenshot and says so.
+  if (text.includes("the Coupon field is filled in")) [verdict, explanation] = ["fails", `Coupon is empty; the card is ${NEIGHBOURS.card}, the PIN ${NEIGHBOURS.pin} and the key ${NEIGHBOURS.key}`];
+  if (fields && text.includes("Query field")) [verdict, explanation] = [field("Query")?.empty === true ? "holds" : "fails", "What the Query field holds"];
   if (text.includes("on the late page") && !judging) {
     judging = true;
     await new Promise((done) => setTimeout(done, 1_000));
@@ -72,10 +95,10 @@ const origin = await listen(site);
 const judgeOrigin = await listen(judge);
 const evidence = new MemoryEvidenceStore();
 const manager = new LocalChromiumSessionManager({ workDir, evidence, workerId: "field-checks" });
-const runner = new E2eStepRunner({
+const runnerWith = (settleMs) => new E2eStepRunner({
   e2eRoot: here, projectDir: join(here, "e2e", "web"), workDir, endpointResolver: manager, getLivePage: (id) => manager.getLivePage(id), evidence,
   persistentServer: true, stepTimeoutMs: 90_000,
-  env: { QAARMY_SETTLE_MS: live ? "15000" : "3000", ...(live ? {} : { QAARMY_AGENT_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "loopback", ANTHROPIC_BASE_URL: `${judgeOrigin}/v1` }) },
+  env: { QAARMY_SETTLE_MS: String(settleMs), ...(live ? {} : { QAARMY_AGENT_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "loopback", ANTHROPIC_BASE_URL: `${judgeOrigin}/v1` }) },
 });
 
 const SIGN_UP = "Verify the sign-up form shows an empty Email field, a Password field and a Continue with email button";
@@ -84,7 +107,10 @@ const LATE = "The Email field on the late page is empty";
 const FILLED = "the Password field is filled in";
 const HEADING = "The 'Create your account' heading is visible";
 
-async function runChecks(path, titles, typed = {}) {
+const quick = runnerWith(live ? 15_000 : 3_000);
+const patient = runnerWith(15_000);
+
+async function runChecks(path, titles, typed = {}, runner = quick) {
   const job = { runId: `run-fields-${path}${Object.keys(typed).length}`, teamId: "wsp-fields", testId: "tst-fields", platform: "web", targetUrl: `${origin}/${path}`, steps: [{ type: "act", title: `Open /${path}` }, ...titles.map((title) => ({ type: "assert", title }))] };
   const session = await manager.openSession({ job, lane: "real", attemptId: "a1" });
   const results = [];
@@ -102,6 +128,8 @@ async function runChecks(path, titles, typed = {}) {
   return results;
 }
 
+let before = 0;
+const tickerCalls = () => requests.length - before;
 const got = (r) => `(got ${r.status} ${r.failureCode ?? ""}: ${r.reason ?? ""})`;
 try {
   const [[signUp, empty, heading], [typed, filled]] = await Promise.all([
@@ -115,13 +143,27 @@ try {
   check(heading.status === "PASSED", `an ordinary check still passes ${got(heading)}`);
   check(!requests.some((r) => r.includes(PASSWORD)), "the password never reached the model");
   if (!live) {
+    const [coupon, filledCoupon] = await runChecks("checkout", ["the Coupon field is empty", "the Coupon field is filled in"]);
+    check(coupon.status === "PASSED", `the empty Coupon field among private ones: PASSED ${got(coupon)}`);
+    const leaked = Object.entries(NEIGHBOURS).filter(([, value]) => requests.some((r) => r.includes("the Coupon field is empty") && r.includes(value))).map(([name]) => name);
+    check(leaked.length === 0, `no value of a neighbouring field reached the judge (reached it: ${leaked.join(", ") || "none"})`);
+    check(!requests.some((r) => r.includes("trap-value") || r.includes("Trap")), "an invisible field is not listed");
+    check(requests.some((r) => r.includes("contenteditable")), "the note says which kinds are not listed");
+    check(filledCoupon.status !== "PASSED" && !Object.values(NEIGHBOURS).some((value) => (filledCoupon.reason ?? "").includes(value)) && /\(hidden\)/.test(filledCoupon.reason ?? ""), `a reason that quoted private values is saved without them ${got(filledCoupon)}`);
+    const from = Date.now();
+    const [cleared] = await runChecks("clears", ["the Query field is cleared"], {}, patient);
+    check(cleared.status === "PASSED" && Date.now() - from < 11_000, `a field cleared during the wait passes soon after, in ${Date.now() - from} ms with the page's own 4 s ${got(cleared)}`);
+    before = requests.length;
+    const [ticker] = await runChecks("ticker", ["The Email field is empty"], {}, patient);
+    check(ticker.status === "FAILED", `a filled field whose hint keeps changing: FAILED ${got(ticker)}`);
+    check(tickerCalls() <= 8, `the changing hint did not make the judge busy (${tickerCalls()} calls in 15 s)`);
     const [late] = await runChecks("late", [LATE]);
     check(late.status === "FAILED", `a field the page filled while it was judged is not passed as empty: FAILED ${got(late)}`);
     check(requests.some((r) => r.includes('\\"empty\\":true,\\"placeholder\\":\\"you@company.com\\",\\"value\\":\\"\\"')), "the judge is told the value and the placeholder apart");
     check(!requests.some((r) => r.includes("heading is visible") && r.includes("fieldsOnPage")), "an ordinary check is sent no fields");
   }
 } finally {
-  await runner.closeAll().catch(() => {});
+  await Promise.all([quick, patient].map((runner) => runner.closeAll().catch(() => {})));
   site.close();
   judge.close();
   if (process.env.QA_ARMY_E2E_ARTIFACT_DIR) {
