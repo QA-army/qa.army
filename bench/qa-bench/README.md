@@ -94,3 +94,20 @@ QA_BENCH_DIR=$PWD QA_BENCH_FIXTURE_HOST=local-docker QA_ARMY_MAX_USD=10 \
 
 Raw outputs stay in each run's report directory: `qa-army-hunt-input.json` (no passwords),
 `hunt/hunt-report.json`, `report.json` and `cost.json`, beside the harness's own grading files.
+
+## Write up the result
+
+[`fill-results.mjs`](fill-results.mjs) fills [`results-template.md`](results-template.md) from the
+graded runs (the October grader's `scores.csv` files) and the published `results/2026-11-02.csv`.
+The published rows are recomputed for exactly the areas QA.army ran, so a partial run is compared with
+Mo and Codex on the same areas. No number in the write-up is typed by hand.
+
+```sh
+node bench/qa-bench/fill-results.mjs --reports qa-bench-october/reports/qa-army \
+  --fixtures qa-bench-october/fixtures/oss --published qa-bench/results/2026-11-02.csv \
+  --artifact <workflow run URL> --out results.md
+```
+
+A push to a `bench/qa-bench-dryrun-*` branch runs the whole workflow with a fake key and a dead model
+address: one area of each app boots, hunts, saves and merges, and nothing is spent.
+
