@@ -6,6 +6,8 @@
     formatMb,
     formatMs,
     formatOffset,
+    readStructuredBugEvidence,
+    type OpenedBugEvidence,
     type ProjectBug,
     type ProjectBugDetail,
     type ProjectBugTriageInput,
@@ -20,6 +22,7 @@
     onTriage,
     onDispatchFix,
     onOpenRun,
+    openEvidence = undefined,
   }: {
     detail: ProjectBugDetail;
     busy?: boolean | undefined;
@@ -29,13 +32,45 @@
     onTriage: (bugId: string, input: ProjectBugTriageInput) => Promise<void>;
     onDispatchFix: (bug: ProjectBug) => Promise<void>;
     onOpenRun?: ((runId: string, replayOffsetMs?: number | undefined, testId?: string | null | undefined) => void) | undefined;
+    openEvidence?: ((evidenceId: string) => Promise<OpenedBugEvidence>) | undefined;
   } = $props();
 
   let bug = $derived(detail.bug);
   let ev = $derived(bug.latestEvidence);
+  let structured = $derived(readStructuredBugEvidence(ev));
   let openRunArgs = $derived(buildOpenRunArgs(bug));
   let duplicateTarget = $state("");
   let copiedPrompt = $state(false);
+  let screenshotUrl = $state<string | null>(null);
+  let videoUrl = $state<string | null>(null);
+  let mediaLoading = $state(false);
+
+  $effect(() => {
+    const _bugId = bug.id;
+    const shotId = ev.screenshotEvidenceId ?? null;
+    const vidId = ev.videoEvidenceId ?? null;
+    const loader = openEvidence;
+    screenshotUrl = null;
+    videoUrl = null;
+    if (!loader || (!shotId && !vidId)) {
+      mediaLoading = false;
+      return;
+    }
+    let cancelled = false;
+    mediaLoading = true;
+    void Promise.all([
+      shotId ? loader(shotId).catch(() => null) : Promise.resolve(null),
+      vidId ? loader(vidId).catch(() => null) : Promise.resolve(null),
+    ]).then(([shot, vid]) => {
+      if (cancelled) return;
+      screenshotUrl = shot?.url ?? null;
+      videoUrl = vid?.url ?? null;
+      mediaLoading = false;
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   async function copyPrompt() {
     try {
@@ -73,6 +108,36 @@
     {#if bug.prNumber}<span>PR #{bug.prNumber}</span>{/if}
   </div>
 
+  {#if structured.expected || structured.actual}
+    <section class="bug-section" aria-label="Expected vs observed behavior">
+      <div class="bug-compare-grid">
+        {#if structured.expected}
+          <div class="bug-compare-box">
+            <span class="bug-compare-box__label">Expected</span>
+            <p class="bug-compare-box__text">{structured.expected}</p>
+          </div>
+        {/if}
+        {#if structured.actual}
+          <div class="bug-compare-box">
+            <span class="bug-compare-box__label">Observed on site</span>
+            <p class="bug-compare-box__text">{structured.actual}</p>
+          </div>
+        {/if}
+      </div>
+    </section>
+  {/if}
+
+  {#if structured.reproduction.length > 0}
+    <section class="bug-section" aria-label="Steps to reproduce">
+      <strong>Steps to reproduce</strong>
+      <ol class="bug-repro-list">
+        {#each structured.reproduction as step, idx (`${bug.id}-repro-${idx}`)}
+          <li>{step}</li>
+        {/each}
+      </ol>
+    </section>
+  {/if}
+
   <section class="bug-section" aria-label="Video and Run proof">
     <div class="bug-section__row">
       <strong>Evidence Timeline</strong>
@@ -84,9 +149,21 @@
         <span class="mono">Video @ {formatOffset(ev.replayOffsetMs)}</span>
       {/if}
     </div>
-    <p class="bug-muted">
-      Run <code>{bug.lastSeenRunId || "—"}</code> · Screenshot <code>{ev.screenshotEvidenceId || "none"}</code> · Replay offset {formatOffset(ev.replayOffsetMs)}
-    </p>
+    {#if videoUrl}
+      <video class="bug-evidence-video" src={videoUrl} controls playsinline preload="metadata">
+        <track kind="captions" />
+      </video>
+    {/if}
+    {#if screenshotUrl}
+      <img class="bug-evidence-shot" src={screenshotUrl} alt={`Captured browser state for ${bug.projectKey}`} />
+    {/if}
+    {#if mediaLoading && !screenshotUrl && !videoUrl}
+      <p class="bug-muted">Loading screenshot and replay video…</p>
+    {:else if !screenshotUrl && !videoUrl}
+      <p class="bug-muted">
+        Run <code>{bug.lastSeenRunId || "—"}</code> · Screenshot <code>{ev.screenshotEvidenceId || "none"}</code> · Replay offset {formatOffset(ev.replayOffsetMs)}
+      </p>
+    {/if}
   </section>
 
   {#if ev.performance || ev.memory}
@@ -233,4 +310,11 @@
   .bug-occ-list li { display: flex; justify-content: space-between; gap: 8px; }
   .bug-muted { margin: 0; font-size: 12px; color: var(--muted, #71717a); }
   .bug-status { margin: 0; padding: 6px 8px; border: 1px solid var(--line-soft, #d4d4d8); font-size: 12px; border-radius: 0; }
+  .bug-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+  .bug-compare-box { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fafafa); padding: 10px; display: grid; gap: 4px; border-radius: 0; }
+  .bug-compare-box__label { font: 700 10px / 1.2 var(--font-mono, monospace); text-transform: uppercase; color: var(--muted, #71717a); }
+  .bug-compare-box__text { margin: 0; font-size: 12px; line-height: 1.45; }
+  .bug-repro-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; line-height: 1.45; }
+  .bug-evidence-shot { width: 100%; max-height: 320px; object-fit: contain; display: block; border: 1px solid var(--line-soft, #d4d4d8); background: #fff; border-radius: 0; }
+  .bug-evidence-video { width: 100%; max-height: 320px; display: block; border: 1px solid var(--line-soft, #d4d4d8); background: #0b0b0e; border-radius: 0; }
 </style>
