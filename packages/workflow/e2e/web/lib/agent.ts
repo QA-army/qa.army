@@ -21,6 +21,7 @@ import { type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
 import type { VisionMode } from 'e2e';
 import { recordJudgedFrames } from './judged.ts';
 import { processBreaker, providerFallbackMiddleware } from './provider-fallback.ts';
+import { sameSiteLanding } from '../../../src/runs/target-origin.ts';
 
 export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
 
@@ -195,6 +196,17 @@ export function parseRelativeNavigationStep(title: string, baseOrigin?: string):
   } catch {
     return null;
   }
+}
+
+/**
+ * What `app.open` takes for an explicit navigation step: the path on the target, or the whole address when the
+ * step names the "www." or https form the target redirects to, which an exploration writes its Tests for.
+ */
+export function navigationTarget(title: string, target?: string): string | null {
+  const path = parseRelativeNavigationStep(title, target);
+  if (path !== null || !target) return path;
+  const address = FULL_URL_NAV_STEP.exec(title.trim())?.[1]?.replace(/\.$/, '');
+  return address && sameSiteLanding(target, address) ? new URL(address).href : null;
 }
 
 /**

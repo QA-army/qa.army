@@ -35,7 +35,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expect, secrets, type VisionMode } from 'e2e';
-import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { classifyStepComplexity, navigationTarget, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
@@ -300,16 +300,16 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
           // Ignore invalid current URL.
         }
       }
-      const relativePath = parseRelativeNavigationStep(step.title, baseOrigin);
-      if (relativePath) {
+      const destination = navigationTarget(step.title, baseOrigin);
+      if (destination) {
         if (currentUrl && baseOrigin) {
           const normalizedCurrent = normalizeHttpUrl(currentUrl);
-          const normalizedDest = normalizeHttpUrl(new URL(relativePath, baseOrigin).href);
+          const normalizedDest = normalizeHttpUrl(new URL(destination, baseOrigin).href);
           if (normalizedCurrent && normalizedDest && normalizedCurrent === normalizedDest) {
             return;
           }
         }
-        await app.open(relativePath);
+        await app.open(destination);
         return;
       }
       if (step.selector) {
@@ -463,7 +463,7 @@ async function executePlanSteps(
       const isDirectBrowserStep =
         step.type === 'screenshot'
         || Boolean(step.selector && (step.type === 'act' || step.type === 'assert'))
-        || (step.type === 'act' && Boolean(parseRelativeNavigationStep(step.title, process.env.QAARMY_TARGET_URL?.trim() || undefined)));
+        || (step.type === 'act' && Boolean(navigationTarget(step.title, process.env.QAARMY_TARGET_URL?.trim() || undefined)));
       const isLlmOrchestrated = !isDirectBrowserStep;
       const begin = await sensor.beginStep();
       let actionWindow: unknown;

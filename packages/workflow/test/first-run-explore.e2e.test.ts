@@ -8,12 +8,14 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import { Connection, WorkflowClient } from '@temporalio/client';
 import { Worker } from '@temporalio/worker';
 import { LocalChromiumSessionManager } from '../src/devices/local-chromium/session-manager.ts';
 import { createPrCheckWorker, WORKFLOWS_PATH } from '../src/pr-check-worker-factory.ts';
 import { LocalEvidenceStore } from '../src/runs/evidence.ts';
+import { E2eStepRunner } from '../src/runs/e2e/step-runner.ts';
 import type { StepRunnerPort } from '../src/runs/session-handle.ts';
 import type { DecideNextExploreStepInput, DiscoveryExecutionResult, DiscoveryRunInput } from '../src/temporal/discovery-run.ts';
 import { CONTROL_QUEUE, DISCOVERY_RUN_WORKFLOW_TYPE, type ExploreStepDecision, type StepRunnerKind } from '../src/temporal/shared.ts';
@@ -207,4 +209,38 @@ test('a www address that fails the address check is not explored', { timeout: 30
     assert.equal(result.settledTargetUrl, undefined);
     assert.match(result.redirectedTo ?? '', /www\.localhost/);
   });
+});
+
+test('a Run opens a page on the www address its site redirects to, without a model', { timeout: 120_000 }, async () => {
+  const site = await startFirstRunSite();
+  const workDir = mkdtempSync(join(tmpdir(), 'qa-www-run-'));
+  const evidence = new LocalEvidenceStore(join(workDir, 'evidence'));
+  const manager = new LocalChromiumSessionManager({ workDir, evidence, workerId: 'www-run' });
+  const e2eRoot = fileURLToPath(new URL('..', import.meta.url));
+  const runner = new E2eStepRunner({
+    e2eRoot, projectDir: join(e2eRoot, 'e2e', 'web'), workDir, endpointResolver: manager,
+    getLivePage: (id) => manager.getLivePage(id), evidence, persistentServer: true, stepTimeoutMs: 60_000,
+    // No model answers here, so a step that needs one fails.
+    env: { QAARMY_AGENT_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'loopback', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9/v1' },
+  });
+  const page = `${site.originOf('www.localhost')}/pricing`;
+  const step = { type: 'act' as const, title: `Open ${page}` };
+  const job = {
+    runId: 'run-www', teamId: 'wsp-www', projectId: 'prj-www', testId: 'tst-www', testTitle: 'Open pricing', platform: 'web' as const,
+    deviceModel: null, executionMode: 'fast' as const, targetUrl: `${site.originOf('localhost')}/`,
+    // The last step of a Run is always judged by a model, so the one under test is not the last.
+    steps: [step, { type: 'screenshot' as const, title: 'Pricing' }],
+  };
+  const session = await manager.openSession({ job, lane: 'real', attemptId: 'a1' });
+  try {
+    const summary = await runner.runStep({ session, job, stepOrdinal: 1, stepId: 'step-1', step, attempt: 1, runner: 'e2e', userRef: null });
+    console.log(JSON.stringify({ status: summary.status, reason: summary.reason, rows: summary.activities?.map((a) => a.title ?? a) }));
+    assert.equal(summary.status, 'PASSED', summary.reason ?? '');
+    assert.equal(manager.getLivePage(session.sessionId)?.url(), page);
+  } finally {
+    await runner.closeSession(session.sessionId).catch(() => {});
+    await manager.finalizeSession(session).catch(() => {});
+    await site.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });
