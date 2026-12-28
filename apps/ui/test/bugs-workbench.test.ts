@@ -346,3 +346,197 @@ test("ProjectBugsWorkbench + BugDetailDrawer support initial props, callbacks, t
     await server.close();
   }
 });
+
+test("ProjectBugsWorkbench paginates large lists in chunks of 50, resets on tab/filter changes, and renders <= 50 rows identically with no extra controls", async () => {
+  const virtualId = "/@bugs-pagination-test-entry.ts";
+  const server = await createServer({
+    root: uiRoot,
+    logLevel: "silent",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+    plugins: [
+      {
+        name: "bugs-pagination-test-harness",
+        resolveId(id) {
+          if (id === virtualId) return virtualId;
+          return null;
+        },
+        load(id) {
+          if (id === virtualId) {
+            return `
+              import { mount, unmount } from "svelte";
+              import ProjectBugsWorkbench from "/src/bugs/ProjectBugsWorkbench.svelte";
+              (window as any).__mountBugsWorkbench = (target: Element, props: Record<string, unknown>) =>
+                mount(ProjectBugsWorkbench, { target, props });
+              (window as any).__unmountBugsWorkbench = (comp: Record<string, unknown>) =>
+                unmount(comp);
+            `;
+          }
+          return null;
+        },
+        configureServer(srv) {
+          srv.middlewares.use((req, res, next) => {
+            if (req.url === "/__bugs_pagination_test__.html") {
+              res.setHeader("Content-Type", "text/html");
+              res.end(`<!doctype html>
+<html>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="${virtualId}"></script>
+  </body>
+</html>`);
+              return;
+            }
+            next();
+          });
+        },
+      },
+    ],
+  });
+
+  await server.listen();
+  const address = server.httpServer?.address();
+  assert.ok(address && typeof address === "object");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(`${baseUrl}/__bugs_pagination_test__.html`, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => typeof (window as unknown as { __mountBugsWorkbench?: unknown }).__mountBugsWorkbench === "function");
+
+    const buildBugs = (count: number): ProjectBug[] =>
+      Array.from({ length: count }, (_, i) =>
+        makeBug({
+          id: `bug_${i + 1}`,
+          projectKey: `QAW-${i + 1}`,
+          title: `Bug item #${i + 1}`,
+          stateGroup: i < Math.floor(count * 0.7) ? "TRIAGE" : "OPEN",
+          category: i === count - 1 ? "MEMORY" : i % 2 === 0 ? "LATENCY_CPU" : "FUNCTIONAL",
+          severity: i === count - 1 ? "P0" : "P1",
+        }),
+      );
+
+    // 1. Small list (50 bugs): zero pagination controls rendered
+    const smallBugs = buildBugs(50);
+    await page.evaluate((bugsData) => {
+      const mountFn = (window as unknown as { __mountBugsWorkbench: (t: Element, p: Record<string, unknown>) => unknown }).__mountBugsWorkbench;
+      const counts = {
+        triage: bugsData.filter((b: ProjectBug) => b.stateGroup === "TRIAGE").length,
+        open: bugsData.filter((b: ProjectBug) => b.stateGroup === "OPEN").length,
+        fixing: 0,
+        draftPr: 0,
+        resolved: 0,
+        ignored: 0,
+      };
+      (window as unknown as { __smallComp?: unknown }).__smallComp = mountFn(document.getElementById("app")!, {
+        initialStateGroup: "ALL",
+        adapter: {
+          async listBugs() {
+            return { items: bugsData, counts };
+          },
+          async getBug(id: string) {
+            return { bug: bugsData.find((b: ProjectBug) => b.id === id)!, occurrences: [] };
+          },
+          async triageBug(id: string) {
+            return bugsData.find((b: ProjectBug) => b.id === id)!;
+          },
+          async dispatchFix(id: string) {
+            return { bug: bugsData.find((b: ProjectBug) => b.id === id)!, workflowId: "wf_1", status: "LOCAL_HANDOFF_READY" };
+          },
+        },
+      });
+    }, smallBugs);
+
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 50);
+    assert.equal(await page.locator(".bugs-pagination").count(), 0);
+
+    await page.evaluate(() => {
+      const unmountFn = (window as unknown as { __unmountBugsWorkbench: (c: unknown) => void }).__unmountBugsWorkbench;
+      unmountFn((window as unknown as { __smallComp: unknown }).__smallComp);
+    });
+
+    // 2. Large list (130 bugs): renders 50 initially, expands by +50, resets on tab/filter change, filters across all 130
+    const largeBugs = buildBugs(130);
+    await page.evaluate((bugsData) => {
+      const mountFn = (window as unknown as { __mountBugsWorkbench: (t: Element, p: Record<string, unknown>) => unknown }).__mountBugsWorkbench;
+      const computeCounts = (items: ProjectBug[]) => ({
+        triage: items.filter((b) => b.stateGroup === "TRIAGE").length,
+        open: items.filter((b) => b.stateGroup === "OPEN").length,
+        fixing: 0,
+        draftPr: 0,
+        resolved: 0,
+        ignored: 0,
+      });
+      mountFn(document.getElementById("app")!, {
+        initialStateGroup: "ALL",
+        adapter: {
+          async listBugs(filters: { category?: string; severity?: string } = {}) {
+            const filtered = bugsData.filter(
+              (b: ProjectBug) =>
+                (!filters.category || b.category === filters.category) &&
+                (!filters.severity || b.severity === filters.severity),
+            );
+            return { items: filtered, counts: computeCounts(filtered) };
+          },
+          async getBug(id: string) {
+            return { bug: bugsData.find((b: ProjectBug) => b.id === id)!, occurrences: [] };
+          },
+          async triageBug(id: string) {
+            return bugsData.find((b: ProjectBug) => b.id === id)!;
+          },
+          async dispatchFix(id: string) {
+            return { bug: bugsData.find((b: ProjectBug) => b.id === id)!, workflowId: "wf_1", status: "LOCAL_HANDOFF_READY" };
+          },
+        },
+      });
+    }, largeBugs);
+
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 50);
+    assert.equal(await page.getByRole("tab", { name: "All (130)" }).count(), 1);
+    assert.equal(await page.locator(".bugs-pagination__meta").textContent(), "Showing 50 of 130 bugs");
+
+    // Verify square corners on pagination controls
+    const paginationRadii = await page.evaluate(() =>
+      [...document.querySelectorAll(".bugs-pagination, .bugs-pagination__btn")].map((el) => getComputedStyle(el).borderRadius),
+    );
+    assert.deepEqual(paginationRadii, ["0px", "0px"]);
+
+    // Click Show 50 more -> 100 rows; click Show 30 more -> 130 rows and pagination hides
+    await page.getByRole("button", { name: "Show 50 more (80 remaining)" }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 100);
+    await page.getByRole("button", { name: "Show 30 more (30 remaining)" }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 130);
+    assert.equal(await page.locator(".bugs-pagination").count(), 0);
+
+    // Tab switch resets back to 50 rows (Triage has 91 bugs)
+    await page.getByRole("tab", { name: /^Triage \(91\)/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 50);
+    assert.equal(await page.getByRole("button", { name: "Show 41 more (41 remaining)" }).count(), 1);
+
+    // Expand Triage to 91, then switch back to All -> resets to 50
+    await page.getByRole("button", { name: "Show 41 more (41 remaining)" }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 91);
+    await page.getByRole("tab", { name: /^All \(130\)/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 50);
+
+    // Filtering searches across ALL 130 bugs (including bug #130 which is MEMORY / P0 beyond initial 50)
+    await page.getByLabel("Filter by category").selectOption("MEMORY");
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 1);
+    assert.equal(await page.getByText("QAW-130").count(), 1);
+    assert.equal(await page.locator(".bugs-pagination").count(), 0);
+
+    // Clear category filter -> resets to 50 rows, and severity filter resets + finds bug #130
+    await page.getByLabel("Filter by category").selectOption("");
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 50);
+    await page.getByLabel("Filter by severity").selectOption("P0");
+    await page.waitForFunction(() => document.querySelectorAll(".bug-row").length === 1);
+    assert.equal(await page.getByText("QAW-130").count(), 1);
+
+    // Detail drawer opens accurately for bug #130
+    await page.getByText("QAW-130").click();
+    await page.getByRole("complementary", { name: /Bug details for QAW-130/ }).waitFor({ state: "visible" });
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});

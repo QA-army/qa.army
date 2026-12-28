@@ -3,6 +3,7 @@
 export { default as ProjectBugsWorkbench } from "./ProjectBugsWorkbench.svelte";
 export { default as BugDetailDrawer } from "./BugDetailDrawer.svelte";
 export {
+  BUGS_PAGE_SIZE,
   buildAgentFixPrompt,
   buildOpenRunArgs,
   bugStateGroupToTab,

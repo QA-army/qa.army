@@ -17,6 +17,8 @@ export type ProjectBugTriageInput = Schemas["ProjectBugTriageInput"];
 export type ProjectBugFixResponse = Schemas["ProjectBugFixResponse"];
 export type ProjectBugSettings = Schemas["ProjectBugSettings"];
 
+export const BUGS_PAGE_SIZE = 50;
+
 export type BugTabFilter = "all" | "triage" | "open" | "draft_pr" | "resolved";
 
 export interface OpenedBugEvidence {

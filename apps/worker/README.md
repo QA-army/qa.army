@@ -16,7 +16,7 @@ The e2e web adapter runs locally. To configure Midscene, set the same `QA_ARMY_L
 
 ## Outcomes and recovery
 
-The worker runs one browser activity at a time per process. It stores validated step observations and evidence bytes in PostgreSQL. Once the runner releases its resources, the worker verifies the candidate receipt and commits the outcome. A separate activity finalizes the Run and publishes its receipt. Cancellation and the outcome checkpoint use the same row lock. Cancellation accepted before the checkpoint wins. A later request leaves the recorded outcome intact.
+The worker runs one browser activity at a time per process. A Run waiting for its turn in that process keeps heartbeating to Temporal. The worker stores validated step observations and evidence bytes in PostgreSQL. Once the runner releases its resources, the worker verifies the candidate receipt and commits the outcome. It then finalizes the Run and publishes its receipt in the same activity, so the verdict does not wait for other queued Runs. A separate, idempotent activity finalizes the Run if that step was interrupted. Cancellation and the outcome checkpoint use the same row lock. Cancellation accepted before the checkpoint wins. A later request leaves the recorded outcome intact.
 
 After an interruption, the replacement worker finalizes any committed outcome without revisiting the target. A missing outcome after execution started produces an error with unobserved steps marked unknown and unconfirmed cleanup reported explicitly. Recovery can remove scratch owned by the interrupted attempt on the same host. `QA_ARMY_RUNNER_SCRATCH_ROOT` accepts an absolute, private directory when an operator needs a stable location for that purpose. Outside Docker, that directory (or the default under the system temporary directory) must be owned by the worker's user with mode `700`. When a step errors, the worker logs a `runner_step_error` JSON line with a redacted reason, and the step transcript adds the same reason for Runs without a Test Account.
 
@@ -33,3 +33,13 @@ npm run verify:restart --workspace @qa-army/worker
 The journey admits saved Tests through HTTP, terminates a worker at an observed boundary and starts its replacement on the same queue. It checks a passing assertion, a caught mismatch, malformed adapter output and interruption during navigation. It also exercises late cancellation, duplicate dispatch, byte verification and browser replay through the scoped Run URL.
 
 Newly dispatched Tests use Temporal workflow type `testRunWorkflow`. The worker also registers `qaRun` to finish existing histories. Both use the original Run/attempt workflow ID and the same execution and finalization activities. An unacknowledged dispatch recovers the original execution. On a shared queue, finish replacing older pollers before dispatching the new type. The single-worker Compose service replaces its old container during upgrade. Drain active work before rolling back to a worker that only registers `qaRun`.
+
+## Verify a busy queue
+
+This journey uses the same PostgreSQL and Temporal variables as the restart journey, and needs no browser. It starts two worker processes with a runner that takes a fixed time per Run.
+
+```sh
+npm run verify:queue --workspace @qa-army/worker
+```
+
+It checks that a finished Run shows its verdict while other Runs are still queued, that Midscene Runs survive waiting behind a long e2e Run, that the `finalizeAttempt` activity publishes the verdict when the immediate write fails, that finalizing twice changes nothing, and that cancelling a waiting Run frees its place. It takes about two minutes. Pass `queue <Runs> <milliseconds>` or `mixed <milliseconds>` to print measurements for one scenario.
