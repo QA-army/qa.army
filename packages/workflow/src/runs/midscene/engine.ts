@@ -13,6 +13,8 @@ import { previewBuild } from '../../devices/local-chromium/farm.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunJob } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import { liveViewHiddenFor, resolveEffectiveCapturePolicy } from '../e2e/device-engine.ts';
+import { pushNewest, startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startPageLiveFramePublisher } from '../live-frame.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../e2e/evidence.ts';
 import { scrubSecrets } from '../e2e/substeps.ts';
@@ -263,8 +265,13 @@ export class MidsceneDeviceEngine implements Engine {
       });
     }
 
+    const capturePolicy = resolveEffectiveCapturePolicy(job);
+    const hideLiveView = liveViewHiddenFor(capturePolicy);
+    const disableVideo = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const session: FarmSession = await this.#o.farm.prepare(job, previewBuild(job));
-    await publishSessionLiveCapability(this.#o.evidence, job, context, session);
+    if (!hideLiveView) {
+      await publishSessionLiveCapability(this.#o.evidence, job, context, session);
+    }
     const device = session.device;
     const backend = this.#o.backend ?? 'PR preview';
     const attemptStartedMs = Date.now();
@@ -310,6 +317,7 @@ export class MidsceneDeviceEngine implements Engine {
     let attachedCdp: AttachedMidsceneCdpPage | undefined;
     let agent: MidsceneAgentLike | undefined;
     let livePublisher: { stop(): Promise<void> } | undefined;
+    let activityPublisher: { stop(): Promise<void> } | undefined;
     let modelCalls = 0;
     const stepPngBuffers: Buffer[] = [];
     const storedSteps: StoredStep[] = [];
@@ -321,6 +329,7 @@ export class MidsceneDeviceEngine implements Engine {
     let consoleSeq = 0;
     let networkSeq = 0;
     let reqCounter = 0;
+    let pageCounter = 0;
     const reqTrack = new WeakMap<object, { id: string; startedMs: number }>();
     const safePathUrl = (raw: string) => {
       try {
@@ -356,84 +365,89 @@ export class MidsceneDeviceEngine implements Engine {
         browser = await launcher.launch({ headless: true });
         browserContext = await browser.newContext({
           viewport: job.viewport ?? { width: 1440, height: 900 },
-          recordVideo: { dir: videoDir, size: { width: 800, height: 450 } },
+          ...(!disableVideo ? { recordVideo: { dir: videoDir, size: { width: 800, height: 450 } } } : {}),
           ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
         });
         page = await browserContext.newPage();
       }
-      livePublisher = await startPageLiveFramePublisher({
-        context: browserContext as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['context'],
-        page: page as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['page'],
-        evidence: this.#o.evidence,
-        teamId: job.teamId,
-        runId: job.runId,
-        attempt: context.attempt ?? 1,
-      });
+      if (!hideLiveView) {
+        livePublisher = await startPageLiveFramePublisher({
+          context: browserContext as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['context'],
+          page: page as unknown as Parameters<typeof startPageLiveFramePublisher>[0]['page'],
+          evidence: this.#o.evidence,
+          teamId: job.teamId,
+          runId: job.runId,
+          attempt: context.attempt ?? 1,
+        });
+        activityPublisher = startLiveActivityPublisher({
+          read: () => ({ console: consoleLines, network: networkLines }),
+          evidence: this.#o.evidence,
+          teamId: job.teamId,
+          runId: job.runId,
+        });
+      }
       const attachedPages = new WeakSet<object>();
       const attachPageListeners = (targetPage: Page) => {
         if (!targetPage || typeof targetPage.on !== 'function' || attachedPages.has(targetPage)) return;
         attachedPages.add(targetPage);
+        const pageId = `page_${++pageCounter}`;
         targetPage.on('console', (msg) => {
-          if (consoleLines.length >= 2000) return;
           const loc = msg.location();
-          consoleLines.push(JSON.stringify({
+          pushNewest(consoleLines, JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'console',
             sequence: ++consoleSeq,
             observed_at: new Date().toISOString(),
             monotonic_ms: Math.max(0, Date.now() - runStartMs),
             kind: 'console',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: {},
             payload: { level: msg.type(), text: scrubText(redactLogLine(msg.text()), secrets), source: loc?.url ? safePathUrl(loc.url) : 'page' },
-          }));
+          }), 2000);
         });
         targetPage.on('pageerror', (err) => {
-          if (consoleLines.length >= 2000) return;
-          consoleLines.push(JSON.stringify({
+          pushNewest(consoleLines, JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'console',
             sequence: ++consoleSeq,
             observed_at: new Date().toISOString(),
             monotonic_ms: Math.max(0, Date.now() - runStartMs),
             kind: 'console',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: {},
             payload: { level: 'error', text: scrubText(redactLogLine(err?.message ?? String(err)), secrets), source: 'pageerror' },
-          }));
+          }), 2000);
         });
         targetPage.on('request', (req) => {
-          if (networkLines.length >= 4000) return;
           const id = nextReqId();
           const monotonicMs = Math.max(0, Date.now() - runStartMs);
           reqTrack.set(req, { id, startedMs: monotonicMs });
-          networkLines.push(JSON.stringify({
+          pushNewest(networkLines, JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
             sequence: ++networkSeq,
             observed_at: new Date().toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.request',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: { url: safePathUrl(req.url()), method: req.method(), resource_type: req.resourceType() },
-          }));
+          }), 4000);
         });
         targetPage.on('response', (res) => {
-          if (networkLines.length >= 4000) return;
           const req = res.request();
           const monotonicMs = Math.max(0, Date.now() - runStartMs);
           const tracked = reqTrack.get(req);
           const id = tracked?.id ?? nextReqId();
           const headers = res.headers();
-          networkLines.push(JSON.stringify({
+          pushNewest(networkLines, JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
             sequence: ++networkSeq,
             observed_at: new Date().toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.response',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(res.url()),
@@ -443,21 +457,20 @@ export class MidsceneDeviceEngine implements Engine {
               ...(headers['content-type'] ? { mime_type: headers['content-type'].split(';')[0]!.trim() } : {}),
               ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
             },
-          }));
+          }), 4000);
         });
         targetPage.on('requestfailed', (req) => {
-          if (networkLines.length >= 4000) return;
           const monotonicMs = Math.max(0, Date.now() - runStartMs);
           const tracked = reqTrack.get(req);
           const id = tracked?.id ?? nextReqId();
-          networkLines.push(JSON.stringify({
+          pushNewest(networkLines, JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
             sequence: ++networkSeq,
             observed_at: new Date().toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.failed',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(req.url()),
@@ -467,7 +480,7 @@ export class MidsceneDeviceEngine implements Engine {
               ...(req.failure()?.errorText ? { error: scrubText(redactLogLine(req.failure()!.errorText), secrets) } : {}),
               ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
             },
-          }));
+          }), 4000);
         });
       };
       attachPageListeners(page);
@@ -608,7 +621,7 @@ export class MidsceneDeviceEngine implements Engine {
             if (!matched) {
               failureScreenshotName = screenshotName;
               stoppedExecution = true;
-              haltedFailure = judgeReason || title;
+              haltedFailure = judgeReason.trim() || title;
             }
             summary = matched ? title : haltedFailure!;
             activities.push({
@@ -674,10 +687,12 @@ export class MidsceneDeviceEngine implements Engine {
           // evaluated, so the Run is BLOCKED, as MidsceneStepRunner reports it. Only a judged assertion is FAILED.
           status = 'ERROR';
           stoppedExecution = true;
-          // An error with an empty message must still stop the Run: an empty reason would read as PASS below.
-          haltedFailure = reason || `Step ${position} stopped without an error message`;
+          // An error with an empty or whitespace-only message must still stop the Run with words:
+          // an empty reason would read as PASS below, and whitespace would leave the step without a reason.
+          const message = reason.trim() || `Step ${position} stopped without an error message`;
+          haltedFailure = message;
           haltedVerdict = 'BLOCKED';
-          summary = reason;
+          summary = message;
         }
 
         const durationMs = Math.max(0, Date.now() - startedAtMs);
@@ -699,7 +714,7 @@ export class MidsceneDeviceEngine implements Engine {
 
       // Close Playwright resources before transcoding WebM -> video.mp4 so the recording flushes completely.
       // When attached to an existing host-owned CDP page (`reusedExisting`), disconnect transport ONLY.
-      await livePublisher?.stop().catch(() => {});
+      await Promise.all([livePublisher?.stop().catch(() => {}), activityPublisher?.stop()]);
       livePublisher = undefined;
       await Promise.resolve(agent?.destroy()).catch(() => {});
       agent = undefined;
@@ -715,7 +730,9 @@ export class MidsceneDeviceEngine implements Engine {
         browser = undefined;
       }
 
-      await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
+      if (!disableVideo) {
+        await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
+      }
       await uploadDebuggerLogs();
       const stepsDoc: StoredSteps = {
         version: 1,
@@ -748,7 +765,7 @@ export class MidsceneDeviceEngine implements Engine {
       };
       return { output, stepResults };
     } finally {
-      await livePublisher?.stop().catch(() => {});
+      await Promise.all([livePublisher?.stop().catch(() => {}), activityPublisher?.stop()]);
       await uploadDebuggerLogs().catch(() => {});
       await Promise.resolve(agent?.destroy()).catch(() => {});
       if (attachedCdp) {

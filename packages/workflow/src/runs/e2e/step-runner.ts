@@ -14,6 +14,7 @@ import { join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { TestStep } from '@qa-army-platform/contracts';
 import type { Page } from '@qa-army/runner/midscene';
+import { packE2eCacheDir, unpackE2eCacheBundle } from '@qa-army/runner/e2e-cache';
 import { WEB_TARGET } from '../../devices/local-chromium/farm.ts';
 import { EngineError } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
@@ -37,12 +38,14 @@ import {
   type StepSubstepSource,
 } from '../session-handle.ts';
 import { webViewportEnv } from '../web-viewport.ts';
-import type { TestUser } from './device-engine.ts';
+import type { E2eCachePort, TestUser } from './device-engine.ts';
 import { LIVE_SUBSTEP_PREFIX, parseLiveSubstepLine, type ExploreSubstepEvent } from './explore-engine.ts';
 import { classifyModelInfrastructureError } from './model-errors.ts';
 import { classify, isRunnerTimeout, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
 import { scrubText, secretPatterns } from './substeps.ts';
 import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
+import { jpegToPng } from './judged.ts';
+import { withModelTier } from './model-tier.ts';
 
 const VALID_STEP_TYPES: ReadonlySet<string> = new Set<PlainStepType>([
   'act',
@@ -165,7 +168,7 @@ function finalizeE2eActivities(
   return { activities, modelCallCount };
 }
 
-const DEFAULT_STEP_TIMEOUT_MS = 90_000;
+export const DEFAULT_STEP_TIMEOUT_MS = 90_000;
 
 export interface E2eStepRunnerOptions {
   /** Root directory containing `e2e/web` (or `e2e/mobile`). */
@@ -188,6 +191,8 @@ export interface E2eStepRunnerOptions {
   readonly getLivePage?: (sessionId: string) => Page | null;
   readonly recordFallbackFrame?: (sessionId: string, pngBytes: Buffer) => void;
   readonly now?: () => number;
+  /** Optional `.e2e/cache/` bundle store (S3-backed in Cloud, local file store in OSS) for 0-LLM deterministic replay. */
+  readonly e2eCache?: E2eCachePort;
 }
 
 const DEFAULT_SCRUBBED_ENV_KEYS = new Set([
@@ -318,6 +323,10 @@ export function liveSubstepToRunEventV2(
     ...(substepFacts.liveActivity ? { live_activity: substepFacts.liveActivity } : {}),
     ...(substepFacts.reasoning ? { reasoning: substepFacts.reasoning } : {}),
     ...(substepFacts.decision ? { decision: substepFacts.decision } : {}),
+    ...(payload.tools && payload.tools.length > 0 ? { tools: payload.tools } : {}),
+    ...(payload.memory ? { memory: payload.memory } : {}),
+    ...(payload.policy ? { policy: payload.policy } : {}),
+    ...(payload.hitl ? { hitl: payload.hitl } : {}),
   };
 
   const eventType =
@@ -405,6 +414,16 @@ export function classifyE2eStepFailure(input: {
     return { status: 'BLOCKED', failureCode: 'NOT_ACTIONABLE', ...(message ? { reason: message } : {}) };
   }
 
+  // Any other code on a check is the runner's own trouble (a screen it could not read, a browser that went
+  // away). The product was never found wrong, so it is no failure of the product.
+  if (input.stepType === 'assert' && code) {
+    return {
+      status: 'BLOCKED',
+      failureCode: 'ASSERTION_INCONCLUSIVE',
+      reason: `This check could not be settled, so it is not counted against the site. ${message || code}`,
+    };
+  }
+
   // D16: For an assert step without an explicit non-assertion error code, NEVER let freeform
   // message regexes (e.g. "Verify no 'Request timed out' banner appears") reclassify FAILED as BLOCKED.
   if (input.stepType === 'assert') {
@@ -468,6 +487,17 @@ interface StepServerResponse {
   readonly durationMs?: number;
   readonly errorCode?: string;
   readonly errorMessage?: string;
+  /** The frame a second look decided the check on, relative to the session's output (e2e/web/lib/second-look.ts). */
+  readonly decidedOn?: string;
+}
+
+/** A judged frame's path as the step server gives it; nothing else is read from disk on its word. */
+const JUDGED_FRAME_RE = /^judged\/[0-9a-f]{64}\.jpg$/;
+
+interface PersistentE2eSessionCache {
+  readonly dir: string;
+  readonly loadedSha?: string;
+  readonly scope: { readonly workspaceId: string; readonly projectId: string; readonly testId: string };
 }
 
 interface PersistentE2eSession {
@@ -477,13 +507,35 @@ interface PersistentE2eSession {
   readonly outDir: string;
   readonly child: ChildProcess;
   readonly exited: Promise<number | null>;
+  readonly cache?: PersistentE2eSessionCache;
+  readonly strictReplay: boolean;
   exitCode: number | null | undefined;
+  hasFailure: boolean;
   ready: boolean;
   onLine: ((line: string) => void) | null;
   socket: Socket | null;
   pending: Map<string, { resolve: (res: StepServerResponse) => void; reject: (err: Error) => void }>;
   reqSeq: number;
   stderrTail: string;
+}
+
+function safeCachePathSegment(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'unknown';
+}
+
+async function waitForExitWithTimeout(exited: Promise<number | null>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      exited,
+      new Promise<void>((res) => {
+        timer = setTimeout(res, ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export class E2eStepRunner implements StepRunnerPort {
@@ -503,32 +555,30 @@ export class E2eStepRunner implements StepRunnerPort {
     return !this.#o.spawn;
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  async closeSession(sessionId: string, options?: { readonly saveCache?: boolean }): Promise<void> {
     const entry = this.#sessions.get(sessionId);
     if (!entry) return;
     this.#sessions.delete(sessionId);
     entry.onLine = null;
+    if (entry.pending.size > 0) {
+      entry.hasFailure = true;
+    }
     for (const waiter of entry.pending.values()) {
       waiter.reject(new EngineError('CANCELLED', 'Step server session closed', { stage: 'execute' }));
     }
     entry.pending.clear();
     try {
       if (entry.exitCode === undefined && entry.socket && !entry.socket.destroyed) {
-        entry.socket.write(`${JSON.stringify({ cmd: 'close', id: 'close' })}\n`);
+        // Half-close the write side so the step server can send its close reply and exit cleanly
+        // (destroying the socket immediately triggers EPIPE in the child and prevents e2e from
+        // settling and writing its action cache recordings).
+        entry.socket.end(`${JSON.stringify({ cmd: 'close', id: 'close' })}\n`);
       }
     } catch {
       // Ignore broken pipe on close.
     }
-    try {
-      entry.socket?.destroy();
-    } catch {
-      // Ignore destroy errors.
-    }
     if (entry.exitCode === undefined) {
-      await Promise.race([
-        entry.exited,
-        new Promise<void>((res) => setTimeout(res, 5_000).unref?.()),
-      ]);
+      await waitForExitWithTimeout(entry.exited, 5_000);
     }
     if (entry.exitCode === undefined && entry.child.pid) {
       try {
@@ -536,10 +586,7 @@ export class E2eStepRunner implements StepRunnerPort {
       } catch {
         try { entry.child.kill('SIGTERM'); } catch { /* ignore */ }
       }
-      await Promise.race([
-        entry.exited,
-        new Promise<void>((res) => setTimeout(res, 2_000).unref?.()),
-      ]);
+      await waitForExitWithTimeout(entry.exited, 2_000);
       if (entry.exitCode === undefined && entry.child.pid) {
         try {
           process.kill(-entry.child.pid, 'SIGKILL');
@@ -548,13 +595,49 @@ export class E2eStepRunner implements StepRunnerPort {
         }
       }
     }
+    try {
+      entry.socket?.destroy();
+    } catch {
+      // Ignore destroy errors.
+    }
+    if (entry.cache) {
+      try {
+        const shouldSave =
+          (options?.saveCache ?? true) &&
+          entry.exitCode === 0 &&
+          !entry.strictReplay &&
+          !entry.hasFailure &&
+          Boolean(this.#o.e2eCache);
+        if (shouldSave && this.#o.e2eCache) {
+          const packed = await packE2eCacheDir(entry.cache.dir, {
+            testId: entry.cache.scope.testId,
+            skipSecretFiles: true,
+          });
+          if (packed.fileCount > 0 && packed.sha256 !== entry.cache.loadedSha) {
+            await this.#o.e2eCache.save({
+              workspaceId: entry.cache.scope.workspaceId,
+              projectId: entry.cache.scope.projectId,
+              testId: entry.cache.scope.testId,
+              bundle: packed.bundle,
+              sha256: packed.sha256,
+              fileCount: packed.fileCount,
+              totalBytes: packed.totalBytes,
+            });
+          }
+        }
+      } catch (error) {
+        console.warn(`qa-army-platform worker: session ${sessionId} .e2e/cache save skipped: ${String(error).slice(0, 200)}`);
+      } finally {
+        await rm(entry.cache.dir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
     await rm(entry.sessionDir, { recursive: true, force: true }).catch(() => {});
     await rm(entry.socketPath, { force: true }).catch(() => {});
   }
 
   async closeAll(): Promise<void> {
     const ids = [...this.#sessions.keys()];
-    await Promise.all(ids.map((id) => this.closeSession(id).catch(() => {})));
+    await Promise.all(ids.map((id) => this.closeSession(id, { saveCache: false }).catch(() => {})));
   }
 
   async #ensurePersistentSession(params: {
@@ -573,7 +656,7 @@ export class E2eStepRunner implements StepRunnerPort {
       return existing;
     }
     if (existing) {
-      await this.closeSession(params.session.sessionId).catch(() => {});
+      await this.closeSession(params.session.sessionId, { saveCache: false }).catch(() => {});
     }
 
     const safeSessionId = params.session.sessionId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64);
@@ -584,6 +667,36 @@ export class E2eStepRunner implements StepRunnerPort {
     const socketPath = join(tmpdir(), `qa-e2e-${sockHash}.sock`);
     await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
     await mkdir(outDir, { recursive: true });
+
+    let cache: PersistentE2eSessionCache | undefined;
+    if (this.#o.e2eCache && params.job.teamId && params.job.projectId && params.job.testId) {
+      const scope = {
+        workspaceId: params.job.teamId,
+        projectId: params.job.projectId,
+        testId: params.job.testId,
+      };
+      const cacheDir = join(
+        this.#o.workDir,
+        'e2e-cache',
+        safeCachePathSegment(scope.workspaceId),
+        safeCachePathSegment(scope.testId),
+        `${safeCachePathSegment(params.job.runId)}-${Date.now()}-${sockHash.slice(0, 6)}`,
+      );
+      await mkdir(cacheDir, { recursive: true });
+      let loadedSha: string | undefined;
+      try {
+        const cached = await this.#o.e2eCache.load(scope);
+        if (cached) {
+          await unpackE2eCacheBundle(cached.bundle, cached.sha256, cacheDir);
+          loadedSha = cached.sha256;
+        }
+      } catch (error) {
+        console.warn(`qa-army-platform worker: run ${params.job.runId} .e2e/cache restore skipped: ${String(error).slice(0, 200)}`);
+        await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
+        await mkdir(cacheDir, { recursive: true });
+      }
+      cache = { dir: cacheDir, ...(loadedSha ? { loadedSha } : {}), scope };
+    }
 
     const planFile = join(sessionDir, 'plan.json');
     const planDoc: PlainLanguagePlan = {
@@ -596,7 +709,7 @@ export class E2eStepRunner implements StepRunnerPort {
     await writeFile(planFile, JSON.stringify(planDoc, null, 2), 'utf8');
 
     const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
-    const baseEnv = scrubEnvFn({ ...process.env, ...this.#o.env });
+    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), params.job.teamId);
     const args = [
       'e2e',
       'run',
@@ -611,35 +724,48 @@ export class E2eStepRunner implements StepRunnerPort {
       relative(params.projectDir, params.testFile),
     ];
 
-    const child = spawn('npx', args, {
-      cwd: params.projectDir,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...baseEnv,
-        QAARMY_TARGET_URL: params.job.targetUrl ?? params.session.targetOrigin,
-        QAARMY_CDP_ENDPOINT: params.resolved.cdpEndpoint,
-        QAARMY_STEP_SLICE: '1',
-        QAARMY_STEP_SERVER_SOCKET: socketPath,
-        QAARMY_VIEWPORT: webViewportEnv(params.session.viewport),
-        ...(params.resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: params.resolved.vercelBypassSecret } : {}),
-        QAARMY_PLAN_FILE: planFile,
-        QAARMY_LIVE_SUBSTEPS: '1',
-        QAARMY_VIDEO: 'off',
-        QAARMY_LIVE_VIEW: 'off',
-        QAARMY_JOURNEY_TIMEOUT_MS: '900000',
-        E2E_OUTPUT: outDir,
-        ...(params.user
-          ? {
-              QAARMY_USER_EMAIL: params.user.email,
-              QAARMY_USER_PASSWORD: params.user.password,
-              ...(params.user.otp ? { QAARMY_USER_OTP: params.user.otp } : {}),
-            }
-          : {}),
-        E2E_TELEMETRY_DISABLED: '1',
-        DO_NOT_TRACK: '1',
-      },
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn('npx', args, {
+        cwd: params.projectDir,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...baseEnv,
+          QAARMY_TARGET_URL: params.job.targetUrl ?? params.session.targetOrigin,
+          QAARMY_CDP_ENDPOINT: params.resolved.cdpEndpoint,
+          QAARMY_STEP_SLICE: '1',
+          QAARMY_STEP_SERVER_SOCKET: socketPath,
+          ...(cache ? { E2E_CACHE_DIR: cache.dir } : {}),
+          ...(params.job.teamId && params.job.projectId
+            ? { QAARMY_APP_IDENTITY: `${params.job.teamId}/${params.job.projectId}` }
+            : {}),
+          QAARMY_VIEWPORT: webViewportEnv(params.session.viewport),
+          ...(params.resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: params.resolved.vercelBypassSecret } : {}),
+          QAARMY_PLAN_FILE: planFile,
+          QAARMY_LIVE_SUBSTEPS: '1',
+          QAARMY_VIDEO: 'off',
+          QAARMY_LIVE_VIEW: 'off',
+          QAARMY_JOURNEY_TIMEOUT_MS: '900000',
+          QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+          E2E_OUTPUT: outDir,
+          ...(params.user
+            ? {
+                QAARMY_USER_EMAIL: params.user.email,
+                QAARMY_USER_PASSWORD: params.user.password,
+                ...(params.user.otp ? { QAARMY_USER_OTP: params.user.otp } : {}),
+              }
+            : {}),
+          E2E_TELEMETRY_DISABLED: '1',
+          DO_NOT_TRACK: '1',
+        },
+      });
+    } catch (err) {
+      if (cache) await rm(cache.dir, { recursive: true, force: true }).catch(() => {});
+      await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+      await rm(socketPath, { force: true }).catch(() => {});
+      throw err;
+    }
 
     const entry: PersistentE2eSession = {
       sessionId: params.session.sessionId,
@@ -666,7 +792,10 @@ export class E2eStepRunner implements StepRunnerPort {
           res(-1);
         });
       }),
+      ...(cache ? { cache } : {}),
+      strictReplay: Boolean(params.job.strictReplay),
       exitCode: undefined,
+      hasFailure: false,
       ready: false,
       onLine: params.onLine,
       socket: null,
@@ -720,10 +849,31 @@ export class E2eStepRunner implements StepRunnerPort {
       await readyPromise;
       const socket = await new Promise<Socket>((res, rej) => {
         const s = createConnection(socketPath);
-        s.once('connect', () => res(s));
-        s.once('error', rej);
+        const onConnect = () => {
+          s.off('error', onConnectError);
+          res(s);
+        };
+        const onConnectError = (err: Error) => {
+          s.off('connect', onConnect);
+          rej(err);
+        };
+        s.once('connect', onConnect);
+        s.once('error', onConnectError);
       });
       entry.socket = socket;
+      const failPendingOnSocketDrop = (reason: string) => {
+        if (entry.pending.size === 0) return;
+        entry.hasFailure = true;
+        const err = new EngineError('E2E_STEP_SERVER_EXITED', reason, { stage: 'execute', retryable: true });
+        for (const waiter of entry.pending.values()) waiter.reject(err);
+        entry.pending.clear();
+      };
+      socket.on('error', (err) => {
+        failPendingOnSocketDrop(`Persistent e2e step server socket error: ${err.message}`);
+      });
+      socket.on('close', () => {
+        failPendingOnSocketDrop('Persistent e2e step server socket closed unexpectedly');
+      });
       const rlSock = createInterface({ input: socket, crlfDelay: Infinity });
       rlSock.on('line', (line) => {
         if (!line.trim()) return;
@@ -741,7 +891,7 @@ export class E2eStepRunner implements StepRunnerPort {
       });
       return entry;
     } catch (err) {
-      await this.closeSession(params.session.sessionId).catch(() => {});
+      await this.closeSession(params.session.sessionId, { saveCache: false }).catch(() => {});
       throw err;
     } finally {
       clearTimeout(readyTimer);
@@ -822,12 +972,14 @@ export class E2eStepRunner implements StepRunnerPort {
       timer.unref?.();
       const onAbort = () => {
         clearTimeout(timer);
+        entry.hasFailure = true;
         entry.pending.delete(reqId);
         rej(new EngineError('CANCELLED', 'The step was cancelled', { stage: 'execute' }));
       };
       if (context.signal) {
         if (context.signal.aborted) {
           clearTimeout(timer);
+          entry.hasFailure = true;
           rej(new EngineError('CANCELLED', 'The step was cancelled', { stage: 'execute' }));
           return;
         }
@@ -847,8 +999,9 @@ export class E2eStepRunner implements StepRunnerPort {
       });
       entry.socket!.write(`${JSON.stringify({ cmd: 'step', id: reqId, stepOrdinal, step: plainStep, isLastStep: params.isLastStep })}\n`);
     }).catch(async (err) => {
+      entry.hasFailure = true;
       if (err instanceof EngineError && err.code === 'STEP_TIMEOUT') {
-        await this.closeSession(session.sessionId).catch(() => {});
+        await this.closeSession(session.sessionId, { saveCache: false }).catch(() => {});
         return { ok: false, errorCode: 'STEP_TIMEOUT', errorMessage: err.message } as StepServerResponse;
       }
       throw err;
@@ -869,11 +1022,23 @@ export class E2eStepRunner implements StepRunnerPort {
       }
     }
 
+    // A check decided on a screen from earlier in the Run, or further down the page, shows that screen.
+    if (response.decidedOn && JUDGED_FRAME_RE.test(response.decidedOn)) {
+      const frame = await jpegToPng(join(entry.outDir, response.decidedOn));
+      const key = `step-${stepOrdinal}-a${attempt}-judged.png`;
+      if (frame) {
+        await this.#o.evidence.put(job.teamId, job.runId, key, frame, { mediaType: 'image/png' }).then(() => {
+          screenshotKey = key;
+        }).catch(() => {});
+      }
+    }
+
     const observedUrl = (response.observedUrl ?? (typeof livePage?.url === 'function' ? livePage.url() : undefined)) || undefined;
     let status: StepAttemptStatus = 'PASSED';
     let failureCode: StepAttemptFailureCode | undefined;
     let reason: string | undefined;
     if (!response.ok) {
+      entry.hasFailure = true;
       const modelInfra = classifyModelInfrastructureError({
         code: response.errorCode,
         message: response.errorMessage,
@@ -887,7 +1052,8 @@ export class E2eStepRunner implements StepRunnerPort {
       }
       const outcome = classifyE2eStepFailure({
         stepType: step.type,
-        error: { code: response.errorCode ?? '', message: response.errorMessage ?? '' },
+        // The step server passes on every code e2e gives, so an error without one is an exception of the runner's.
+        error: { code: response.errorCode ?? 'E2E_STEP_ERROR', message: response.errorMessage ?? '' },
         message: response.errorMessage,
       });
       status = outcome.status;
@@ -1147,7 +1313,7 @@ export class E2eStepRunner implements StepRunnerPort {
     };
 
     const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
-    const baseEnv = scrubEnvFn({ ...process.env, ...this.#o.env });
+    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), job.teamId);
     const args = [
       'e2e',
       'run',
@@ -1181,6 +1347,7 @@ export class E2eStepRunner implements StepRunnerPort {
           QAARMY_VIDEO: 'off',
           QAARMY_LIVE_VIEW: 'off',
           QAARMY_JOURNEY_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+          QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
           E2E_OUTPUT: outDir,
           ...(user
             ? {

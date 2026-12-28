@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, describeFailure, type Project, type Run, type TestGroup, type TestVersion } from '../lib/api';
-  import { formatTime, pathWithin, runLabel, shortDigest } from '../lib/model';
+  import { api, describeFailure, type Project, type RunSummary, type TestGroup, type TestVersion } from '../lib/api';
+  import { formatTime, isTerminal, pathWithin, runLabel, shortDigest } from '../lib/model';
   import { follow, router, runHref, workspaceHref, type ProjectTab } from '../lib/router.svelte';
   import Notice from '../components/Notice.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
@@ -19,8 +19,48 @@
   type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'failed'; failure: ReturnType<typeof describeFailure> };
   let tests = $state<Load<TestVersion[]>>({ state: 'loading' });
 
-  let runs = $state<Run[] | null | undefined>(undefined);
-  const sortedRuns = $derived(runs ? [...runs].sort((a,b) => b.createdAt.localeCompare(a.createdAt) || b.runId.localeCompare(a.runId)) : []);
+  let runs = $state<RunSummary[] | null | undefined>(undefined);
+  let latestRuns = $state<Load<RunSummary[]>>({ state: 'loading' });
+  async function loadLatestRuns() {
+    try { latestRuns = { state: 'ready', value: await api.listRunSummaries(project.workspaceId, project.id, { latestPerTest: true }) }; }
+    catch (error) { latestRuns = { state: 'failed', failure: describeFailure(error, 'Latest Runs') }; }
+  }
+  function handleRuns(rows: RunSummary[] | null) {
+    runs = rows;
+    if (rows && latestRuns.state === 'ready') {
+      const covered = new Set(rows.map((row) => row.runId));
+      if (latestRuns.value.some((row) => !isTerminal(row.state) && !covered.has(row.runId))) {
+        void loadLatestRuns();
+      }
+    }
+  }
+  const latestByTest = $derived.by(() => {
+    const byTest = new Map<string, RunSummary>();
+    const consider = (run: RunSummary) => {
+      const prev = byTest.get(run.testId);
+      if (!prev || run.runId === prev.runId || run.createdAt > prev.createdAt || (run.createdAt === prev.createdAt && run.runId < prev.runId)) {
+        byTest.set(run.testId, run);
+      }
+    };
+    if (latestRuns.state === 'ready') {
+      for (const run of latestRuns.value) consider(run);
+    }
+    if (runs) {
+      for (const run of runs) consider(run);
+    }
+    return byTest;
+  });
+  const latestStatusKnown = $derived(latestRuns.state !== 'loading' || runs !== undefined);
+  const latestStatusAvailable = $derived(latestRuns.state === 'ready' || Boolean(runs));
+  const previousCandidate = $derived.by(() => {
+    let newest: RunSummary | null = null;
+    for (const run of latestByTest.values()) {
+      if (!newest || run.createdAt > newest.createdAt || (run.createdAt === newest.createdAt && run.runId < newest.runId)) {
+        newest = run;
+      }
+    }
+    return newest?.candidate ?? null;
+  });
   let groups = $state<TestGroup[]>([]), groupError = $state(''), groupsReady = $state(false);
   let moving = $state(''), moveError = $state('');
   async function loadGroups() {
@@ -51,7 +91,7 @@
     try { tests = { state: 'ready', value: await api.listTests(project.workspaceId, project.id) }; }
     catch (error) { tests = { state: 'failed', failure: describeFailure(error, 'saved Tests') }; }
   }
-  onMount(() => { void loadTests(); void loadGroups(); });
+  onMount(() => { void loadTests(); void loadGroups(); void loadLatestRuns(); });
 
   // A Test can have several immutable revisions. Show the newest per Test id, keep older ones reachable.
   const latest = $derived.by(() => {
@@ -128,26 +168,26 @@
           {#each visibleTests as versions (versions[0]?.id)}
             {@const test = versions[0]!}
             {@const selected = test.id === testId}
-            {@const last = sortedRuns.find(run => run.admission.testId === test.id)}
+            {@const last = latestByTest.get(test.id)}
             <li class="test" class:test--selected={selected}>
               <div class="test__head">
                 <h4>{test.name}</h4>
                 {#if last}
                   <a class="result" href={runHref(last.runId)} onclick={follow}>
-                    <StatusBadge size="sm" prefix={'Latest Run · r' + last.admission.testRevision} label={runLabel(last.state)} />
+                    <StatusBadge size="sm" prefix={'Latest Run · r' + last.testRevision} label={runLabel(last.state)} />
                     <span>Open Run</span>
                   </a>
-                {:else if runs !== undefined}<span class="muted small">{runs ? 'No Runs yet' : 'Latest Run unavailable'}</span>{/if}
+                {:else if latestStatusKnown}<span class="muted small">{latestStatusAvailable ? 'No Runs yet' : 'Latest Run unavailable'}</span>{/if}
               </div>
               <div class="test__summary">
-                {#if last && last.steps.length}
-                  <span>{last.steps.filter(step => ['passed', 'failed', 'error'].includes(step.status)).length}/{last.steps.length} steps reported</span>
+                {#if last && last.totalSteps}
+                  <span>{last.reportedSteps}/{last.totalSteps} steps reported</span>
                   <span>·</span><time datetime={last.createdAt}>{formatTime(last.createdAt)}</time>
                 {:else}<span>{test.steps.length} {test.steps.length === 1 ? 'step' : 'steps'}</span>{/if}
                 {#each test.memoryRevisions as pin (pin.id)}<span>·</span><span>Memory {pin.id} · revision {pin.revision}</span>{/each}
               </div>
               <div class="test__actions">
-                {#key test.revision}<TestRunForm {test} {project} previous={sortedRuns[0]?.admission.candidate ?? null} />{/key}
+                {#key test.revision}<TestRunForm {test} {project} previous={previousCandidate} />{/key}
                 <a href={workspaceHref(project.workspaceId, project.id, selected ? null : test.id, 'overview', groupId)} onclick={follow}>{selected ? 'Show all Runs' : 'Runs of this Test'}</a>
               </div>
               <details>
@@ -184,7 +224,7 @@
     </div>
   </section>
 
-  <RunsList workspaceId={project.workspaceId} projectId={project.id} {testId} testName={selectedTest?.name ?? null} {testNames} onRuns={rows => { runs = rows; }} />
+  <RunsList workspaceId={project.workspaceId} projectId={project.id} {testId} testName={selectedTest?.name ?? null} {testNames} onRuns={handleRuns} onRefresh={() => { void loadLatestRuns(); }} />
 
   {/if}
 </section>

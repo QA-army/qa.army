@@ -8,6 +8,8 @@
 //               A check about where a link goes also gets the page's links and their addresses (evidence.links)
 //               The judge's frame is written beside the report (lib/judged.ts), so a check's picture is
 //               the frame it was judged on
+//               A check the judge did not pass from its one screen gets a second look, at the screens the Run
+//               passed through since the last check and the whole current page (lib/second-look.ts)
 //   login       the agent too, with the leased Test Account (QAARMY_USER_*), as on e2e/mobile: the model
 //               fills the password as a secret (secrets.get('qaarmy-user-password'), declared in
 //               e2e.config.ts): it sees only the name, e2e types the value, masks it in screenshots when
@@ -33,10 +35,13 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expect, secrets, type VisionMode } from 'e2e';
-import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
+import { writeSettledCheck } from '../../lib/judged.ts';
+import { type DecidedOn, earlyLook, isAnswer, pictureNow, ScreenTrail, secondLook } from '../../lib/second-look.ts';
+import { WaitGate } from '../../lib/wait-gate.ts';
 import {
   continuationTokenFor,
   intentIdFor,
@@ -70,14 +75,39 @@ function isWaitTimeout(err: unknown): boolean {
   return e?.code === 'STEP_TIMEOUT' || (e?.code === 'ACTION_FAILED' && /^\s*operation timed out\.?\s*$/i.test(e.message ?? ''));
 }
 
-async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
-  const params = links ? await readLinkParams(condition) : undefined;
+/** A look down the page while a wait is on, which can pass the check through the gate of that wait. */
+type EarlyLook = (wait: { gate: WaitGate; until: number; signal: AbortSignal }) => Promise<DecidedOn | null>;
+
+async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false, early?: EarlyLook): Promise<DecidedOn> {
+  const until = Date.now() + Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
+  const wait = async () => {
+    const params = links ? await readLinkParams(condition) : undefined;
+    await agent.waitFor(condition, { timeout: Math.max(1_000, until - Date.now()), vision, ...(params ? { params } : {}) });
+  };
+  const over = new AbortController();
+  const gate = early && WaitGate.open(pictureNow);
+  const look = gate ? early({ gate, until, signal: over.signal }).catch(() => null) : null;
+  // Its answer when it passed the check; otherwise it is ended, with the page back where it was.
+  const answer = async () => {
+    gate?.close();
+    const passed = gate ? (await gate.passed()) !== null : false;
+    if (!passed) over.abort();
+    const on = await look;
+    return passed ? (on ?? {}) : null;
+  };
   try {
-    await agent.waitFor(condition, { timeout: Number(process.env.QAARMY_SETTLE_MS ?? 45_000), vision, ...(params ? { params } : {}) });
+    await wait().catch(async (err) => {
+      // No picture can be taken at the moment a page gives way to the next. That is no reason to stop waiting for it.
+      if (!isPixelUnavailablePolicyDenied(err) || until - Date.now() < 15_000) throw err;
+      await wait();
+    });
   } catch (err) {
+    const on = await answer();
+    if (on) return on;
     if (!isWaitTimeout(err)) throw err;
     await finalAssert(agent, condition, vision, links);
   }
+  return (await answer()) ?? {};
 }
 
 /** The verdict on a settled screen. If the low-cost judge cannot decide, the primary model judges it once. */
@@ -134,9 +164,54 @@ function isPixelUnavailablePolicyDenied(err: unknown): boolean {
   return e?.code === 'POLICY_DENIED' && /pixel evidence is unavailable/.test(e?.message ?? '');
 }
 
-async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
+/** The screens since the last check. Sign-in and sign-up steps leave none: their screens carry credentials. */
+const trail = new ScreenTrail();
+const NO_TRAIL = new Set<PlainStep['type']>(['login', 'signup', 'verify_otp', 'verify_link']);
+
+/** What one step may take before the worker gives up on it, and the time kept back to report the answer. */
+const STEP_LIMIT_MS = Number(process.env.QAARMY_STEP_TIMEOUT_MS ?? 90_000);
+const REPORT_MS = 5_000;
+const LOOK_MS = { least: 10_000, most: 30_000 };
+
+/**
+ * One check, settled. What the judge passes from the screen is passed. What it did not pass gets a second look
+ * before it counts: most such answers are about something the judge was never shown. One "fails" stands as it
+ * is: the judge was given the page's own text or link addresses too, and a screenshot can't answer those.
+ */
+async function checkOnWeb(agent: Fixtures['agent'], check: string, vision: VisionMode, startedAt: number, links = false): Promise<DecidedOn> {
+  const from = new Date().toISOString();
+  const outDir = process.env.E2E_OUTPUT ?? '.e2e';
+  const note = (verdict: 'holds' | 'fails' | 'inconclusive', reason: string | null, on: DecidedOn) =>
+    writeSettledCheck(outDir, { from, to: new Date().toISOString(), check, verdict, reason, decidedOn: on.decidedOn ?? null });
   try {
-    await settled(agent, condition, vision, links);
+    const on = await judgeOnWeb(agent, check, vision, startedAt, links, outDir);
+    note('holds', null, on);
+    return on;
+  } catch (err) {
+    if (isAnswer(err)) note((err as { code?: string }).code === 'ASSERTION_FAILED' ? 'fails' : 'inconclusive', (err as Error).message, err as DecidedOn);
+    throw err;
+  } finally {
+    trail.checked();
+  }
+}
+
+async function judgeOnWeb(agent: Fixtures['agent'], check: string, vision: VisionMode, startedAt: number, links: boolean, outDir: string): Promise<DecidedOn> {
+  const checkedAt = Date.now();
+  // Where a "fails" from the first judge stands, below, no early look may pass the check either.
+  const early: EarlyLook | undefined = links || vision !== 'only' ? undefined : async (wait) => await earlyLook({ ...secondLookModel(process.env, plan), check, outDir, checkedAt, ...wait });
+  try {
+    return await settledOnWeb(agent, check, vision, links, early);
+  } catch (answer) {
+    const failed = (answer as { code?: string }).code === 'ASSERTION_FAILED';
+    const budgetMs = Math.min(LOOK_MS.most, startedAt + STEP_LIMIT_MS - REPORT_MS - Date.now());
+    if (!isAnswer(answer) || (failed && (links || vision !== 'only')) || budgetMs < LOOK_MS.least) throw answer;
+    return await secondLook({ ...secondLookModel(process.env, plan), check, answer, ...(links ? { links: await readLinkParams(check) } : {}), trail, outDir, waitedMs: Date.now() - checkedAt, budgetMs });
+  }
+}
+
+async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision: VisionMode, links: boolean, early: EarlyLook | undefined): Promise<DecidedOn> {
+  try {
+    return await settled(agent, condition, vision, links, early);
   } catch (err) {
     if (vision !== 'only' || !isPixelUnavailablePolicyDenied(err)) throw err;
     const rawBaseDelay = Number(process.env.QAARMY_PIXEL_RETRY_DELAY_MS ?? 2_500);
@@ -155,7 +230,7 @@ async function settledOnWeb(agent: Fixtures['agent'], condition: string, vision:
       }
       try {
         await finalAssert(agent, condition, vision, links);
-        return;
+        return {};
       } catch (retryErr) {
         if (!isPixelUnavailablePolicyDenied(retryErr)) throw retryErr;
         lastErr = retryErr;
@@ -189,7 +264,22 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
-async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string): Promise<void> {
+async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string, startedAt = Date.now()): Promise<DecidedOn> {
+  if (step.type === 'assert' && !step.selector) {
+    if (WATCH.test(step.title) || step.evidence?.explore) throw new Error(`"${step.title.slice(0, 80)}" needs a phone-only helper (watch or explore), not on the Web lane`);
+    return await checkOnWeb(fixtures.agent, step.title, visionFor(step), startedAt, step.evidence?.links);
+  }
+  if (NO_TRAIL.has(step.type)) trail.clear();
+  else if (step.type === 'act') await trail.start(step.title);
+  try {
+    await doStep(step, fixtures, label);
+  } finally {
+    await trail.stop();
+  }
+  return {};
+}
+
+async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string): Promise<void> {
   switch (step.type) {
     case 'act': {
       const currentUrl = await resolveCurrentPageUrl(browser);
@@ -230,12 +320,8 @@ async function runStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 
       return;
     }
     case 'assert':
-      if (WATCH.test(step.title) || step.evidence?.explore) throw new Error(`"${step.title.slice(0, 80)}" needs a phone-only helper (watch or explore), not on the Web lane`);
-      if (step.selector) {
-        await expect(browser.locator(step.selector)).toBeVisible();
-        return;
-      }
-      await settledOnWeb(agent, step.title, visionFor(step), step.evidence?.links);
+      // Without a selector it is judged: checkOnWeb().
+      await expect(browser.locator(step.selector!)).toBeVisible();
       return;
     case 'screenshot':
       await app.screenshot(step.title || label);
@@ -364,7 +450,7 @@ async function executePlanSteps(
   const { liveFrames, sensor, resolvePlaywrightPage } = preattached ?? await attachRunCapture(browser, planInfo.projectId);
   const continueOnAssert = planInfo.continueOnAssertionFailure === true;
   const softFailures: string[] = [];
-  // Kept only while every soft failure is a check the judge could not decide: one real failure outweighs them.
+  // Kept only while every soft failure is a check that ended without a verdict: one real failure outweighs them.
   let undecided: unknown;
   try {
     for (const [i, step] of steps.entries()) {
@@ -380,8 +466,9 @@ async function executePlanSteps(
       let actionWindow: unknown;
       let stepStatus: 'passed' | 'failed' | 'error' = 'passed';
       let stepObserved = 'Completed';
+      const startedAt = Date.now();
       try {
-        await runStep(step, { app, agent, browser }, label);
+        await runStep(step, { app, agent, browser }, label, startedAt);
         if (isDirectBrowserStep) {
           actionWindow = await sensor.endActionWindow?.();
         }
@@ -390,7 +477,7 @@ async function executePlanSteps(
             ? process.env.QAARMY_STEP_IS_LAST === '1'
             : i === steps.length - 1;
         if (step.type === 'login' || (last && step.type === 'act' && !step.selector)) {
-          await settledOnWeb(agent, outcome(step), true);
+          await checkOnWeb(agent, outcome(step), true, startedAt);
         }
       } catch (err) {
         const message = (err as Error).message;
@@ -411,8 +498,8 @@ async function executePlanSteps(
           isLlmOrchestrated,
         });
         if (isAssertion && continueOnAssert) {
-          const inconclusive = (err as { code?: string }).code === 'ASSERTION_INCONCLUSIVE';
-          undecided = inconclusive && (softFailures.length === 0 || undecided) ? (undecided ?? err) : undefined;
+          const evaluated = (err as { code?: string }).code === 'ASSERTION_FAILED';
+          undecided = !evaluated && (softFailures.length === 0 || undecided) ? (undecided ?? err) : undefined;
           softFailures.push(`Step ${i + 1} (${step.title}): ${message}`);
           await app.screenshot(label);
           continue;
@@ -863,19 +950,20 @@ if (plan && plan.stepHandoff) {
               }
               const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
               const label = `${msg.stepOrdinal ?? 1}-${words}`;
-              await runStep(step, { app, agent, browser }, label);
+              let { decidedOn } = await runStep(step, { app, agent, browser }, label, started);
               if (step.type === 'login' || (msg.isLastStep === true && step.type === 'act' && !step.selector)) {
-                await settledOnWeb(agent, outcome(step), true);
+                ({ decidedOn } = await checkOnWeb(agent, outcome(step), true, started));
               }
               const observedUrl = await resolveCurrentPageUrl(browser);
               conn.write(`${JSON.stringify({
                 id: msg.id,
                 ok: true,
+                ...(decidedOn ? { decidedOn } : {}),
                 observedUrl: observedUrl ?? null,
                 durationMs: Math.max(0, Date.now() - started),
               })}\n`);
             } catch (err) {
-              const e = err as { code?: unknown; message?: unknown; name?: unknown };
+              const e = err as { code?: unknown; message?: unknown; name?: unknown } & DecidedOn;
               const errorCode = typeof e?.code === 'string' && e.code.trim() ? e.code.trim() : undefined;
               const errorMessage = err instanceof Error ? err.message : String(err);
               const observedUrl = await resolveCurrentPageUrl(browser).catch(() => undefined);
@@ -884,6 +972,7 @@ if (plan && plan.stepHandoff) {
                 ok: false,
                 ...(errorCode ? { errorCode } : {}),
                 errorMessage,
+                ...(e?.decidedOn ? { decidedOn: e.decidedOn } : {}),
                 observedUrl: observedUrl ?? null,
                 durationMs: Math.max(0, Date.now() - started),
               })}\n`);

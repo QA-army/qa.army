@@ -1,8 +1,13 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, describeFailure, type Memory, type Project, type Run, type TestAccount, type TestVersion } from '../lib/api';
+  import { api, ApiError, describeFailure, type Memory, type Project, type Run, type TestAccount, type TestVersion, type TestVersionSummary } from '../lib/api';
   import { follow, runHref, workspaceHref } from '../lib/router.svelte';
+
+  type MemoryTestItem = TestVersionSummary | TestVersion;
+  type RunsLoad = { status: 'loading' } | { status: 'ready'; runs: Run[] } | { status: 'error'; detail: string };
+  type FullTestLoad = { status: 'loading' } | { status: 'ready'; test: TestVersion } | { status: 'error'; detail: string };
+  const hasSteps = (test: MemoryTestItem): test is TestVersion => 'steps' in test && Array.isArray(test.steps);
 
   let { project, workspaceId, projects = [], reviewSkills }: { project?: Project; workspaceId?: string; projects?: Project[]; reviewSkills: boolean } = $props();
   const activeWorkspaceId = $derived(project?.workspaceId ?? workspaceId ?? '');
@@ -11,8 +16,14 @@
   const targetScope = $derived(selectedScope ?? (project ? 'project' : 'workspace'));
   let targetProjectId = $state('');
   let memories = $state<Memory[]>([]);
-  let tests = $state<TestVersion[]>([]);
-  let runs = $state<Run[]>([]);
+  let tests = $state<MemoryTestItem[]>([]);
+  let provenanceRunProjects = $state<Record<string, string>>({});
+  let projectRuns = $state<Record<string, RunsLoad>>({});
+  let fullTests = $state<Record<string, FullTestLoad>>({});
+  let openHistories = $state<Record<string, boolean>>({});
+  const inFlightRunFetches = new Map<string, Promise<void>>();
+  const inFlightTestFetches = new Map<string, Promise<TestVersion | null>>();
+  let loadGeneration = 0;
   let testAccounts = $state<TestAccount[]>([]);
   let pending = $state(true);
   let loaded = $state(false);
@@ -34,7 +45,8 @@
   let pinTest = $state('');
   let personaFilter = $state('ALL');
   let flowFilter = $state('ALL');
-  const testKey = (test: TestVersion) => (project ? test.id + '/' + test.revision : test.projectId + '/' + test.id + '/' + test.revision);
+  const testKey = (test: Pick<MemoryTestItem, 'projectId' | 'id' | 'revision'>) => (project ? test.id + '/' + test.revision : test.projectId + '/' + test.id + '/' + test.revision);
+  const fullTestCacheKey = (test: Pick<MemoryTestItem, 'projectId' | 'id' | 'revision'>) => `${test.projectId}/${test.id}/${test.revision}`;
   const projectName = (pid?: string) => pid ? (availableProjects.find((item) => item.id === pid)?.name ?? pid) : 'Workspace';
   const viewHref = (skills: boolean) => project
     ? workspaceHref(project.workspaceId, project.id, null, skills ? 'skill-review' : 'memory')
@@ -144,29 +156,171 @@
   );
   const latestTests = $derived(project ? [...new Map([...tests].sort((a,b) => a.revision-b.revision).map((test) => [test.id, test])).values()] : []);
   const selected = $derived(tests.find((test) => testKey(test) === sourceTest));
-  const matchingRuns = $derived(runs.filter((run) => run.admission.testId === selected?.id && run.admission.testRevision === selected?.revision));
+  const selectedRunsEntry = $derived(selected ? projectRuns[selected.projectId] : undefined);
+  const matchingRuns = $derived(
+    selected && selectedRunsEntry?.status === 'ready'
+      ? selectedRunsEntry.runs.filter((run) => run.admission.testId === selected.id && run.admission.testRevision === selected.revision)
+      : [],
+  );
+
+  function resolveProvProject(head: Memory, matchingTests: MemoryTestItem[]): string | null {
+    if (head.projectId) return head.projectId;
+    if (head.provenance?.runId) {
+      const mapped = provenanceRunProjects[head.provenance.runId];
+      if (mapped) return mapped;
+      for (const entry of Object.values(projectRuns)) {
+        if (entry.status === 'ready') {
+          const found = entry.runs.find((r) => r.runId === head.provenance?.runId);
+          if (found) return found.projectId;
+        }
+      }
+    }
+    return matchingTests.length === 1 ? matchingTests[0]!.projectId : null;
+  }
+
+  function historyProjectIds(head: Memory): string[] {
+    if (project) return [project.id];
+    if (head.projectId) return [head.projectId];
+    const pinned = new Set<string>();
+    for (const test of tests) {
+      if (test.memoryRevisions.some((pin) => pin.id === head.id)) pinned.add(test.projectId);
+    }
+    return [...pinned];
+  }
+
+  function historyRunsState(head: Memory): { loading: boolean; errors: { projectId: string; detail: string }[]; runs: Run[] } {
+    const pids = historyProjectIds(head);
+    let loading = false;
+    const errors: { projectId: string; detail: string }[] = [];
+    const out: Run[] = [];
+    for (const pid of pids) {
+      const entry = projectRuns[pid];
+      if (!entry || entry.status === 'loading') {
+        loading = true;
+      } else if (entry.status === 'error') {
+        errors.push({ projectId: pid, detail: entry.detail });
+      } else {
+        out.push(...entry.runs);
+      }
+    }
+    return { loading, errors, runs: out };
+  }
+
+  async function ensureProjectRuns(projectId: string, force = false) {
+    const current = projectRuns[projectId];
+    if (!force && current && (current.status === 'ready' || current.status === 'loading')) return;
+    if (!force && inFlightRunFetches.has(projectId)) return inFlightRunFetches.get(projectId);
+    const gen = loadGeneration;
+    projectRuns[projectId] = { status: 'loading' };
+    const work = api.listRuns(activeWorkspaceId, projectId, { limit: 100 }).then(
+      (loadedRuns) => {
+        if (gen !== loadGeneration) return;
+        projectRuns[projectId] = { status: 'ready', runs: loadedRuns };
+      },
+      (error) => {
+        if (gen !== loadGeneration) return;
+        projectRuns[projectId] = { status: 'error', detail: describeFailure(error, 'Run history').detail };
+      },
+    ).finally(() => {
+      if (inFlightRunFetches.get(projectId) === work) inFlightRunFetches.delete(projectId);
+    });
+    inFlightRunFetches.set(projectId, work);
+    return work;
+  }
+
+  function onHistoryToggle(head: Memory, open: boolean) {
+    openHistories[head.id] = open;
+    if (!open) return;
+    for (const pid of historyProjectIds(head)) {
+      void ensureProjectRuns(pid);
+    }
+  }
+
+  function fullTestState(test: MemoryTestItem): FullTestLoad | null {
+    if (hasSteps(test)) return { status: 'ready', test };
+    return fullTests[fullTestCacheKey(test)] ?? null;
+  }
+
+  async function ensureFullTest(test: MemoryTestItem, force = false): Promise<TestVersion | null> {
+    if (hasSteps(test)) return test;
+    const key = fullTestCacheKey(test);
+    const current = fullTests[key];
+    if (!force && current?.status === 'ready') return current.test;
+    if (!force && inFlightTestFetches.has(key)) return inFlightTestFetches.get(key)!;
+    const gen = loadGeneration;
+    fullTests[key] = { status: 'loading' };
+    const work = api.getTestVersion(activeWorkspaceId, test.projectId, test.id, test.revision).then(
+      (fetched) => {
+        if (gen === loadGeneration) fullTests[key] = { status: 'ready', test: fetched };
+        return fetched;
+      },
+      (error) => {
+        if (gen === loadGeneration) fullTests[key] = { status: 'error', detail: describeFailure(error, 'Source Test').detail };
+        return null;
+      },
+    ).finally(() => {
+      if (inFlightTestFetches.get(key) === work) inFlightTestFetches.delete(key);
+    });
+    inFlightTestFetches.set(key, work);
+    return work;
+  }
+
+  function onSourceTestChange(value: string) {
+    sourceRun = '';
+    const chosen = tests.find((test) => testKey(test) === value);
+    if (chosen) void ensureProjectRuns(chosen.projectId);
+  }
 
   async function reload() {
     if (!loaded) pending = true;
+    loadGeneration += 1;
+    inFlightRunFetches.clear();
+    inFlightTestFetches.clear();
+    projectRuns = {};
+    fullTests = {};
     try {
       if (project) {
-        [memories, tests, runs, testAccounts] = await Promise.all([
-          api.listMemory(project.workspaceId, project.id), api.listTests(project.workspaceId, project.id),
-          api.listRuns(project.workspaceId, project.id),
+        const [memList, testList, acctList] = await Promise.all([
+          api.listMemory(project.workspaceId, project.id),
+          api.listTests(project.workspaceId, project.id),
           api.listTestAccounts(project.workspaceId, project.id).catch(() => [] as TestAccount[]),
         ]);
-      } else {
-        const [memList, testLists, runLists, acctList] = await Promise.all([
-          api.listWorkspaceMemory(activeWorkspaceId),
-          Promise.all(availableProjects.map((item) => api.listTests(activeWorkspaceId, item.id))),
-          Promise.all(availableProjects.map((item) => api.listRuns(activeWorkspaceId, item.id))),
-          api.listWorkspaceTestAccounts(activeWorkspaceId).catch(() => [] as TestAccount[]),
-        ]);
         memories = memList;
-        tests = testLists.flat();
-        runs = runLists.flat();
+        tests = testList;
         testAccounts = acctList;
+        provenanceRunProjects = {};
+      } else {
+        try {
+          const ctx = await api.getWorkspaceMemoryContext(activeWorkspaceId);
+          memories = ctx.memories;
+          tests = ctx.tests;
+          testAccounts = ctx.testAccounts;
+          provenanceRunProjects = ctx.provenanceRunProjects;
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404 && error.message === 'Unknown API path.') {
+            const [memList, testLists, acctList] = await Promise.all([
+              api.listWorkspaceMemory(activeWorkspaceId),
+              Promise.all(availableProjects.map((item) => api.listTests(activeWorkspaceId, item.id))),
+              api.listWorkspaceTestAccounts(activeWorkspaceId).catch(() => [] as TestAccount[]),
+            ]);
+            memories = memList;
+            tests = testLists.flat();
+            testAccounts = acctList;
+            provenanceRunProjects = {};
+          } else {
+            throw error;
+          }
+        }
       }
+      // Refresh lazy Runs only for currently expanded histories or the active Source Test picker.
+      const neededProjects = new Set<string>();
+      for (const record of records) {
+        if (openHistories[record.head.id]) {
+          for (const pid of historyProjectIds(record.head)) neededProjects.add(pid);
+        }
+      }
+      if (selected) neededProjects.add(selected.projectId);
+      for (const pid of neededProjects) void ensureProjectRuns(pid);
     } finally { pending = false; loaded = true; }
   }
   async function act(operation: () => Promise<void>) {
@@ -181,6 +335,8 @@
   async function propose() {
     if (!selected || !factText.trim()) return;
     const test = selected;
+    const fullTest = hasSteps(test) ? test : await api.getTestVersion(activeWorkspaceId, test.projectId, test.id, test.revision);
+    fullTests[fullTestCacheKey(test)] = { status: 'ready', test: fullTest };
     const provenance = { testId: test.id, testRevision: test.revision, ...(sourceRun ? { runId: sourceRun } : {}) };
     const chosenProject = targetScope === 'project' ? (project?.id ?? (targetProjectId || test.projectId)) : undefined;
     const parsedFlows = parseFlowList(factFlows);
@@ -188,7 +344,7 @@
     await api.saveMemory({
       id: proposalId, workspaceId: activeWorkspaceId,
       ...(chosenProject ? { projectId: chosenProject, scope: 'project' as const } : { scope: 'workspace' as const }),
-      revision: 1, state: 'proposed', text: factText.trim(), sources: test.steps.map((s) => s.source), provenance,
+      revision: 1, state: 'proposed', text: factText.trim(), sources: fullTest.steps.map((s) => s.source), provenance,
       ...(trimmedPersona ? { userPersona: trimmedPersona } : {}),
       ...(factIntentLayer ? { intentLayer: factIntentLayer } : {}),
       ...(parsedFlows.length ? { flows: parsedFlows } : {}),
@@ -221,14 +377,15 @@
   async function pin(fact: Memory) {
     const test = latestTests.find((item) => item.id === pinTest);
     if (!test) return;
-    if (test.memoryRevisions.some((pin) => pin.id === fact.id && pin.revision === fact.revision)) {
+    const fullTest = hasSteps(test) ? test : await api.getTestVersion(activeWorkspaceId, test.projectId, test.id, test.revision);
+    if (fullTest.memoryRevisions.some((pin) => pin.id === fact.id && pin.revision === fact.revision)) {
       message = 'This Test already pins the approved revision.'; return;
     }
-    const pins = [...test.memoryRevisions.filter((pin) => pin.id !== fact.id), { id: fact.id, revision: fact.revision }];
-    const bytes = new TextEncoder().encode(JSON.stringify({ previous: test.contextDigest, memoryRevisions: pins }));
+    const pins = [...fullTest.memoryRevisions.filter((pin) => pin.id !== fact.id), { id: fact.id, revision: fact.revision }];
+    const bytes = new TextEncoder().encode(JSON.stringify({ previous: fullTest.contextDigest, memoryRevisions: pins }));
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     const contextDigest = [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
-    const saved = await api.saveTestRevision({ ...test, revision: test.revision + 1, memoryRevisions: pins, contextDigest });
+    const saved = await api.saveTestRevision({ ...fullTest, revision: fullTest.revision + 1, memoryRevisions: pins, contextDigest });
     await reload(); message = 'Saved ' + saved.name + ' revision ' + saved.revision + ' with this Memory.';
   }
 </script>
@@ -258,10 +415,20 @@
           <p>{head.state === 'proposed' ? 'Needs review' : head.state === 'approved' ? 'Approved' : head.state === 'archived' ? 'Archived' : 'Superseded'} · revision {head.revision}</p>
           {#if head.provenance}
             {@const matchingTests = tests.filter((t) => t.id === head.provenance?.testId && t.revision === head.provenance?.testRevision)}
-            {@const provProject = head.projectId ?? (head.provenance.runId ? runs.find((r) => r.runId === head.provenance?.runId)?.projectId ?? null : null) ?? (matchingTests.length === 1 ? matchingTests[0]!.projectId : null)}
+            {@const provProject = resolveProvProject(head, matchingTests)}
             {@const source = provProject ? matchingTests.find((test) => test.projectId === provProject) : undefined}
-            <details><summary>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</summary>
-              {#if source}<p>{source.name}</p><ol>{#each source.steps as step}<li>{step.label}</li>{/each}</ol>{/if}
+            <details ontoggle={(e) => { if (e.currentTarget.open && source) void ensureFullTest(source); }}><summary>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</summary>
+              {#if source}
+                {@const detailState = fullTestState(source)}
+                <p>{source.name}</p>
+                {#if detailState?.status === 'loading'}
+                  <p role="status" class="muted">Loading Test steps…</p>
+                {:else if detailState?.status === 'error'}
+                  <p role="alert">{detailState.detail} <button type="button" onclick={() => void ensureFullTest(source, true)}>Retry</button></p>
+                {:else if detailState?.status === 'ready'}
+                  <ol>{#each detailState.test.steps as step}<li>{step.label}</li>{/each}</ol>
+                {/if}
+              {/if}
             </details>
             {#if head.provenance.runId}<a href={runHref(head.provenance.runId)} onclick={follow}>Source Run {head.provenance.runId}</a>{/if}
           {:else if head.sources.length}
@@ -285,14 +452,21 @@
               <button type="button" onclick={() => { correcting = null; }}>Cancel correction</button>
             </form>
           {/if}
-          <details><summary>Revision history ({record.history.length})</summary>
-            <ol>{#each record.history as revision}
-              <li>Revision {revision.revision} · {revision.state} · {revision.text}
-                {#each runs.filter((run) => run.suppliedMemory?.some((m) => m.id === head.id && m.revision === revision.revision)) as run}
-                  <a href={runHref(run.runId)} onclick={follow}>Supplied to Run {run.runId}</a>
-                {/each}
-              </li>
-            {/each}</ol>
+          <details ontoggle={(e) => onHistoryToggle(head, e.currentTarget.open)}><summary>Revision history ({record.history.length})</summary>
+            {#if openHistories[head.id]}
+              {@const runState = historyRunsState(head)}
+              {#if runState.loading}<p role="status" class="muted">Loading Run history…</p>{/if}
+              {#each runState.errors as err (err.projectId)}
+                <p role="alert">{err.detail} <button type="button" onclick={() => void ensureProjectRuns(err.projectId, true)}>Retry</button></p>
+              {/each}
+              <ol>{#each record.history as revision}
+                <li>Revision {revision.revision} · {revision.state} · {revision.text}
+                  {#each runState.runs.filter((run) => run.suppliedMemory?.some((m) => m.id === head.id && m.revision === revision.revision)) as run}
+                    <a href={runHref(run.runId)} onclick={follow}>Supplied to Run {run.runId}</a>
+                  {/each}
+                </li>
+              {/each}</ol>
+            {/if}
           </details>
         </article>
       {/each}
@@ -336,7 +510,7 @@
                   <h4>{head.text}</h4>
                   {#if head.provenance}
                     {@const matchingTests = tests.filter((t) => t.id === head.provenance?.testId && t.revision === head.provenance?.testRevision)}
-                    {@const provProject = head.projectId ?? (head.provenance.runId ? runs.find((r) => r.runId === head.provenance?.runId)?.projectId ?? null : null) ?? (matchingTests.length === 1 ? matchingTests[0]!.projectId : null)}
+                    {@const provProject = resolveProvProject(head, matchingTests)}
                     <div class="provenance-links">
                       {#if provProject}
                         <a href={workspaceHref(activeWorkspaceId, provProject, head.provenance.testId)} onclick={follow}>Source Test {head.provenance.testId} · revision {head.provenance.testRevision}</a>
@@ -377,14 +551,21 @@
                       </div>
                     </form>
                   {/if}
-                  <details><summary>Revision history ({record.history.length})</summary>
-                    <ol>{#each record.history as revision}
-                      <li>Revision {revision.revision} · {revision.state} · {revision.text}
-                        {#each runs.filter((run) => run.suppliedMemory?.some((m) => m.id === head.id && m.revision === revision.revision)) as run}
-                          <a href={runHref(run.runId)} onclick={follow}>Supplied to Run {run.runId}</a>
-                        {/each}
-                      </li>
-                    {/each}</ol>
+                  <details ontoggle={(e) => onHistoryToggle(head, e.currentTarget.open)}><summary>Revision history ({record.history.length})</summary>
+                    {#if openHistories[head.id]}
+                      {@const runState = historyRunsState(head)}
+                      {#if runState.loading}<p role="status" class="muted">Loading Run history…</p>{/if}
+                      {#each runState.errors as err (err.projectId)}
+                        <p role="alert">{err.detail} <button type="button" onclick={() => void ensureProjectRuns(err.projectId, true)}>Retry</button></p>
+                      {/each}
+                      <ol>{#each record.history as revision}
+                        <li>Revision {revision.revision} · {revision.state} · {revision.text}
+                          {#each runState.runs.filter((run) => run.suppliedMemory?.some((m) => m.id === head.id && m.revision === revision.revision)) as run}
+                            <a href={runHref(run.runId)} onclick={follow}>Supplied to Run {run.runId}</a>
+                          {/each}
+                        </li>
+                      {/each}</ol>
+                    {/if}
                   </details>
                 </td>
                 <td class="flows-cell" data-label="Flows">
@@ -441,15 +622,21 @@
       </label>
       <label>Flows <input type="text" bind:value={factFlows} placeholder="Optional: comma-separated flow or Test names" /></label>
       <label>Source Test
-        <select bind:value={sourceTest} onchange={() => { sourceRun = ''; }} required>
+        <select bind:value={sourceTest} onchange={(e) => onSourceTestChange(e.currentTarget.value)} required>
           <option value="">Choose a saved Test revision</option>
           {#each tests as test}<option value={testKey(test)}>{project ? test.name : `${projectName(test.projectId)} · ${test.name}`} · revision {test.revision}</option>{/each}
         </select>
       </label>
-      {#if matchingRuns.length}
-        <label>Source Run <select bind:value={sourceRun}><option value="">Test only</option>
-          {#each matchingRuns as run}<option value={run.runId}>{run.runId} · {run.state}</option>{/each}
-        </select></label>
+      {#if selected}
+        {#if selectedRunsEntry?.status === 'loading'}
+          <p role="status" class="muted">Loading Source Runs…</p>
+        {:else if selectedRunsEntry?.status === 'error'}
+          <p role="alert">{selectedRunsEntry.detail} <button type="button" onclick={() => void ensureProjectRuns(selected.projectId, true)}>Retry</button></p>
+        {:else if matchingRuns.length}
+          <label>Source Run <select bind:value={sourceRun}><option value="">Test only</option>
+            {#each matchingRuns as run}<option value={run.runId}>{run.runId} · {run.state}</option>{/each}
+          </select></label>
+        {/if}
       {/if}
       <button type="submit" disabled={busy || !selected || !factText.trim() || (!project && targetScope === 'project' && !targetProjectId)}>Propose fact</button>
     </form>

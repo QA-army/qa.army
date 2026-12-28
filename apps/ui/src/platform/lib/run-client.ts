@@ -1,7 +1,6 @@
 // run-page's RunClient, backed by our /v1/x/ routes (run-page contract, "UI client").
 // The run page asks this for evidence; anything Maestro does not produce is refused plainly.
 import type { BrowserMetrics, RunAppMapView, RunClient, RunScreengraph, RunScreenshot } from "../../run-page/run/model.ts";
-import { readRunAppMap, readScreengraph } from "../../run-page/run/screengraph-layout.ts";
 import { ApiError, getAppMap, getConsole, getEvidence, getRecording, getScreengraph } from "./api.ts";
 
 const NO_METRICS: BrowserMetrics = Object.freeze({ creditsUsed: null, browserTimeCreditsUsed: null, proxyDataCreditsUsed: null });
@@ -55,6 +54,7 @@ async function loadScreengraph(runId: string): Promise<RunScreengraph | null> {
   if (computed && recorded && /^[0-9a-f]{64}$/.test(recorded) && computed !== recorded) {
     throw new Error("This screengraph does not match its recorded SHA-256.");
   }
+  const { readScreengraph } = await import("../../run-page/run/screengraph-layout.ts");
   // A damaged graph shows as none, never as half a graph.
   return readScreengraph(new TextDecoder().decode(file.bytes));
 }
@@ -67,6 +67,7 @@ async function loadAppMap(runId: string): Promise<RunAppMapView | null> {
     if (isNone(error, NO_APP_MAP)) return null;
     throw error;
   }
+  const { readRunAppMap } = await import("../../run-page/run/screengraph-layout.ts");
   const view = readRunAppMap(body);
   if (!view) throw new ApiError(200, "The app map came back in an unexpected shape.", "bad_response");
   return view;

@@ -63,59 +63,120 @@
   let loadedRun: string | null = null;
   let loadedClient: RunClient | null = null;
   let loadedMode: RunClient['accessMode'];
+  let loadedReadable = false;
+  let loadedRetry = 0;
+  let scopeGen = 0;
+  let activeRequests = 0;
+  let currentIds: string[] = [];
+  const inFlight = new Set<string>();
+  const failedById = new Map<string, ScreenshotLoadFailure>();
   const cached = new Map<string, { screenshot: RunScreenshot; url: string }>();
   const release = () => { for (const item of cached.values()) URL.revokeObjectURL(item.url); cached.clear(); };
-  onDestroy(release);
+  const syncGalleryState = () => {
+    images = currentIds.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+    loadFailures = currentIds.flatMap(evidenceId => failedById.has(evidenceId) ? [failedById.get(evidenceId)!] : []);
+  };
+  onDestroy(() => {
+    scopeGen += 1;
+    activeRequests = 0;
+    inFlight.clear();
+    failedById.clear();
+    release();
+  });
   // Parent receipt/title refreshes must not retry failed or pending evidence.
   // Only explicit evidence, authority or retry changes start another request.
   let screenshotClient = $derived(runs);
-  let screenshotRequest = $derived(JSON.stringify({ runId, evidenceKey, retry, terminal, accessMode: runs.accessMode }));
+  let screenshotRequest = $derived(JSON.stringify({ runId, evidenceKey, retry, readable: runs.accessMode !== 'history-only' || terminal, accessMode: runs.accessMode }));
   $effect(() => {
     const client = screenshotClient;
-    const { runId: id, evidenceKey: key, terminal: final } = JSON.parse(screenshotRequest) as { runId: string; evidenceKey: string; terminal: boolean };
-    const readable = client.accessMode !== 'history-only' || final;
+    const { runId: id, evidenceKey: key, retry: retryCount, readable } = JSON.parse(screenshotRequest) as { runId: string; evidenceKey: string; retry: number; readable: boolean };
     const ids = key ? key.split(':') : [];
-    let active = true;
-    if (loadedRun !== id || loadedClient !== client || loadedMode !== client.accessMode || !readable) { release(); loadedRun = id; loadedClient = client; loadedMode = client.accessMode; images = []; loadFailures = []; }
-    for (const [evidenceId, item] of cached) if (!ids.includes(evidenceId)) {
+    const idSet = new Set(ids);
+    currentIds = ids;
+
+    const hardReset = loadedRun !== id || loadedClient !== client || loadedMode !== client.accessMode || !readable;
+    const retryReset = loadedRetry !== retryCount;
+    const becameReadable = readable && !loadedReadable;
+    if (hardReset || retryReset || becameReadable) {
+      scopeGen += 1;
+      activeRequests = 0;
+      inFlight.clear();
+      failedById.clear();
+      loadedRun = id;
+      loadedClient = client;
+      loadedMode = client.accessMode;
+      loadedReadable = readable;
+      loadedRetry = retryCount;
+      if (hardReset) release();
+      failure = null;
+      loading = false;
+      untrack(() => { syncGalleryState(); });
+    }
+
+    for (const [evidenceId, item] of cached) if (!idSet.has(evidenceId)) {
       URL.revokeObjectURL(item.url);
       cached.delete(evidenceId);
     }
-    loadFailures = [];
-    failure = null; loading = false;
-    if (ids.some(evidenceId => !cached.has(evidenceId)) && readable) {
+    for (const evidenceId of failedById.keys()) if (!idSet.has(evidenceId)) {
+      failedById.delete(evidenceId);
+    }
+
+    const missing = readable ? ids.filter(evidenceId => !cached.has(evidenceId) && !inFlight.has(evidenceId) && !failedById.has(evidenceId)) : [];
+    if (missing.length > 0) {
+      const gen = scopeGen;
+      for (const evidenceId of missing) inFlight.add(evidenceId);
+      activeRequests += 1;
       loading = true;
-      void client.loadScreenshots(id, ids.filter(evidenceId => !cached.has(evidenceId))).then(result => {
-        if (!active) return;
+      void client.loadScreenshots(id, missing).then(result => {
+        if (gen !== scopeGen) return;
         const gallery: RunScreenshotGallery = Array.isArray(result) ? { screenshots: result as readonly RunScreenshot[], failures: [] } : result as RunScreenshotGallery;
-        const failures = [...gallery.failures];
+        const activeIdSet = new Set(currentIds);
         let galleryBytes = [...cached.values()].reduce((total, item) => total + item.screenshot.bytes.byteLength, 0);
         for (const screenshot of gallery.screenshots) {
           const evidenceId = screenshot.evidence.evidenceId;
-          if (cached.has(evidenceId)) continue;
+          if (!activeIdSet.has(evidenceId) || cached.has(evidenceId)) continue;
           if (galleryBytes + screenshot.bytes.byteLength > maximumScreenshotGalleryBytes) {
-            failures.push({ evidenceId, message: 'The screenshot exceeds the gallery size limit.' });
+            failedById.set(evidenceId, { evidenceId, message: 'The screenshot exceeds the gallery size limit.' });
             continue;
           }
           galleryBytes += screenshot.bytes.byteLength;
           const url = URL.createObjectURL(new Blob([screenshot.bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
-          cached.set(screenshot.evidence.evidenceId, { screenshot, url });
+          cached.set(evidenceId, { screenshot, url });
+          failedById.delete(evidenceId);
         }
-        loadFailures = failures;
-        images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+        for (const item of gallery.failures) {
+          if (activeIdSet.has(item.evidenceId) && !cached.has(item.evidenceId)) {
+            failedById.set(item.evidenceId, item);
+          }
+        }
+        if (currentIds.every(evidenceId => cached.has(evidenceId))) {
+          failure = null;
+        }
+        syncGalleryState();
       }).catch(error => {
-        if (!active) return;
+        if (gen !== scopeGen) return;
         if (isAuthFailure(error)) {
+          scopeGen += 1;
+          activeRequests = 0;
+          inFlight.clear();
+          failedById.clear();
           release();
           images = [];
+          loadFailures = [];
+          loading = false;
         } else {
-          images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []);
+          syncGalleryState();
         }
         failure = error instanceof Error ? error.message : 'Run screenshots are unavailable.';
-      })
-        .finally(() => { if (active) loading = false; });
-    } else untrack(() => { images = ids.flatMap(evidenceId => cached.has(evidenceId) ? [cached.get(evidenceId)!] : []); });
-    return () => { active = false; };
+      }).finally(() => {
+        if (gen !== scopeGen) return;
+        for (const evidenceId of missing) inFlight.delete(evidenceId);
+        activeRequests = Math.max(0, activeRequests - 1);
+        loading = activeRequests > 0;
+      });
+    } else {
+      untrack(() => { syncGalleryState(); });
+    }
   });
 </script>
 {#snippet content()}
@@ -184,31 +245,34 @@
   .is-graph img { display: block; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: #0b0b0e; }
   .screen-node-heading { display: flex; justify-content: space-between; gap: 8px; padding-bottom: 8px; font: 11px var(--font-mono); }
   .screen-node-title { font-size: 12px; line-height: 1.5; }
-  .run-evidence-disclosure h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 4px 0; font: 700 11px var(--font-mono); text-transform: uppercase; }
-  .run-evidence-content:not(.is-graph) { padding: 0 0 4px; }
-  .run-evidence-content:not(.is-graph) .run-evidence-gallery { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-items: stretch; }
+  .run-evidence-disclosure h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 12px 0 8px; font: 700 11px var(--font-mono); text-transform: uppercase; }
+  .run-evidence-content:not(.is-graph) { padding: 0 0 12px; }
+  .run-evidence-content:not(.is-graph) .run-evidence-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: stretch; }
   .run-evidence-content:not(.is-graph) li { display: flex; min-width: 0; }
   .run-evidence-content:not(.is-graph) figure { display: flex; flex-direction: column; width: 100%; margin: 0; border: 1px solid var(--line-soft); background: var(--surface); }
-  .run-evidence-content:not(.is-graph) a { order: 1; display: block; background: var(--paper-soft); }
-  .run-evidence-content:not(.is-graph) img { display: block; width: 100%; max-height: 56px; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: var(--paper-soft); }
-  .screenshot-placeholder { display: grid; place-items: center; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); background: var(--paper-soft); color: var(--muted); overflow: hidden; }
+  .run-evidence-content:not(.is-graph) figure > a { order: 1; display: block; background: var(--paper-soft); }
+  .run-evidence-content:not(.is-graph) img { display: block; width: 100%; max-height: 200px; height: auto; aspect-ratio: var(--screenshot-aspect); object-fit: contain; background: var(--paper-soft); }
+  .screenshot-placeholder { position: relative; display: grid; place-items: center; width: 100%; max-height: none; height: auto; aspect-ratio: var(--screenshot-aspect); background: var(--paper-soft); color: var(--muted); overflow: hidden; }
   .screenshot-placeholder.viewport-unreported { min-height: 120px; }
-  .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, var(--paper-soft) 30%, var(--surface) 50%, var(--paper-soft) 70%); background-size: 200% 100%; animation: screenshot-shimmer 1.6s ease-in-out infinite; }
+  .screenshot-placeholder.is-waiting::before { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 25%, var(--surface) 50%, transparent 75%); transform: translateX(-100%); animation: screenshot-shimmer 1.6s ease-in-out infinite; will-change: transform; pointer-events: none; }
   .is-graph .screenshot-placeholder { background: #0b0b0e; }
-  .is-graph .screenshot-placeholder.is-waiting { background: linear-gradient(100deg, #0b0b0e 30%, #22232a 50%, #0b0b0e 70%); background-size: 200% 100%; }
+  .is-graph .screenshot-placeholder.is-waiting::before { background: linear-gradient(100deg, transparent 25%, #22232a 50%, transparent 75%); }
   .screenshot-placeholder svg { position: relative; z-index: 1; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: square; stroke-linejoin: miter; }
-  @keyframes screenshot-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
-  @media (prefers-reduced-motion: reduce) { .screenshot-placeholder.is-waiting { animation: none; } }
-  .run-evidence-content:not(.is-graph) figcaption { order: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-height: 18px; padding: 2px 6px 0; }
-  .run-evidence-content:not(.is-graph) figcaption strong { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; font-weight: 600; }
-  .run-evidence-content:not(.is-graph) figcaption span { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }
+  @keyframes screenshot-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  @media (prefers-reduced-motion: reduce) { .screenshot-placeholder.is-waiting::before { display: none; animation: none; } }
+  .run-evidence-content:not(.is-graph) figcaption { order: 2; display: flex; flex-direction: column; align-items: stretch; gap: 2px; text-align: left; padding: 8px 8px 0; border-top: 1px solid var(--line-soft); }
+  .run-evidence-content:not(.is-graph) figcaption strong { overflow-wrap: anywhere; font-size: 12px; font-weight: 600; line-height: 1.35; }
+  .run-evidence-content:not(.is-graph) figcaption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }
   .screenshot-actions button { padding: 6px 10px; color: var(--text); background: var(--surface-raised); font-size: 12px; }
   .screenshot-actions { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
-  .run-evidence-content:not(.is-graph) .screenshot-actions { order: 3; margin-top: auto; padding: 1px 6px 4px; }
+  .run-evidence-content:not(.is-graph) .screenshot-actions { order: 3; justify-content: space-between; margin-top: auto; padding: 4px 8px; }
   .screenshot-actions a { padding: 6px 10px; border: 1px solid var(--line-soft); border-radius: 0; color: var(--text); font-size: 12px; text-decoration: none; }
-  .run-evidence-content:not(.is-graph) .screenshot-actions a { padding: 0; border: 0; background: transparent; color: var(--muted); font: 600 11px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+  .run-evidence-content:not(.is-graph) .screenshot-actions a { display: inline-flex; align-items: center; min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--muted); font: 600 11px var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
   .screenshot-actions a:hover { border-color: var(--accent-strong); color: var(--text); }
   .screenshot-actions a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
-  @container run-summary (max-width: 420px) { .run-evidence-content:not(.is-graph) .run-evidence-gallery { grid-template-columns: 1fr; } }
-  @media (max-width: 900px) { .screenshot-actions a { min-height: 44px; display: inline-flex; align-items: center; } }
+  @media (max-width: 900px) {
+    .screenshot-actions a { min-height: 44px; display: inline-flex; align-items: center; }
+    .run-evidence-content:not(.is-graph) .screenshot-actions a { min-height: 32px; }
+    .run-evidence-content:not(.is-graph) .screenshot-actions { padding: 0 8px; }
+  }
 </style>

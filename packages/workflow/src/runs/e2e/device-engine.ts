@@ -17,16 +17,18 @@ import { buildContains, type CommitGraph, type Containment, type Outcome, Proven
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunBuildPin, type RunJob, type WebPlanCapturePolicy } from '../engine.ts';
 import type { EvidenceStore } from '../evidence.ts';
+import { startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../live-frame.ts';
 import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
-import { DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
-import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
+import { CHECK_APIS, DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
+import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, readLiveActivity, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
-import { readJudgedFrames, withJudgedFrames } from './judged.ts';
+import { readJudgedFrames, readSettledChecks, type SettledCheck, withJudgedFrames } from './judged.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
 import { scrubSecrets, scrubText, secretPatterns } from './substeps.ts';
 import { readWatches, withWatches } from './watch.ts';
 import { DEFAULT_GRACE_MS, LEASING, resolveTest, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
+import { withModelTier } from './model-tier.ts';
 
 /** What answered the app for a phone on the public network (Device Farm's): never TEST, which it can't reach. */
 export const PUBLIC_NETWORK_BACKEND = "Device Farm's public network, no TEST";
@@ -142,6 +144,36 @@ export function foldSettleRetries(rows: readonly ParsedStep[]): ParsedStep[] {
     const previous = out.at(-1);
     if (previous && isSettleRetry(previous, row)) out[out.length - 1] = settledRow(previous, row);
     else out.push(row);
+  }
+  return out;
+}
+
+/**
+ * A check's rows as one, with the verdict it ended on. The generic test may ask again after a judge did not pass a
+ * check (the arbiter, then a second look, which is no e2e step), and e2e reports every judgment as a step. Without
+ * this, a check that passed in the end leaves a failed row. Applied after foldSettleRetries.
+ */
+export function withSettledChecks(rows: readonly ParsedStep[], checks: readonly SettledCheck[], toReportPath: (file: string) => string): ParsedStep[] {
+  const out = [...rows];
+  for (const c of checks) {
+    const of = out.flatMap((row, i) => {
+      const at = Date.parse(row.startedAt);
+      return row.api && CHECK_APIS.has(row.api) && sameWords(row.label, c.check) && at >= c.fromMs && at <= c.toMs ? [i] : [];
+    });
+    if (of.length === 0) continue;
+    const row = of.map((i) => out[i]!).reduce(settledRow);
+    const activities = (row.activities ?? []).filter((a) => a.kind !== 'assertion' || c.verdict !== 'holds' || a.status === 'PASSED');
+    out[of[0]!] = {
+      ...row,
+      status: c.verdict === 'holds' ? 'passed' : row.status,
+      error: c.verdict === 'holds' ? null : (c.reason ?? row.error),
+      activities,
+      ...(c.verdict === 'inconclusive' ? { unsettled: true as const } : {}),
+      ...(c.decidedOn
+        ? { judgedScreenshot: toReportPath(c.decidedOn.file), screenshots: [...(row.judgedScreenshot ? [row.judgedScreenshot] : []), ...row.screenshots] }
+        : {}),
+    };
+    for (const i of of.slice(1).reverse()) out.splice(i, 1);
   }
   return out;
 }
@@ -408,6 +440,11 @@ function maxCapturePolicy(a: WebPlanCapturePolicy, b: WebPlanCapturePolicy): Web
  * Resolves the strictest video/live-view privacy policy across all segments of a RunJob
  * (preserving `ENTIRE_ATTEMPT_NO_VIDEO` and `SANITIZED_FULL_CHROME` across combined runs).
  */
+/** Whether a Run under this capture policy publishes no Live View. Only a Run with no video hides it. */
+export function liveViewHiddenFor(capturePolicy: string | undefined): boolean {
+  return capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
+}
+
 export function resolveEffectiveCapturePolicy(job: RunJob): WebPlanCapturePolicy {
   let policy: WebPlanCapturePolicy = 'STANDARD';
   for (const explicit of [
@@ -531,7 +568,7 @@ export class E2eDeviceEngine implements Engine {
         modelPreflight({
           mobileDir: mobile,
           // No session env yet: nothing is prepared, and doctor skips the device check for a device provider.
-          env: { ...this.#o.farm.scrubEnv({ ...process.env, ...this.#o.env }), E2E_OUTPUT: outDir },
+          env: { ...withModelTier(this.#o.farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId), E2E_OUTPUT: outDir },
           signal: context.signal,
           timeoutMs: this.#o.preflightMs ?? 60_000,
           graceMs: this.#o.graceMs ?? DEFAULT_GRACE_MS,
@@ -585,7 +622,9 @@ export class E2eDeviceEngine implements Engine {
       throw new EngineError('MODEL_PREFLIGHT_FAILED', `The model check before the lease failed (${preflight.code}): ${preflight.message}`, { stage: 'setup', retryable: true });
     }
     const capturePolicy = resolveEffectiveCapturePolicy(job);
-    const hideLiveView = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO' || capturePolicy === 'SANITIZED_FULL_CHROME';
+    // Live View shows what the recording keeps: only a Run with no video at all (a sign-in link step) hides it.
+    // A sign-in or sign-up step keeps its recording (passwords render masked), so it keeps Live View too.
+    const hideLiveView = liveViewHiddenFor(capturePolicy);
     const disableVideo = capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const session = await farm.prepare(job, build);
     if (!hideLiveView) {
@@ -610,9 +649,9 @@ export class E2eDeviceEngine implements Engine {
     });
 
     /** The farm's own evidence for an attempt, and its word on the phone, which the run records in place of the asked one. */
-    const collect = async (videoUrl: string | null) => {
+    const collect = async (videoUrl: string | null, signal: AbortSignal = context.signal) => {
       if (disableVideo) return;
-      const used = await farm.collect(job, { videoUrl, signal: context.signal, record: context.record });
+      const used = await farm.collect(job, { videoUrl, signal, record: context.record });
       if (!used) return;
       device = used;
       await context.record?.({ input: { device: { provider: used.provider, name: used.name, os: used.os, kind: used.kind } } });
@@ -642,7 +681,7 @@ export class E2eDeviceEngine implements Engine {
       const executedSteps = plan ? resolveExecutedPlanSteps(plan) : undefined;
       const planned = plan && executedSteps ? withWatches(plainLanguageRows(record.steps, executedSteps), await readWatches(outDir), artifact) : record.steps;
       const judged = withJudgedFrames(planned, await readJudgedFrames(outDir), artifact);
-      const rows = plan ? foldExploreAsserts(foldSettleRetries(judged)) : judged;
+      const rows = plan ? withSettledChecks(foldExploreAsserts(foldSettleRetries(judged)), (await readSettledChecks(outDir)).map((c) => ({ ...c, reason: c.reason && scrubText(c.reason, ledgerPatterns) })), artifact) : judged;
       return keepE2eEvidence(this.#o.evidence, job, {
         reportDir,
         flow,
@@ -672,10 +711,24 @@ export class E2eDeviceEngine implements Engine {
       new Set([...record.steps.flatMap((step) => step.screenshots), ...record.attemptScreenshots, ...record.attemptLogs].map((path) => join(outDir, 'results', path)));
     /** An attempt's evidence: its steps with their screenshots, e2e's own files, and the device session's video. */
     const keep = async (outDir: string, record: AttemptRecord, noVerdict = false) => {
-      const stored = await keepSteps(outDir, record, noVerdict);
-      await collect(record.videoUrl);
-      await noteVideo();
-      return stored;
+      // The replay is converted while the screenshots upload; neither needs the other.
+      // Both branches are always awaited to completion/cleanup (via allSettled) before any error propagates.
+      const collectAbort = new AbortController();
+      const forwardAbort = () => collectAbort.abort(context.signal.reason);
+      if (context.signal.aborted) forwardAbort();
+      else context.signal.addEventListener('abort', forwardAbort, { once: true });
+      try {
+        const stepsPromise = keepSteps(outDir, record, noVerdict);
+        stepsPromise.catch(() => collectAbort.abort());
+        const collectPromise = collect(record.videoUrl, collectAbort.signal);
+        const [stepsResult, collectResult] = await Promise.allSettled([stepsPromise, collectPromise]);
+        if (stepsResult.status === 'rejected') throw stepsResult.reason;
+        if (collectResult.status === 'rejected') throw collectResult.reason;
+        await noteVideo();
+        return stepsResult.value;
+      } finally {
+        context.signal.removeEventListener('abort', forwardAbort);
+      }
     };
     const e2eCache = this.#o.e2eCache;
     const cacheTestKey = plan ? plan.key : job.testId;
@@ -756,13 +809,22 @@ export class E2eDeviceEngine implements Engine {
             teamId: job.teamId,
             runId: job.runId,
             attempt: context.attempt ?? 1,
+            expectFrames: job.platform === 'web',
+          });
+      const activityPublisher = hideLiveView
+        ? { stop: async () => {} }
+        : startLiveActivityPublisher({
+            read: () => readLiveActivity(outDir, secrets),
+            evidence: this.#o.evidence,
+            teamId: job.teamId,
+            runId: job.runId,
           });
       let exit: number;
       try {
         exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
           cwd: mobile,
           env: {
-            ...farm.scrubEnv({ ...process.env, ...this.#o.env }),
+            ...withModelTier(farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId),
             // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off', or ENTIRE_ATTEMPT_NO_VIDEO applies.
             QAARMY_VIDEO: disableVideo ? 'off' : 'on',
             ...session.env,
@@ -792,7 +854,7 @@ export class E2eDeviceEngine implements Engine {
           },
         });
       } finally {
-        await liveForwarder.stop().catch(() => {});
+        await Promise.all([liveForwarder.stop().catch(() => {}), activityPublisher.stop()]);
       }
       if (context.signal.aborted) throw new EngineError('CANCELLED', 'The run was cancelled', { stage: 'execute' });
       // The watchdog interrupted a child that had stopped making progress: the run's failure, retried.

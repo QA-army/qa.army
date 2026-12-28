@@ -24,6 +24,7 @@
     RunScreengraphScreen,
   } from './model';
   import {
+    CULL_LIMIT,
     DESKTOP_LAYOUT_DIMS,
     EDGE_DASH,
     EDGE_DOT,
@@ -33,7 +34,9 @@
     basisWords,
     compactSubset,
     coverageWords,
+    cullGraph,
     drawnIdOf,
+    edgeCurves,
     edgeId,
     endWords,
     eventForMove,
@@ -47,9 +50,12 @@
     nextScreen,
     noScreensWords,
     notPlacedWhy,
+    sameRect,
     screenOfStep,
     screenWords,
     viewBoxOf,
+    visibleRect,
+    type Rect,
   } from './screengraph-layout';
   import {
     AREA_COLORS,
@@ -188,6 +194,8 @@
   let layout = $derived(!drawable || !renderGraph ? null : view ? layoutAppMap(view.map, activeDims) : layoutRunGraph(renderGraph, activeDims));
   let nodeW = $derived(layout?.nodeWidth ?? activeDims.nodeWidth);
   let nodeH = $derived(layout?.nodeHeight ?? activeDims.nodeHeight);
+  let nodeById = $derived(new Map((layout?.nodes ?? []).map(node => [node.id, node])));
+  let curves = $derived(layout ? edgeCurves(layout) : []);
   let lit = $derived(view && layout && renderGraph ? highlightRun(layout, view, renderGraph) : null);
 
   let nodes = $derived.by(() => {
@@ -310,13 +318,17 @@
   }
 
   // --- Sizes, Interactive Zoom, Pan, and Node Drag ---
+  let compactWidth = $state(0);
   let compactHeight = $state(0);
   let stageWidth = $state(0);
   let stageHeight = $state(0);
   let fit = $state(true);
   let userZoom = $state(1);
   let pan = $state({ x: 0, y: 0 });
-  let nodeOffsets = $state<Record<string, { dx: number; dy: number }>>({});
+  /** How far each canvas is scrolled: the compact pane by hand, the stage when focus lands on a screen off to the side. */
+  let compactScroll = $state.raw({ x: 0, y: 0 });
+  let stageScroll = $state.raw({ x: 0, y: 0 });
+  let nodeOffsets = $state.raw<Record<string, { dx: number; dy: number }>>({});
   let draggingNode = $state<{ id: string; startX: number; startY: number; origDx: number; origDy: number; moved: boolean } | null>(null);
   let panning = $state<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
@@ -336,6 +348,22 @@
     if (mode === 'compact') return base;
     return Math.max(0.2, Math.min(1.65, base * userZoom));
   }
+
+  /** Where the stage puts the box's top left: centred, then panned. */
+  function stageOrigin(box: { width: number }, scale: number) {
+    return { x: pan.x + Math.max(12, (stageWidth - box.width * scale) / 2), y: pan.y + 16 };
+  }
+
+  function trackScroll(set: (at: { x: number; y: number }) => void) {
+    return (element: HTMLElement) => {
+      const read = () => set({ x: element.scrollLeft, y: element.scrollTop });
+      read();
+      element.addEventListener('scroll', read, { passive: true });
+      return () => element.removeEventListener('scroll', read);
+    };
+  }
+  const trackCompactScroll = trackScroll(at => { compactScroll = at; });
+  const trackStageScroll = trackScroll(at => { stageScroll = at; });
 
   function nodePos(node: { id: string; x: number; y: number }, mode: Mode) {
     if (mode === 'compact') return { x: node.x, y: node.y };
@@ -438,6 +466,17 @@
 
     const endFrom = renderGraph?.end ? drawnIdOf(view, renderGraph.end.from) : null;
 
+    /** The step kinds of the moves into each screen: the run's first, then the map's. */
+    const kindsInto = new Map<string, Set<StepKind>>();
+    const addInto = (id: string | null, move: RunScreengraphMove['move']) => {
+      if (id === null) return;
+      const held = kindsInto.get(id);
+      if (held) held.add(moveKindToStepKind(move));
+      else kindsInto.set(id, new Set([moveKindToStepKind(move)]));
+    };
+    for (const m of renderGraph?.moves ?? []) addInto(drawnIdOf(view, m.to), m.move);
+    for (const m of view?.map.moves ?? []) addInto(m.to, m.move);
+
     for (const node of layout.nodes) {
       const info = nodes.get(node.id);
       if (!info) continue;
@@ -490,12 +529,7 @@
       }
       stepNums.sort((a, b) => a - b);
 
-      for (const m of renderGraph?.moves ?? []) {
-        if (drawnIdOf(view, m.to) === node.id) pushKind(moveKindToStepKind(m.move));
-      }
-      for (const m of view?.map.moves ?? []) {
-        if (m.to === node.id) pushKind(moveKindToStepKind(m.move));
-      }
+      for (const kind of kindsInto.get(node.id) ?? []) pushKind(kind);
       if (info.stays > 0) pushKind('ASSERT');
 
       if (info.own.length > 0 && outcome === 'UNEXECUTED') {
@@ -1007,10 +1041,28 @@
       }).catch(() => { for (const id of ids) asked.delete(`${owner}/${id}`); });
     }
   }
+  /** The screens on show: the compact view asks for this run's, the stage for all of them. */
+  let lastWanted = new Set<NodeInfo>();
+  let wanted = $derived.by(() => {
+    const out = new Set<NodeInfo>();
+    for (const node of compactDrawn.nodes) {
+      const info = nodes.get(node.id);
+      if (info && info.own.length > 0) out.add(info);
+    }
+    if (expanded) {
+      for (const node of stageDrawn.nodes) {
+        const info = nodes.get(node.id);
+        if (info) out.add(info);
+      }
+    }
+    // The same set while the same screens show, so a screenshot that failed to load isn't asked for again on every update.
+    if (out.size === lastWanted.size && [...out].every(info => lastWanted.has(info))) return lastWanted;
+    return (lastWanted = out);
+  });
   $effect(() => {
     const surface = deviceSurface;
-    const own = [...nodes.values()].flatMap(info => {
-      if (!(info.own.length > 0 || expanded) || !info.shot) return [];
+    const own = [...wanted].flatMap(info => {
+      if (!info.shot) return [];
       const base = info.shot;
       return surface === 'mobile' ? [base, { runId: base.runId, shot: `${base.shot}--mobile` }] : [base];
     });
@@ -1070,6 +1122,43 @@
     if (ok(playing?.screen)) return playing.screen;
     return layout?.nodes.find(node => ok(node.id))?.id ?? null;
   }
+
+  // --- What each canvas mounts: everything up to CULL_LIMIT screens, then only what its viewport shows ---
+  let compactRect: Rect | null = null;
+  let stageRect: Rect | null = null;
+  // The same rect object while the view stays in its cells, so panning doesn't redo the culling every frame.
+  let compactView = $derived.by(() => {
+    const next = visibleRect({
+      box: boxOf('compact'), scale: scaleOf('compact'), x: -compactScroll.x, y: -compactScroll.y,
+      width: compactWidth, height: compactHeight, overscan: 200,
+    }, { width: nodeW, height: nodeH });
+    return sameRect(compactRect, next) ? compactRect : (compactRect = next);
+  });
+  let stageView = $derived.by(() => {
+    const box = boxOf('stage'), scale = scaleOf('stage'), origin = stageOrigin(box, scale);
+    const next = visibleRect({
+      box, scale, x: origin.x - stageScroll.x, y: origin.y - stageScroll.y, width: stageWidth, height: stageHeight,
+    }, { width: nodeW, height: nodeH });
+    return sameRect(stageRect, next) ? stageRect : (stageRect = next);
+  });
+  /** Dragged screens stay mounted. One string, so it changes when a drag starts, not as it moves. */
+  let movedIds = $derived(Object.keys(nodeOffsets).join('\n'));
+  function drawnIn(mode: Mode) {
+    if (!layout) return { nodes: [], edges: [], labels: [] };
+    const ids = shownIn(mode);
+    if ((ids?.size ?? layout.nodes.length) <= CULL_LIMIT) {
+      const edges = ids === null ? layout.edges : layout.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to));
+      return { nodes: ids === null ? layout.nodes : layout.nodes.filter(node => ids.has(node.id)), edges, labels: edges };
+    }
+    const screens = new Set<string>();
+    for (const id of [rovingIn(mode), focusId, selected?.kind === 'screen' ? selected.id : null, playing?.screen]) if (id) screens.add(id);
+    if (mode === 'stage') for (const id of [activeScreenId, currentHop?.resolvedScreenId, ...movedIds.split('\n')]) if (id) screens.add(id);
+    return cullGraph(layout, curves, mode === 'compact' ? compactView : stageView, {
+      ids, screens, move: selected?.kind === 'move' ? selected.id : null,
+    });
+  }
+  let compactDrawn = $derived(drawnIn('compact'));
+  let stageDrawn = $derived(drawnIn('stage'));
   $effect(() => {
     const surface = deviceSurface;
     const info = selected?.kind === 'screen' ? nodes.get(selected.id) : undefined;
@@ -1119,7 +1208,10 @@
     if (next === null) return;
     event.preventDefault();
     focusId = next;
-    document.getElementById(`sg-${mode}-${next}`)?.focus();
+    const focus = () => document.getElementById(`sg-${mode}-${next}`)?.focus();
+    // A screen outside the viewport is mounted by becoming the focused one.
+    if (document.getElementById(`sg-${mode}-${next}`)) focus();
+    else void tick().then(focus);
   }
   function showInReplay(action: () => boolean) {
     if (action()) void collapse();
@@ -1210,7 +1302,9 @@
     {@const shown = shownIn(mode)}
     {@const roving = rovingIn(mode)}
     {@const isShown = (id: string) => shown === null || shown.has(id)}
-    <div class="sg-canvas"
+    {@const drawn = mode === 'compact' ? compactDrawn : stageDrawn}
+    {@const origin = stageOrigin(box, scale)}
+    <div class="sg-canvas" {@attach mode === 'stage' && trackStageScroll}
       class:is-panning={!!panning}
       style:width={mode === 'compact' ? `${Math.ceil(box.width * scale)}px` : '100%'}
       style:height={mode === 'compact' ? `${Math.ceil(box.height * scale)}px` : '100%'}>
@@ -1218,7 +1312,7 @@
         style:width="{layout.width}px" style:height="{layout.height}px"
         style:transform={mode === 'compact'
           ? `scale(${scale}) translate(${-box.x}px, ${-box.y}px)`
-          : `translate(${pan.x + Math.max(12, (stageWidth - box.width * scale) / 2)}px, ${pan.y + 16}px) scale(${scale}) translate(${-box.x}px, ${-box.y}px)`}>
+          : `translate(${origin.x}px, ${origin.y}px) scale(${scale}) translate(${-box.x}px, ${-box.y}px)`}>
 
         <svg class="sg-edges" aria-hidden="true" width={layout.width} height={layout.height} viewBox="0 0 {layout.width} {layout.height}">
           <defs>
@@ -1229,22 +1323,20 @@
             {@const entryP = nodePos(entry, mode)}
             <line class="sg-start-line" x1={layout.start.x + 30} y1={layout.start.y} x2={entryP.x} y2={entryP.y + nodeH / 2} marker-end="url(#sg-arrow-{mode})" />
           {/if}
-          {#each layout.edges as edge (edgeId(edge.from, edge.to))}
-            {#if isShown(edge.from) && isShown(edge.to)}
-              {@const id = edgeId(edge.from, edge.to)}
-              {@const inRun = view === null || !!lit?.moves.has(id)}
-              {@const fromOff = mode === 'stage' ? nodeOffsets[edge.from] : undefined}
-              {@const toOff = mode === 'stage' ? nodeOffsets[edge.to] : undefined}
-              {@const fn = layout.nodes.find(n => n.id === edge.from)}
-              {@const tn = layout.nodes.find(n => n.id === edge.to)}
-              {@const d = (fromOff || toOff) && fn && tn
-                ? `M ${fn.x + (fromOff?.dx ?? 0) + nodeW} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2} C ${fn.x + (fromOff?.dx ?? 0) + nodeW + 60} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0) - 60} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0)} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}`
-                : edge.path}
-              <path d={d} class="sg-edge" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
-                class:is-playing={playing?.edge === id} class:is-selected={selected?.kind === 'move' && selected.id === id}
-                stroke-dasharray={edge.dotted ? EDGE_DOT : edge.dashed ? EDGE_DASH : undefined}
-                marker-end="url(#{view !== null && inRun ? `sg-arrow-lit-${mode}` : `sg-arrow-${mode}`})" />
-            {/if}
+          {#each drawn.edges as edge (edgeId(edge.from, edge.to))}
+            {@const id = edgeId(edge.from, edge.to)}
+            {@const inRun = view === null || !!lit?.moves.has(id)}
+            {@const fromOff = mode === 'stage' ? nodeOffsets[edge.from] : undefined}
+            {@const toOff = mode === 'stage' ? nodeOffsets[edge.to] : undefined}
+            {@const fn = nodeById.get(edge.from)}
+            {@const tn = nodeById.get(edge.to)}
+            {@const d = (fromOff || toOff) && fn && tn
+              ? `M ${fn.x + (fromOff?.dx ?? 0) + nodeW} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2} C ${fn.x + (fromOff?.dx ?? 0) + nodeW + 60} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0) - 60} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0)} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}`
+              : edge.path}
+            <path d={d} class="sg-edge" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
+              class:is-playing={playing?.edge === id} class:is-selected={selected?.kind === 'move' && selected.id === id}
+              stroke-dasharray={edge.dotted ? EDGE_DOT : edge.dashed ? EDGE_DASH : undefined}
+              marker-end="url(#{view !== null && inRun ? `sg-arrow-lit-${mode}` : `sg-arrow-${mode}`})" />
           {/each}
         </svg>
 
@@ -1254,120 +1346,118 @@
           {#if first && isShown(first.id)}<span class="sg-column-head" aria-hidden="true" style:left="{first.x}px" style:top="{Math.max(4, first.y - 26)}px">Not reached from the start</span>{/if}
         {/if}
 
-        {#each layout.nodes as node (node.id)}
-          {#if isShown(node.id)}
-            {@const info = nodes.get(node.id)}
-            {#if info}
-              {@const pos = nodePos(node, mode)}
-              {@const inRun = info.own.length > 0}
-              {@const prof = profiles.get(node.id)}
-              {@const prim = screenPrimitives.get(node.id)}
-              {@const role = prof ? ROLE_META[prof.role] : ROLE_META.hub}
-              {@const isHopTarget = mode === 'stage' && currentHop?.resolvedScreenId === node.id}
-              {@const vIdx = variantOf(node.id)}
-              <div class="sg-node" class:sg-node--stage={mode === 'stage'} class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'} class:is-thin={isThin(info.basis)}
-                class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
-                class:is-playing={playing?.screen === node.id || isHopTarget}
-                data-surface={deviceSurface}
-                style:left="{pos.x}px" style:top="{pos.y}px" style:width="{nodeW}px" style:height="{nodeH}px"
-                style:--role-accent={role.accent}
-                style:--area-color={prof ? (AREA_COLORS[prof.area] ?? '#6d71ed') : '#6d71ed'}>
+        {#each drawn.nodes as node (node.id)}
+          {@const info = nodes.get(node.id)}
+          {#if info}
+            {@const pos = nodePos(node, mode)}
+            {@const inRun = info.own.length > 0}
+            {@const prof = profiles.get(node.id)}
+            {@const prim = screenPrimitives.get(node.id)}
+            {@const role = prof ? ROLE_META[prof.role] : ROLE_META.hub}
+            {@const isHopTarget = mode === 'stage' && currentHop?.resolvedScreenId === node.id}
+            {@const vIdx = variantOf(node.id)}
+            <div class="sg-node" class:sg-node--stage={mode === 'stage'} class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'} class:is-thin={isThin(info.basis)}
+              class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
+              class:is-playing={playing?.screen === node.id || isHopTarget}
+              data-surface={deviceSurface}
+              style:left="{pos.x}px" style:top="{pos.y}px" style:width="{nodeW}px" style:height="{nodeH}px"
+              style:--role-accent={role.accent}
+              style:--area-color={prof ? (AREA_COLORS[prof.area] ?? '#6d71ed') : '#6d71ed'}>
 
-                {#if mode === 'stage' && isHopTarget && currentHop}
-                  <div class="sg-persona-bubble" style:--p-color={persona.color} role="status">
-                    <span class="sg-persona-bubble__head">
-                      <span class="sg-p-orb" style:background={persona.color}></span>
-                      <strong>{persona.shortName}</strong>
-                      <span class="sg-hop-status is-{currentHop.status}">{currentHop.stepLabel}</span>
-                    </span>
-                    <p>{currentHop.thought}</p>
-                  </div>
-                {/if}
+              {#if mode === 'stage' && isHopTarget && currentHop}
+                <div class="sg-persona-bubble" style:--p-color={persona.color} role="status">
+                  <span class="sg-persona-bubble__head">
+                    <span class="sg-p-orb" style:background={persona.color}></span>
+                    <strong>{persona.shortName}</strong>
+                    <span class="sg-hop-status is-{currentHop.status}">{currentHop.stepLabel}</span>
+                  </span>
+                  <p>{currentHop.thought}</p>
+                </div>
+              {/if}
 
-                <button id="sg-{mode}-{node.id}" type="button" class="sg-node__button"
-                  class:is-selected={selected?.kind === 'screen' && selected.id === node.id}
-                  tabindex={roving === node.id ? 0 : -1} aria-label={info.label}
-                  aria-current={playing?.screen === node.id ? 'step' : undefined}
-                  onpointerdown={event => beginNodeDrag(event, node.id, mode)}
-                  onclick={() => pickScreen(node.id, mode)} onkeydown={event => roam(event, mode, node.id)} onfocus={() => { focusId = node.id; }}>
-                  {#if prim}
-                    <span class="sg-node-top">
-                      <span class="sg-node-top__left">
-                        <OutcomeIcon outcome={prim.outcome} />
-                        <span class="sg-node-step">
-                          {#if prim.stepNumbers.length === 1}
-                            Step {prim.stepNumbers[0]}
-                          {:else if prim.stepNumbers.length > 1}
-                            Steps {prim.stepNumbers[0]}–{prim.stepNumbers[prim.stepNumbers.length - 1]}
-                          {:else if info.app}
-                            Map · {info.app.runs}r
-                          {:else}
-                            Screen
-                          {/if}
-                        </span>
-                      </span>
-                      <span class="sg-node-top__marks">
-                        <StepKindBadge type={prim.primaryKind} reveal={mode === 'compact' ? 'icon' : 'full'} />
-                        {#if mode === 'stage'}
-                          {#each prim.stepKinds.slice(1, 3) as extraKind (extraKind)}
-                            <StepKindBadge type={extraKind} reveal="icon" />
-                          {/each}
+              <button id="sg-{mode}-{node.id}" type="button" class="sg-node__button"
+                class:is-selected={selected?.kind === 'screen' && selected.id === node.id}
+                tabindex={roving === node.id ? 0 : -1} aria-label={info.label}
+                aria-current={playing?.screen === node.id ? 'step' : undefined}
+                onpointerdown={event => beginNodeDrag(event, node.id, mode)}
+                onclick={() => pickScreen(node.id, mode)} onkeydown={event => roam(event, mode, node.id)} onfocus={() => { focusId = node.id; }}>
+                {#if prim}
+                  <span class="sg-node-top">
+                    <span class="sg-node-top__left">
+                      <OutcomeIcon outcome={prim.outcome} />
+                      <span class="sg-node-step">
+                        {#if prim.stepNumbers.length === 1}
+                          Step {prim.stepNumbers[0]}
+                        {:else if prim.stepNumbers.length > 1}
+                          Steps {prim.stepNumbers[0]}–{prim.stepNumbers[prim.stepNumbers.length - 1]}
+                        {:else if info.app}
+                          Map · {info.app.runs}r
+                        {:else}
+                          Screen
                         {/if}
                       </span>
                     </span>
-                  {/if}
-                  <span class="sg-thumb" class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'}>
-                    {#if mode === 'stage'}
-                      <span class="sg-thumb-chrome" aria-hidden="true">{deviceSurface === 'mobile' ? '9:41 · Mobile' : '●●● Desktop 1280×720'}</span>
-                    {/if}
-                    {@render thumb(info, '')}
-                    {#if mode === 'stage' && prim?.firstOffsetMs !== null && prim?.firstOffsetMs !== undefined}
-                      <span class="sg-node-seek" aria-hidden="true">▶ {formatDuration(prim.firstOffsetMs)}</span>
-                    {/if}
-                  </span>
-                  <span class="sg-caption" style:font-size={mode === 'compact' ? `${Math.min(36, Math.max(12, 12 / scale))}px` : undefined}>
-                    {#if mode === 'compact'}
-                      {info.caption}
-                    {:else}
-                      <span class="sg-caption__name">{info.name}</span>
-                      {#if prim?.substepTags.length}
-                        <span class="substep-tag">{prim.substepTags[0]}</span>
+                    <span class="sg-node-top__marks">
+                      <StepKindBadge type={prim.primaryKind} reveal={mode === 'compact' ? 'icon' : 'full'} />
+                      {#if mode === 'stage'}
+                        {#each prim.stepKinds.slice(1, 3) as extraKind (extraKind)}
+                          <StepKindBadge type={extraKind} reveal="icon" />
+                        {/each}
                       {/if}
-                    {/if}
+                    </span>
                   </span>
-                </button>
-
-                {#if mode === 'stage' && prof}
-                  <div class="sg-node-foot">
-                    {#if lenses.variants}
-                      <div class="sg-mini-variants">
-                        <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Previous state for {info.name}"
-                          onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, -1); }}>‹</button>
-                        <span>{vIdx + 1}/{prof.variants.length}</span>
-                        <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Next state for {info.name}"
-                          onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, 1); }}>›</button>
-                      </div>
-                    {/if}
-                    <span class="sg-ctrl-count">{prof.controls.length} ctrl</span>
-                    {#if lenses.ar}<span class="sg-node-ar">AR {prof.arScore}</span>{/if}
-                    {#if lenses.drift}<span class="sg-drift-chip">Δ{prof.drift.visualDeltaPct.toFixed(1)}%</span>{/if}
-                    {#if lenses.rbac}<span class="sg-rbac-chip">RBAC</span>{/if}
-                    {#if lenses.code}<span class="sg-code-chip">Code</span>{/if}
-                    <button type="button" class="sg-lg-btn sg-polish-jump" title="Open Knowledge Node Studio"
-                      onclick={(e) => { e.stopPropagation(); selected = { kind: 'screen', id: node.id }; stageTab = 'studio'; }}>✦</button>
-                  </div>
                 {/if}
+                <span class="sg-thumb" class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'}>
+                  {#if mode === 'stage'}
+                    <span class="sg-thumb-chrome" aria-hidden="true">{deviceSurface === 'mobile' ? '9:41 · Mobile' : '●●● Desktop 1280×720'}</span>
+                  {/if}
+                  {@render thumb(info, '')}
+                  {#if mode === 'stage' && prim?.firstOffsetMs !== null && prim?.firstOffsetMs !== undefined}
+                    <span class="sg-node-seek" aria-hidden="true">▶ {formatDuration(prim.firstOffsetMs)}</span>
+                  {/if}
+                </span>
+                <span class="sg-caption" style:font-size={mode === 'compact' ? `${Math.min(36, Math.max(12, 12 / scale))}px` : undefined}>
+                  {#if mode === 'compact'}
+                    {info.caption}
+                  {:else}
+                    <span class="sg-caption__name">{info.name}</span>
+                    {#if prim?.substepTags.length}
+                      <span class="substep-tag">{prim.substepTags[0]}</span>
+                    {/if}
+                  {/if}
+                </span>
+              </button>
 
-                {#if view !== null && inRun}<span class="sg-badge" aria-hidden="true">This run · {info.positions.length}</span>{/if}
-                {#if info.setup}<span class="sg-tag sg-tag--node" aria-hidden="true">Setup</span>{/if}
-                {#if info.stays > 0 && mode === 'stage'}<span class="sg-stays" aria-hidden="true">{plural(info.stays, 'check')} here</span>{/if}
-              </div>
-            {/if}
+              {#if mode === 'stage' && prof}
+                <div class="sg-node-foot">
+                  {#if lenses.variants}
+                    <div class="sg-mini-variants">
+                      <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Previous state for {info.name}"
+                        onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, -1); }}>‹</button>
+                      <span>{vIdx + 1}/{prof.variants.length}</span>
+                      <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Next state for {info.name}"
+                        onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, 1); }}>›</button>
+                    </div>
+                  {/if}
+                  <span class="sg-ctrl-count">{prof.controls.length} ctrl</span>
+                  {#if lenses.ar}<span class="sg-node-ar">AR {prof.arScore}</span>{/if}
+                  {#if lenses.drift}<span class="sg-drift-chip">Δ{prof.drift.visualDeltaPct.toFixed(1)}%</span>{/if}
+                  {#if lenses.rbac}<span class="sg-rbac-chip">RBAC</span>{/if}
+                  {#if lenses.code}<span class="sg-code-chip">Code</span>{/if}
+                  <button type="button" class="sg-lg-btn sg-polish-jump" title="Open Knowledge Node Studio"
+                    onclick={(e) => { e.stopPropagation(); selected = { kind: 'screen', id: node.id }; stageTab = 'studio'; }}>✦</button>
+                </div>
+              {/if}
+
+              {#if view !== null && inRun}<span class="sg-badge" aria-hidden="true">This run · {info.positions.length}</span>{/if}
+              {#if info.setup}<span class="sg-tag sg-tag--node" aria-hidden="true">Setup</span>{/if}
+              {#if info.stays > 0 && mode === 'stage'}<span class="sg-stays" aria-hidden="true">{plural(info.stays, 'check')} here</span>{/if}
+            </div>
           {/if}
         {/each}
 
-        {#each layout.edges as edge (edgeId(edge.from, edge.to))}
-          {#if edge.label.text && isShown(edge.from) && isShown(edge.to)}
+        {#each drawn.labels as edge (edgeId(edge.from, edge.to))}
+          {#if edge.label.text}
             {@const id = edgeId(edge.from, edge.to)}
             {@const inRun = view === null || !!lit?.moves.has(id)}
             {@const rawMove = runMoves.get(id)?.[0]?.move ?? mapMoves.get(id)?.[0]?.move ?? 'act'}
@@ -1536,7 +1626,7 @@
     {#if compact && compact.hidden > 0}<p class="sg-note">+{compact.hidden} more in full view</p>{/if}
     <!-- Keyboard users must be able to scroll a wide map. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="sg-compact" role="region" aria-label="Screengraph" tabindex="0" bind:clientHeight={compactHeight}>
+    <div class="sg-compact" role="region" aria-label="Screengraph" tabindex="0" bind:clientWidth={compactWidth} bind:clientHeight={compactHeight} {@attach trackCompactScroll}>
       {@render canvas('compact')}
     </div>
     {@render journeyList(`sg-journey-${runId}`)}

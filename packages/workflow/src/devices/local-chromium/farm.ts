@@ -14,7 +14,6 @@ import { execFile } from 'node:child_process';
 import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, platform } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { promisify } from 'node:util';
 import type { FetchedBuild } from '../../qa-army/builds.ts';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
 import { screenshotReplayFilter, viewportFromRunJob, webViewportEnv } from '../../runs/web-viewport.ts';
@@ -23,7 +22,57 @@ import { VIDEO_FILE } from '../../runs/e2e/evidence.ts';
 import type { SpawnRunner } from '../../runs/e2e/suite-engine.ts';
 import type { DeviceFarm, FarmCollectInput, FarmDevice, FarmSession } from '../farm.ts';
 
-const run = promisify(execFile);
+/**
+ * Runs ffmpeg and always waits for the child process to exit (`close`) before settling,
+ * even when `signal` aborts it, so temp-file cleanup never races with a live ffmpeg process.
+ */
+function runFfmpeg(file: string, args: readonly string[], options: { timeout: number; signal?: AbortSignal }): Promise<void> {
+  return new Promise((resolveRun, rejectRun) => {
+    if (options.signal?.aborted) {
+      rejectRun(new Error('ffmpeg aborted before start'));
+      return;
+    }
+    let settled = false;
+    let aborted = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const child = execFile(file, args, { timeout: options.timeout }, () => {});
+    const onAbort = () => {
+      aborted = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // already exited
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already exited
+        }
+      }, 2_000);
+      killTimer.unref?.();
+    };
+    const cleanup = () => {
+      if (killTimer) clearTimeout(killTimer);
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    child.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectRun(error);
+    });
+    child.once('close', (code, sig) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (aborted) rejectRun(new Error(`ffmpeg aborted (${sig ?? code ?? 'stopped'})`));
+      else if (code === 0) resolveRun();
+      else rejectRun(new Error(`ffmpeg exited ${code ?? sig ?? 'unknown'}`));
+    });
+  });
+}
 
 /** The e2e target in e2e/web/e2e.config.ts. */
 export const WEB_TARGET = 'web-chromium';
@@ -170,46 +219,61 @@ export class LocalChromiumFarm implements DeviceFarm {
     const webm = video?.path ? join(outDir, 'results', video.path) : null;
     const original = webm ? await readFile(webm).catch(() => null) : null;
     if (original && webm) {
-      await this.#o.evidence.put(job.teamId, job.runId, WEB_RECORDING_FILE, original, { mediaType: 'video/webm' });
       const mp4 = join(outDir, 'replay.mp4');
-      let mp4Uploaded = false;
-      try {
-        await run(
-          this.#o.ffmpeg ?? 'ffmpeg',
-          [
-            '-y',
-            '-loglevel',
-            'error',
-            '-i',
-            webm,
-            '-c:v',
-            'libx264',
-            '-preset',
-            'ultrafast',
-            '-crf',
-            '28',
-            '-threads',
-            '2',
-            '-pix_fmt',
-            'yuv420p',
-            '-movflags',
-            '+faststart',
-            '-an',
-            mp4,
-          ],
-          { timeout: 240_000, signal: input.signal },
-        );
-        const mp4Bytes = await readFile(mp4);
-        if (mp4Bytes.byteLength > 0) {
-          await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
-          mp4Uploaded = true;
+      const transcodeAbort = new AbortController();
+      const forwardAbort = () => transcodeAbort.abort(input.signal.reason);
+      if (input.signal.aborted) forwardAbort();
+      else input.signal.addEventListener('abort', forwardAbort, { once: true });
+      const transcode = async (): Promise<boolean> => {
+        try {
+          await runFfmpeg(
+            this.#o.ffmpeg ?? 'ffmpeg',
+            [
+              '-y',
+              '-loglevel',
+              'error',
+              '-i',
+              webm,
+              '-c:v',
+              'libx264',
+              '-preset',
+              'ultrafast',
+              '-crf',
+              '28',
+              '-threads',
+              '2',
+              '-pix_fmt',
+              'yuv420p',
+              '-movflags',
+              '+faststart',
+              '-an',
+              mp4,
+            ],
+            { timeout: 240_000, signal: transcodeAbort.signal },
+          );
+          const mp4Bytes = await readFile(mp4);
+          if (mp4Bytes.byteLength > 0) {
+            await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
+            return true;
+          }
+          return false;
+        } catch (error) {
+          console.warn(`qa-army worker: run ${job.runId} kept its WebM; the MP4 replay could not be made: ${String(error).slice(0, 200)}`);
+          return false;
+        } finally {
+          await rm(mp4, { force: true });
         }
-      } catch (error) {
-        console.warn(`qa-army worker: run ${job.runId} kept its WebM; the MP4 replay could not be made: ${String(error).slice(0, 200)}`);
+      };
+      try {
+        const webmPromise = this.#o.evidence.put(job.teamId, job.runId, WEB_RECORDING_FILE, original, { mediaType: 'video/webm' });
+        webmPromise.catch(() => transcodeAbort.abort());
+        const [webmResult, mp4Result] = await Promise.allSettled([webmPromise, transcode()]);
+        if (webmResult.status === 'rejected') throw webmResult.reason;
+        if (mp4Result.status === 'rejected') throw mp4Result.reason;
+        if (mp4Result.value) return;
       } finally {
-        await rm(mp4, { force: true });
+        input.signal.removeEventListener('abort', forwardAbort);
       }
-      if (mp4Uploaded) return;
     }
 
     const resultsDir = resolve(outDir, 'results');
@@ -256,7 +320,7 @@ export class LocalChromiumFarm implements DeviceFarm {
     const mp4 = join(outDir, 'replay.mp4');
     try {
       await writeFile(concatFile, `${concatLines.join('\n')}\n`, 'utf8');
-      await run(
+      await runFfmpeg(
         this.#o.ffmpeg ?? 'ffmpeg',
         [
           '-y',

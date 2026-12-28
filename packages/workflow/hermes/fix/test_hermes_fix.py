@@ -1,6 +1,8 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -78,6 +80,78 @@ class TestHermesFixMonorepo(unittest.TestCase):
                 tools.result["files"][0]["baseSha256"],
                 hashlib.sha256(target_content.encode("utf-8")).hexdigest(),
             )
+
+    def test_api_max_retries_allows_one_transient_throttle_retry(self):
+        script = Path(__file__).parent / "hermes-fix.py"
+        soul_path = Path(__file__).parent / "SOUL.md"
+        soul_sha = hashlib.sha256(soul_path.read_text().encode()).hexdigest()
+
+        def run_with_throttles(throttled: int):
+            with tempfile.TemporaryDirectory() as tmp:
+                pkg = Path(tmp)
+                (pkg / "tools").mkdir()
+                (pkg / "tools" / "__init__.py").write_text("")
+                (pkg / "tools" / "registry.py").write_text(
+                    "class _Registry:\n"
+                    "    def __init__(self):\n"
+                    "        self._entries = {}\n"
+                    "    def get_entry(self, name):\n"
+                    "        return self._entries.get(name)\n"
+                    "    def register(self, name, **kwargs):\n"
+                    "        self._entries[name] = kwargs\n"
+                    "registry = _Registry()\n"
+                )
+                (pkg / "run_agent.py").write_text(
+                    "import json\n"
+                    "from pathlib import Path\n"
+                    "from tools.registry import registry\n"
+                    "class AIAgent:\n"
+                    "    def __init__(self, **kwargs):\n"
+                    "        cfg = json.loads(Path('config.yaml').read_text())\n"
+                    "        self.api_max_retries = max(int(cfg['agent']['api_max_retries']), 1)\n"
+                    "        assert cfg['agent']['api_max_retries'] == 2, f'expected 2, got {cfg}'\n"
+                    "        self.valid_tool_names = list(registry._entries.keys())\n"
+                    "        self.session_prompt_tokens = 10\n"
+                    "        self.session_completion_tokens = 5\n"
+                    "    def run_conversation(self, prompt):\n"
+                    f"        remaining = {throttled}\n"
+                    "        for _ in range(self.api_max_retries):\n"
+                    "            if remaining > 0:\n"
+                    "                remaining -= 1\n"
+                    "                continue\n"
+                    "            return {'completed': True}\n"
+                    "        raise RuntimeError('429 throttled')\n"
+                    "    def close(self):\n"
+                    "        pass\n"
+                )
+                job = {
+                    "model": "test-model",
+                    "provider": "bedrock",
+                    "budgetSeconds": 60,
+                    "hermesRoot": str(pkg),
+                    "ref": {"jobId": "j1", "claimId": "c1"},
+                    "soulPath": str(soul_path),
+                    "soulSha256": soul_sha,
+                    "material": {
+                        "job": {"repository": "org/app", "pr_number": 1, "pr_head_sha": "abc"},
+                        "failure": {"failed_steps": []},
+                        "files": [],
+                        "policy": {"max_files": 5, "max_changed_lines": 50},
+                    },
+                }
+                return subprocess.run(
+                    ["/bin/sh", "-c", 'exec "$1" -B "$2" 3>&1', "sh", sys.executable, str(script)],
+                    input=json.dumps(job),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+        ok_once = run_with_throttles(1)
+        self.assertEqual(ok_once.returncode, 0, ok_once.stderr)
+        fail_twice = run_with_throttles(2)
+        self.assertNotEqual(fail_twice.returncode, 0)
+        self.assertIn("429 throttled", fail_twice.stderr)
 
 
 if __name__ == "__main__":

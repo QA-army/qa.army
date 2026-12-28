@@ -892,6 +892,9 @@ test('resolveOdrPoolsFromEnv safely parses pools, skips deferred cloudflare-brow
   assert.equal(pools[1].providerId, 'hyperbrowser');
   assert.equal(pools[1].spend?.mode, 'budget');
   assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '6' }, true), 6);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '51' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '200' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { LOCAL_CHROMIUM_CONCURRENCY: '75' }, true), 50);
   assert.equal(ADAPTER_TASK_QUEUES.midscene.web, 'tq-midscene-web');
   assert.equal(ADAPTER_TASK_QUEUES.midscene.desktop, 'tq-midscene-desktop');
   assert.equal(getAdapter('midscene', 'web').name, 'midscene');

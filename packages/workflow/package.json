@@ -86,9 +86,12 @@
     "verify:pr-check-selection": "node verify-pr-check-selection.mjs",
     "verify:pr-check-admission-wait": "node --test verify-pr-check-admission-wait.mjs",
     "verify:provider-fallback": "node --test e2e/web/lib/provider-fallback.test.ts e2e/web/lib/agent.test.ts",
+    "verify:live-view-policy": "node --test test/live-view-policy.test.ts",
+    "verify:model-tier": "node --test test/model-tier.test.ts",
     "verify:hybrid-pool": "node verify-hybrid-pool-and-cost.mjs",
     "verify:sim-ledger": "node --test verify-sim-ledger.mjs",
     "verify:link-target-checks": "node verify-link-target-checks.mjs",
+    "verify:unsettled-checks": "node verify-unsettled-checks.mjs",
     "start:pr-check-worker": "node src/pr-check-worker.ts"
   },
   "dependencies": {
@@ -102,6 +105,7 @@
     "@temporalio/proto": "1.24.0",
     "@temporalio/worker": "1.24.0",
     "@types/node": "24.19.2",
+    "fast-check": "4.11.0",
     "typescript": "5.9.3"
   }
 }

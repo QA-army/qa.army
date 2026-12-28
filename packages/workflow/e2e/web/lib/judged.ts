@@ -22,9 +22,11 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
+import { WaitGate } from './wait-gate.ts';
 
 export const JUDGED_DIR = 'judged';
 export const JUDGED_LEDGER = `${JUDGED_DIR}/ledger.jsonl`;
+export const SETTLED_CHECKS = `${JUDGED_DIR}/checks.jsonl`;
 
 /** One judgment call that carried an image: what backend/src/runs/e2e/judged.ts reads. */
 export interface JudgedFrame {
@@ -63,10 +65,20 @@ export function judgedImage(params: Pick<CallParams, 'prompt'>): { bytes: Uint8A
   return found;
 }
 
+/** The prompt with `png` for the image judgedImage() finds in it. */
+function withPicture(prompt: CallParams['prompt'], png: Uint8Array): CallParams['prompt'] {
+  const at = prompt.map((message) => message.role === 'user' && message.content.some((part) => imageBytes(part) !== null)).lastIndexOf(true);
+  return prompt.map((message, i) => {
+    if (i !== at || message.role !== 'user') return message;
+    const last = message.content.map((part) => imageBytes(part) !== null).lastIndexOf(true);
+    return { ...message, content: message.content.map((part, k) => (k === last && part.type === 'file' ? { ...part, mediaType: 'image/png', data: { type: 'data' as const, data: png } } : part)) };
+  });
+}
+
 const extension = (mediaType: string) => (mediaType === 'image/jpeg' ? 'jpg' : mediaType === 'image/webp' ? 'webp' : 'png');
 
 /** Writes the frame and its ledger line; null when it couldn't. */
-function writeFrame(outDir: string, image: { bytes: Uint8Array; mediaType: string }, at: number, schema: string | null): JudgedFrame | null {
+export function writeFrame(outDir: string, image: { bytes: Uint8Array; mediaType: string }, at: number, schema: string | null): JudgedFrame | null {
   try {
     const sha256 = createHash('sha256').update(image.bytes).digest('hex');
     const file = `${JUDGED_DIR}/${sha256}.${extension(image.mediaType)}`;
@@ -80,16 +92,43 @@ function writeFrame(outDir: string, image: { bytes: Uint8Array; mediaType: strin
   }
 }
 
+/** How a check ended, with everything that judged it: what backend/src/runs/e2e/judged.ts reads. */
+export interface SettledCheck {
+  version: 1;
+  /** When its first judgment began and its last one ended (ISO), on the clock e2e's report times its steps on. */
+  from: string;
+  to: string;
+  check: string;
+  verdict: 'holds' | 'fails' | 'inconclusive';
+  reason: string | null;
+  /** The frame a second look decided it on, relative to E2E_OUTPUT. */
+  decidedOn: string | null;
+}
+
+/** Notes how a check ended. e2e reports each judgment of a check as a step of its own, the ones overruled too. */
+export function writeSettledCheck(outDir: string, check: Omit<SettledCheck, 'version'>): void {
+  try {
+    mkdirSync(join(outDir, JUDGED_DIR), { recursive: true });
+    appendFileSync(join(outDir, SETTLED_CHECKS), `${JSON.stringify({ version: 1, ...check } satisfies SettledCheck)}\n`);
+  } catch {
+    // The rows then show each judgment as e2e reported it; the verdict is the same.
+  }
+}
+
 /** The middleware: each call's image is written before the call goes out, then the call runs as it was. */
 export function judgedFramesMiddleware(outDir: string, { now = Date.now }: { now?: () => number } = {}): LanguageModelMiddleware {
   return {
-    wrapGenerate: async ({ doGenerate, params }) => {
-      const image = judgedImage(params);
-      if (image) {
-        const format = params.responseFormat as { type?: string; name?: string } | undefined;
-        writeFrame(outDir, image, now(), format?.type === 'json' && typeof format.name === 'string' ? format.name : null);
-      }
-      return doGenerate();
+    wrapGenerate: async ({ doGenerate, params, model }) => {
+      const format = params.responseFormat as { type?: string; name?: string } | undefined;
+      const schema = format?.type === 'json' && typeof format.name === 'string' ? format.name : null;
+      const ask = (png?: Uint8Array) => {
+        const asked = png ? { ...params, prompt: withPicture(params.prompt, png) } : params;
+        const image = judgedImage(asked);
+        if (image) writeFrame(outDir, image, now(), schema);
+        return png ? model.doGenerate(asked) : doGenerate();
+      };
+      const gate = schema === 'agent-judgment-2' ? WaitGate.current() : undefined;
+      return gate ? gate.through(ask, judgedImage(params)?.bytes ?? null, params.abortSignal) : ask();
     },
   };
 }

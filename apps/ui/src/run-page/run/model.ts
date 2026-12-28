@@ -190,6 +190,8 @@ export interface RunActivitySnapshot {
   readonly console: readonly BrowserDebuggerRecord[];
   readonly network: readonly BrowserDebuggerRecord[];
   readonly metrics: BrowserMetrics;
+  /** waiting: nothing recorded yet. unavailable: this Run's activity can only be read after it finishes. Absent: live. */
+  readonly state?: "waiting" | "unavailable";
 }
 
 // --- Screengraph: the fields the tab reads of contracts/src/types.ts (Screengraph, RunAppMap) ---
@@ -313,6 +315,17 @@ export interface RunPageState {
   readonly events: readonly RunEvent[];
   readonly stepPresentations?: readonly StepPresentation[];
   readonly capturedPlan?: boolean;
+}
+
+/**
+ * An exploration shown on the Run page: QA.army looks around a website before a Test exists.
+ * It is not a Run of a Test, so the page shows no verdict, no Rerun and no recording. The host supplies the words.
+ */
+export interface RunExploration {
+  /** False once the browser has stopped. The last picture stays on screen. */
+  readonly active: boolean;
+  readonly label: string;
+  readonly detail: string;
 }
 
 /** A diagnostic tab. Omit one to hide that panel. Labels are the host's words. */

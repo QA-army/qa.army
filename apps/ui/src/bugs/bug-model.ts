@@ -17,7 +17,20 @@ export type ProjectBugTriageInput = Schemas["ProjectBugTriageInput"];
 export type ProjectBugFixResponse = Schemas["ProjectBugFixResponse"];
 export type ProjectBugSettings = Schemas["ProjectBugSettings"];
 
+export const BUGS_PAGE_SIZE = 50;
+
 export type BugTabFilter = "all" | "triage" | "open" | "draft_pr" | "resolved";
+
+export interface OpenedBugEvidence {
+  readonly url: string;
+  readonly mediaType: string;
+}
+
+export interface StructuredBugEvidence {
+  readonly expected: string | null;
+  readonly actual: string | null;
+  readonly reproduction: readonly string[];
+}
 
 export interface BugsWorkbenchAdapter {
   listBugs(filters?: { stateGroup?: BugStateGroup | undefined; category?: BugCategory | undefined; severity?: BugSeverity | undefined }): Promise<ProjectBugList & { readonly settings?: ProjectBugSettings | undefined }>;
@@ -26,6 +39,7 @@ export interface BugsWorkbenchAdapter {
   dispatchFix(bugId: string, targetMode?: "PR_HEAD" | "DEFAULT_BRANCH" | undefined): Promise<ProjectBugFixResponse>;
   updateSettings?: ((settings: ProjectBugSettings) => Promise<ProjectBugSettings>) | undefined;
   openRun?: ((runId: string, replayOffsetMs?: number | undefined, testId?: string | null | undefined) => void) | undefined;
+  openEvidence?: ((evidenceId: string) => Promise<OpenedBugEvidence>) | undefined;
 }
 
 export function bugStateGroupToTab(stateGroup?: BugStateGroup | "ALL" | null): BugTabFilter {
@@ -80,6 +94,19 @@ export function resolveBugTriageShortcut(
   if (normalized === "i") return stateGroup !== "IGNORED" ? "ignore" : null;
   if (normalized === "s") return stateGroup !== "IGNORED" ? "snooze" : null;
   return null;
+}
+
+export function readStructuredBugEvidence(ev: BugEvidencePacket): StructuredBugEvidence {
+  const raw = ev as unknown as Record<string, unknown>;
+  const expected = typeof raw.expected === "string" && raw.expected.trim().length > 0 ? raw.expected.trim() : null;
+  const actual = typeof raw.actual === "string" && raw.actual.trim().length > 0 ? raw.actual.trim() : null;
+  const reproduction = Array.isArray(raw.reproduction)
+    ? raw.reproduction
+        .filter((step): step is string => typeof step === "string")
+        .map((step) => step.trim())
+        .filter((step) => step.length > 0)
+    : [];
+  return { expected, actual, reproduction };
 }
 
 export function buildOpenRunArgs(

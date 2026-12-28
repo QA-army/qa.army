@@ -193,8 +193,28 @@ test("Workspace Memory and Test Accounts share across Projects while isolating P
     sources: [],
   });
 
+  // 3b. Workspace Memory context returns memories, accounts, slim tests (without steps), and provenanceRunProjects.
+  const ctx = await req("GET", ws + "/memory/context", 200);
+  assert.deepEqual(ctx.memories, await req("GET", ws + "/memory", 200));
+  assert.deepEqual(ctx.testAccounts, await req("GET", ws + "/test-accounts", 200));
+  const fullTestsA = await req("GET", ws + "/projects/" + projectA.id + "/tests", 200);
+  const fullTestsB = await req("GET", ws + "/projects/" + projectB.id + "/tests", 200);
+  const expectedSlim = [...fullTestsA, ...fullTestsB]
+    .sort((a, b) => a.projectId.localeCompare(b.projectId) || a.id.localeCompare(b.id) || b.revision - a.revision)
+    .map(({ id, projectId: pid, revision, name, memoryRevisions, testAccountId }) => ({
+      id, projectId: pid, revision, name, memoryRevisions, ...(testAccountId ? { testAccountId } : {}),
+    }));
+  assert.deepEqual(ctx.tests, expectedSlim);
+  for (const item of ctx.tests) assert.equal("steps" in item, false);
+  assert.deepEqual(ctx.provenanceRunProjects, {});
+
+  // Empty Workspace returns empty arrays cleanly.
+  const emptyCtx = await otherReq("GET", "/v1/workspaces/" + otherWorkspaceId + "/memory/context", 200);
+  assert.deepEqual(emptyCtx, { memories: [], testAccounts: [], tests: [], provenanceRunProjects: {} });
+
   // 4. Cross-Workspace access and Workspace-revoking a Project-scoped account are rejected with 404.
   await otherReq("GET", ws + "/memory", 404);
+  await otherReq("GET", ws + "/memory/context", 404);
   await otherReq("GET", ws + "/test-accounts", 404);
   await req("DELETE", ws + "/test-accounts/" + projAAccountId, 404);
   await otherReq("DELETE", ws + "/test-accounts/" + wsAccountId, 404);

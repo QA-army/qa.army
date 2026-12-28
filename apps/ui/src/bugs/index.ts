@@ -3,6 +3,7 @@
 export { default as ProjectBugsWorkbench } from "./ProjectBugsWorkbench.svelte";
 export { default as BugDetailDrawer } from "./BugDetailDrawer.svelte";
 export {
+  BUGS_PAGE_SIZE,
   buildAgentFixPrompt,
   buildOpenRunArgs,
   bugStateGroupToTab,
@@ -12,6 +13,7 @@ export {
   formatOffset,
   isEditableKeyboardTarget,
   normalizeCategoryFilter,
+  readStructuredBugEvidence,
   resolveBugTriageShortcut,
   type BugCategory,
   type BugEvidencePacket,
@@ -19,10 +21,12 @@ export {
   type BugStateGroup,
   type BugTabFilter,
   type BugsWorkbenchAdapter,
+  type OpenedBugEvidence,
   type ProjectBug,
   type ProjectBugDetail,
   type ProjectBugFixResponse,
   type ProjectBugList,
   type ProjectBugSettings,
   type ProjectBugTriageInput,
+  type StructuredBugEvidence,
 } from "./bug-model";

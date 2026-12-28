@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
-import { HybridBrowserFarm } from '../src/devices/hybrid-browser/farm.ts';
+import { HybridBrowserFarm, resolveLocalBrowserSlots } from '../src/devices/hybrid-browser/farm.ts';
 import { previewBuild } from '../src/devices/local-chromium/farm.ts';
 import type { RunJob } from '../src/runs/engine.ts';
 import { screenshotReplayFilter } from '../src/runs/web-viewport.ts';
 import { LocalEvidenceStore, MemoryEvidenceStore } from '../src/runs/evidence.ts';
-import { startDirLiveFrameForwarder, startPageLiveFramePublisher } from '../src/runs/live-frame.ts';
+import { liveViewReport, startDirLiveFrameForwarder, startPageLiveFramePublisher } from '../src/runs/live-frame.ts';
 import { attachLiveFrameCapture } from '../e2e/web/lib/live-frame-capture.ts';
 
 function pngAt(width: number, height: number, fill = 0): Buffer {
@@ -314,4 +314,78 @@ test('startDirLiveFrameForwarder and startPageLiveFramePublisher forward PNGs an
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a browser restarted inside an attempt keeps Live View moving', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qa-live-restart-'));
+  try {
+    const evidence = new MemoryEvidenceStore();
+    const write = (sequence: number, fill: number, capturedAt: string) => {
+      const png = pngAt(64, 36, fill);
+      const sha256 = createHash('sha256').update(png).digest('hex');
+      writeFileSync(join(dir, 'live-frame.png'), png);
+      writeFileSync(join(dir, 'live-frame.meta.json'), JSON.stringify({ sequence, offsetMs: 100, width: 64, height: 36, mediaType: 'image/png', sha256, capturedAt }));
+      return sha256;
+    };
+    write(40, 1, '2026-12-26T10:00:00.000Z');
+    const lines: string[] = [];
+    const forwarder = startDirLiveFrameForwarder({ outDir: dir, evidence, teamId: 'team1', runId: 'run1', attempt: 1, pollMs: 10, log: (line) => lines.push(line) });
+    await new Promise((r) => setTimeout(r, 50));
+    const restarted = write(1, 2, '2026-12-26T10:00:20.000Z');
+    await new Promise((r) => setTimeout(r, 50));
+    await forwarder.stop();
+    const frame = await evidence.getLiveFrame('team1', 'run1');
+    assert.equal(frame?.sha256, restarted);
+    assert.equal(frame?.sequence, 41);
+    assert.match(lines[0] ?? '', /live view: published=2 refused=0 failed=0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an attempt nobody could watch says so once, without the storage error text', async () => {
+  const lines: string[] = [];
+  let clock = 0;
+  const report = (expectFrames = true) => liveViewReport({ runId: 'run1', attempt: 1, expectFrames, log: (line) => lines.push(line), now: () => clock });
+  const silent = report();
+  clock = 20_000;
+  silent.finish();
+  silent.finish();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /LIVE_VIEW_NO_FRAMES/);
+
+  const phone = report(false);
+  clock = 60_000;
+  phone.finish();
+  const short = report();
+  short.finish();
+  assert.equal(lines.length, 1);
+
+  const failing = report();
+  failing.published(true);
+  for (let i = 0; i < 3; i += 1) failing.failed(new Error('secret-bucket/key'));
+  failing.finish();
+  assert.match(lines[1]!, /LIVE_VIEW_FRAMES_FAILED.*last_error=Error/);
+  assert.doesNotMatch(lines[1]!, /secret-bucket/);
+
+  const blip = report();
+  blip.failed(new Error('timeout'));
+  blip.finish();
+  assert.doesNotMatch(lines[2]!, /LIVE_VIEW_/);
+
+  const refused = report();
+  refused.published(false);
+  clock += 20_000;
+  refused.finish();
+  assert.match(lines[3]!, /LIVE_VIEW_NO_FRAMES: published=0 refused=1/);
+});
+
+test('resolveLocalBrowserSlots caps QA_ARMY_LOCAL_BROWSER_SLOTS at 50 just like LOCAL_CHROMIUM_CONCURRENCY', () => {
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '0' }, true), 0);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '12' }, true), 12);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '50' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '51' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { QA_ARMY_LOCAL_BROWSER_SLOTS: '500' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { LOCAL_CHROMIUM_CONCURRENCY: '75', QA_ARMY_LOCAL_BROWSER_SLOTS: '4' }, true), 50);
+  assert.equal(resolveLocalBrowserSlots({}, { LOCAL_CHROMIUM_CONCURRENCY: '4', QA_ARMY_LOCAL_BROWSER_SLOTS: '99' }, true), 4);
 });

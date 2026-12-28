@@ -25,6 +25,7 @@ This repository owns the **Rung 0 (`$0` `AGPL-3.0-only` root; `MIT` workspace su
 6. **Strict public/cloud boundary.** Keep multi-tenant billing, hosted WorkOS/Cognito auth, `@qa.army` managed SES/SMS pools, cloud PR fleet schedulers, and Perirun air-gapped appliance packaging out of this repository. Never commit internal paths, customer names, or cloud account identifiers.
 7. **Opt-in or zero telemetry.** Local runs make zero unrequested phone-home network calls to QA.army Cloud.
 8. **Truthful documentation.** Clearly separate built and verified packages from `planned` or `pre-release` surfaces in `README.md` and package docs.
+9. **Follow the device theme until someone picks one.** Every UI screen uses the visitor's light or dark setting, including on first visit and when the setting changes while the page is open. Once someone picks a theme, save that choice and let it win. Never default to light or dark. Check every UI change in both themes, on phone and desktop.
 
 ## Delivery
 

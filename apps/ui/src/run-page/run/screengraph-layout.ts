@@ -96,12 +96,20 @@ export function layoutRunGraph(graph: RunScreengraph, dims?: LayoutDimensions): 
   const depth = new Map<string, number>();
   const tree = new Set<string>();
   if (entry !== null) {
+    // Indexed once, in move order, so the walk visits each move once and rows keep their first-visit order.
+    const outgoing = new Map<string, RunScreengraphMove[]>();
+    for (const move of graph.moves) {
+      if (!move.firstVisit || !known.has(move.to)) continue;
+      const list = outgoing.get(move.from);
+      if (list) list.push(move);
+      else outgoing.set(move.from, [move]);
+    }
     depth.set(entry, 0);
     const queue = [entry];
     for (let head = 0; head < queue.length; head++) {
       const from = queue[head]!;
-      for (const move of graph.moves) {
-        if (move.from !== from || !move.firstVisit || !known.has(move.to) || depth.has(move.to)) continue;
+      for (const move of outgoing.get(from) ?? []) {
+        if (depth.has(move.to)) continue;
         depth.set(move.to, depth.get(from)! + 1);
         tree.add(edgeId(from, move.to));
         queue.push(move.to);
@@ -722,6 +730,100 @@ export function viewBoxOf(layout: Layout, ids: ReadonlySet<string> | null): { x:
   const x = Math.max(0, left - PADDING);
   const y = Math.max(0, top - PADDING);
   return { x, y, width: Math.min(layout.width, right + PADDING) - x, height: Math.min(layout.height, bottom + PADDING) - y };
+}
+
+// --- Viewport culling: a large graph mounts only what is on or near the visible part of the canvas ---
+
+/** Up to this many drawn screens the canvas mounts everything; above it, only what the viewport shows. */
+export const CULL_LIMIT = COMPACT_LIMIT;
+
+const LABEL_HALF_WIDTH = 100;
+const LABEL_HALF_HEIGHT = 16;
+
+export interface Rect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+/** A cubic Bézier as x0 y0 x1 y1 x2 y2 x3 y3. */
+export type Curve = readonly number[];
+
+type LayoutNode = Layout["nodes"][number];
+type LayoutEdge = Layout["edges"][number];
+
+/**
+ * The part of the layout a canvas shows, in layout units, or null while the canvas has no size. `x` and `y` are where
+ * the box's top left lands on screen (pan and scroll included). The rect is widened by one node plus `overscan` screen
+ * px, then snapped outwards to node-sized cells, so it changes only when the view crosses a cell, not on every frame.
+ */
+export function visibleRect(
+  view: { readonly box: { readonly x: number; readonly y: number }; readonly scale: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly overscan?: number },
+  cell: { readonly width: number; readonly height: number },
+): Rect | null {
+  if (!(view.width > 0 && view.height > 0 && view.scale > 0)) return null;
+  const more = (view.overscan ?? 0) / view.scale;
+  const left = view.box.x - view.x / view.scale;
+  const top = view.box.y - view.y / view.scale;
+  return {
+    left: (Math.floor((left - more) / cell.width) - 1) * cell.width,
+    top: (Math.floor((top - more) / cell.height) - 1) * cell.height,
+    right: (Math.ceil((left + view.width / view.scale + more) / cell.width) + 1) * cell.width,
+    bottom: (Math.ceil((top + view.height / view.scale + more) / cell.height) + 1) * cell.height,
+  };
+}
+
+export const sameRect = (a: Rect | null, b: Rect | null) =>
+  a === b || (a !== null && b !== null && a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom);
+
+/** Each edge's curve, read back from its path; same order as `layout.edges`. */
+export function edgeCurves(layout: Layout): Curve[] {
+  return layout.edges.map((edge) => (edge.path.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number));
+}
+
+/** Whether a curve may cross the rect: its control hull, halved until it's clearly out. Never misses a crossing. */
+export function curveInRect(c: Curve, rect: Rect, depth = 5): boolean {
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = c as [number, number, number, number, number, number, number, number];
+  if (Math.max(x0, x1, x2, x3) < rect.left || Math.min(x0, x1, x2, x3) > rect.right) return false;
+  if (Math.max(y0, y1, y2, y3) < rect.top || Math.min(y0, y1, y2, y3) > rect.bottom) return false;
+  const holds = (x: number, y: number) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  if (depth === 0 || holds(x0, y0) || holds(x3, y3)) return true;
+  const ax = (x0 + x1) / 2, ay = (y0 + y1) / 2, bx = (x1 + x2) / 2, by = (y1 + y2) / 2, cx = (x2 + x3) / 2, cy = (y2 + y3) / 2;
+  const dx = (ax + bx) / 2, dy = (ay + by) / 2, ex = (bx + cx) / 2, ey = (by + cy) / 2;
+  const mx = (dx + ex) / 2, my = (dy + ey) / 2;
+  return curveInRect([x0, y0, ax, ay, dx, dy, mx, my], rect, depth - 1) || curveInRect([mx, my, ex, ey, cx, cy, x3, y3], rect, depth - 1);
+}
+
+/**
+ * What a canvas mounts, in layout order: the screens and moves the rect touches, plus the pinned screens (selected,
+ * focused, playing, dragged) with every move at them, and the pinned move. A move is kept when its line crosses the
+ * rect even if both its screens are outside. `ids` is the compact view's subset; null draws from the whole layout.
+ */
+export function cullGraph(
+  layout: Layout,
+  curves: readonly Curve[],
+  rect: Rect | null,
+  keep: { readonly ids?: ReadonlySet<string> | null; readonly screens?: ReadonlySet<string>; readonly move?: string | null },
+): { nodes: LayoutNode[]; edges: LayoutEdge[]; labels: LayoutEdge[] } {
+  const nw = layout.nodeWidth ?? NODE_WIDTH;
+  const nh = layout.nodeHeight ?? NODE_HEIGHT;
+  const { ids = null, screens, move = null } = keep;
+  const nodes = layout.nodes.filter((node) => {
+    if (ids !== null && !ids.has(node.id)) return false;
+    if (screens?.has(node.id)) return true;
+    return rect !== null && node.x <= rect.right && node.x + nw >= rect.left && node.y <= rect.bottom && node.y + nh >= rect.top;
+  });
+  const edges: LayoutEdge[] = [];
+  const labels: LayoutEdge[] = [];
+  layout.edges.forEach((edge, index) => {
+    if (ids !== null && !(ids.has(edge.from) && ids.has(edge.to))) return;
+    const pinned = !!screens?.has(edge.from) || !!screens?.has(edge.to) || (move !== null && edgeId(edge.from, edge.to) === move);
+    if (pinned || (rect !== null && curveInRect(curves[index]!, rect))) edges.push(edge);
+    const { x, y } = edge.label;
+    if (pinned || (rect !== null && x + LABEL_HALF_WIDTH >= rect.left && x - LABEL_HALF_WIDTH <= rect.right && y + LABEL_HALF_HEIGHT >= rect.top && y - LABEL_HALF_HEIGHT <= rect.bottom)) labels.push(edge);
+  });
+  return { nodes, edges, labels };
 }
 
 /**

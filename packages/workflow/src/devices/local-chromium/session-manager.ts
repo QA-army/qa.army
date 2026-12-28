@@ -21,7 +21,9 @@ import {
 import { chromium, type Browser, type BrowserContext, type Page } from '@qa-army/runner/midscene';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
 import { type EvidenceStore, redactLogLine } from '../../runs/evidence.ts';
+import { liveViewHiddenFor, resolveEffectiveCapturePolicy } from '../../runs/e2e/device-engine.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../../runs/e2e/evidence.ts';
+import { pushNewest, startLiveActivityPublisher } from '../../runs/live-activity.ts';
 import { startPageLiveFramePublisher } from '../../runs/live-frame.ts';
 import {
   assertSafeSessionHandle,
@@ -87,12 +89,22 @@ interface ActiveLocalSession {
   cdpBrowser?: Browser;
   livePage?: Page;
   livePublisher?: { stop(): Promise<void> };
+  activityPublisher?: { stop(): Promise<void> };
   readonly consoleLines: string[];
   readonly networkLines: string[];
   readonly fallbackFrames: Buffer[];
+  /** Saves the logs every LOG_FLUSH_MS while the session runs, so a worker that dies mid-Run still leaves them. */
+  logFlush?: ReturnType<typeof setInterval>;
+  /** The record counts last saved, so an unchanged log isn't written again. */
+  logsSaved?: { console: number; network: number };
   finalizing?: Promise<FinalizedSessionArtifacts>;
   finalized?: FinalizedSessionArtifacts;
 }
+
+/** How often a running session saves its console and network logs. */
+const LOG_FLUSH_MS = 15_000;
+/** Each log upload is tried this many times, waiting 250 ms then 1 s between tries. */
+const LOG_PUT_DELAYS_MS = [250, 1_000] as const;
 
 function sanitizeWorkerId(raw: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
@@ -194,10 +206,13 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
         }
       : undefined;
 
-    const disableVideo = input.disableVideo ?? job.capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
+    const capturePolicy = resolveEffectiveCapturePolicy(job);
+    const hideByPolicy = liveViewHiddenFor(capturePolicy);
+    const disableVideo = input.disableVideo ?? capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO';
     const hideLiveView =
       input.hideLiveView ??
-      (job.capturePolicy === 'ENTIRE_ATTEMPT_NO_VIDEO' || job.capturePolicy === 'SANITIZED_FULL_CHROME');
+      // Same rule as the device engine: only a Run with no video (explicit or via verify_link) hides Live View.
+      hideByPolicy;
 
     const sessionId = `sess_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
     const attemptId = input.attemptId ?? sessionId;
@@ -294,6 +309,8 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
 
       if (hostContext) {
         this.#attachDebuggerListeners(entry, hostContext);
+        entry.logFlush = setInterval(() => { void this.#saveLogs(entry, false); }, LOG_FLUSH_MS);
+        entry.logFlush.unref?.();
       }
       if (!hideLiveView && livePage) {
         const startPublisher = this.#o.startLiveFramePublisher ?? startPageLiveFramePublisher;
@@ -306,6 +323,15 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
           attempt: 1,
           maxWidth: viewport.width,
           maxHeight: viewport.height,
+        });
+      }
+
+      if (!hideLiveView) {
+        entry.activityPublisher = startLiveActivityPublisher({
+          read: () => ({ console: entry.consoleLines, network: entry.networkLines }),
+          evidence: this.#o.evidence,
+          teamId: job.teamId,
+          runId: job.runId,
         });
       }
 
@@ -446,6 +472,45 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     );
   }
 
+  /**
+   * Saves the session's console.ndjson and network.ndjson. While the session runs it writes only logs that grew;
+   * at the end it always writes both, empty or not, so every Run has them. Each upload is tried three times; a
+   * final failure is logged with the Run and returned, never thrown: the verdict never waits on the logs.
+   */
+  async #saveLogs(entry: ActiveLocalSession, final: boolean): Promise<{ console: boolean; network: boolean; error?: string }> {
+    const { job } = entry;
+    const counts = { console: entry.consoleLines.length, network: entry.networkLines.length };
+    if (!final && entry.logsSaved && entry.logsSaved.console === counts.console && entry.logsSaved.network === counts.network) {
+      return { console: true, network: true };
+    }
+    const put = async (name: string, lines: readonly string[]): Promise<string | null> => {
+      const body = new TextEncoder().encode(lines.length > 0 ? `${lines.join('\n')}\n` : '');
+      let last: unknown;
+      for (let attempt = 0; attempt <= LOG_PUT_DELAYS_MS.length; attempt++) {
+        try {
+          await this.#o.evidence.put(job.teamId, job.runId, name, body, { mediaType: 'application/x-ndjson' });
+          return null;
+        } catch (error) {
+          last = error;
+          const delay = LOG_PUT_DELAYS_MS[attempt];
+          if (delay !== undefined) await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+      return last instanceof Error ? last.message : String(last);
+    };
+    const [consoleError, networkError] = await Promise.all([
+      put(CONSOLE_NDJSON_FILE, [...entry.consoleLines]),
+      put(NETWORK_NDJSON_FILE, [...entry.networkLines]),
+    ]);
+    const error = [consoleError && `${CONSOLE_NDJSON_FILE}: ${consoleError}`, networkError && `${NETWORK_NDJSON_FILE}: ${networkError}`].filter(Boolean).join('; ');
+    if (error) {
+      console.warn(`qa-army-platform worker: run ${job.runId}: logs not saved${final ? '' : ' (periodic)'}: ${error.slice(0, 300)}`);
+    } else {
+      entry.logsSaved = counts;
+    }
+    return { console: !consoleError, network: !networkError, ...(error ? { error: error.slice(0, 300) } : {}) };
+  }
+
   #lookup(idOrRef: string): ActiveLocalSession | undefined {
     return this.#bySessionId.get(idOrRef) ?? this.#byEndpointRef.get(idOrRef);
   }
@@ -457,6 +522,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     let consoleSeq = 0;
     let networkSeq = 0;
     let reqCounter = 0;
+    let pageCounter = 0;
     const reqTrack = new WeakMap<object, { id: string; startedMs: number }>();
     const nextReqId = () =>
       `req_${createHash('sha256').update(`${runStartMs}:${++reqCounter}`).digest('hex').slice(0, 24)}`;
@@ -465,11 +531,12 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       if (!targetPage || typeof targetPage.on !== 'function' || attached.has(targetPage)) return;
       attached.add(targetPage);
       entry.livePage = targetPage;
+      const pageId = `page_${++pageCounter}`;
 
       targetPage.on('console', (msg) => {
-        if (entry.consoleLines.length >= MAX_CONSOLE_RECORDS) return;
         const loc = typeof msg.location === 'function' ? msg.location() : undefined;
-        entry.consoleLines.push(
+        pushNewest(
+          entry.consoleLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'console',
@@ -477,7 +544,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: Math.max(0, this.#now() - runStartMs),
             kind: 'console',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: {},
             payload: {
               level: msg.type(),
@@ -485,12 +552,13 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               source: loc?.url ? safePathUrl(loc.url) : 'page',
             },
           }),
+          MAX_CONSOLE_RECORDS,
         );
       });
 
       targetPage.on('pageerror', (err) => {
-        if (entry.consoleLines.length >= MAX_CONSOLE_RECORDS) return;
-        entry.consoleLines.push(
+        pushNewest(
+          entry.consoleLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'console',
@@ -498,7 +566,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: Math.max(0, this.#now() - runStartMs),
             kind: 'console',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: {},
             payload: {
               level: 'error',
@@ -506,15 +574,16 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               source: 'pageerror',
             },
           }),
+          MAX_CONSOLE_RECORDS,
         );
       });
 
       targetPage.on('request', (req) => {
-        if (entry.networkLines.length >= MAX_NETWORK_RECORDS) return;
         const id = nextReqId();
         const monotonicMs = Math.max(0, this.#now() - runStartMs);
         reqTrack.set(req, { id, startedMs: monotonicMs });
-        entry.networkLines.push(
+        pushNewest(
+          entry.networkLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
@@ -522,7 +591,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.request',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(req.url()),
@@ -530,17 +599,18 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               resource_type: req.resourceType(),
             },
           }),
+          MAX_NETWORK_RECORDS,
         );
       });
 
       targetPage.on('response', (res) => {
-        if (entry.networkLines.length >= MAX_NETWORK_RECORDS) return;
         const req = res.request();
         const monotonicMs = Math.max(0, this.#now() - runStartMs);
         const tracked = reqTrack.get(req);
         const id = tracked?.id ?? nextReqId();
         const headers = res.headers();
-        entry.networkLines.push(
+        pushNewest(
+          entry.networkLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
@@ -548,7 +618,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.response',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(res.url()),
@@ -559,15 +629,16 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
             },
           }),
+          MAX_NETWORK_RECORDS,
         );
       });
 
       targetPage.on('requestfailed', (req) => {
-        if (entry.networkLines.length >= MAX_NETWORK_RECORDS) return;
         const monotonicMs = Math.max(0, this.#now() - runStartMs);
         const tracked = reqTrack.get(req);
         const id = tracked?.id ?? nextReqId();
-        entry.networkLines.push(
+        pushNewest(
+          entry.networkLines,
           JSON.stringify({
             schema_version: 'browser-debugger-record.v1',
             stream: 'network',
@@ -575,7 +646,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
             observed_at: new Date(this.#now()).toISOString(),
             monotonic_ms: monotonicMs,
             kind: 'network.failed',
-            page_id: 'page_1',
+            page_id: pageId,
             correlation: { request_id: id },
             payload: {
               url: safePathUrl(req.url()),
@@ -586,6 +657,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
               ...(tracked ? { duration_ms: Math.max(0, monotonicMs - tracked.startedMs) } : {}),
             },
           }),
+          MAX_NETWORK_RECORDS,
         );
       });
     };
@@ -605,30 +677,20 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     let webmKey: string | undefined;
     let consoleKey: string | undefined;
     let networkKey: string | undefined;
+    let logsReport: FinalizedSessionArtifacts['logs'];
 
     try {
-      await entry.livePublisher?.stop().catch(() => {});
+      await Promise.all([entry.livePublisher?.stop().catch(() => {}), entry.activityPublisher?.stop()]);
       entry.livePublisher = undefined;
+      entry.activityPublisher = undefined;
 
-      // Upload host-owned continuous console & network debugger logs.
-      const consoleBody = entry.consoleLines.length > 0 ? `${entry.consoleLines.join('\n')}\n` : '';
-      const networkBody = entry.networkLines.length > 0 ? `${entry.networkLines.join('\n')}\n` : '';
-      await this.#o.evidence
-        .put(job.teamId, job.runId, CONSOLE_NDJSON_FILE, new TextEncoder().encode(consoleBody), {
-          mediaType: 'application/x-ndjson',
-        })
-        .then(() => {
-          consoleKey = CONSOLE_NDJSON_FILE;
-        })
-        .catch(() => {});
-      await this.#o.evidence
-        .put(job.teamId, job.runId, NETWORK_NDJSON_FILE, new TextEncoder().encode(networkBody), {
-          mediaType: 'application/x-ndjson',
-        })
-        .then(() => {
-          networkKey = NETWORK_NDJSON_FILE;
-        })
-        .catch(() => {});
+      // Upload host-owned continuous console & network debugger logs, retried; a failure is logged and reported.
+      if (entry.logFlush) clearInterval(entry.logFlush);
+      entry.logFlush = undefined;
+      const saved = await this.#saveLogs(entry, true);
+      if (saved.console) consoleKey = CONSOLE_NDJSON_FILE;
+      if (saved.network) networkKey = NETWORK_NDJSON_FILE;
+      logsReport = { console: entry.consoleLines.length, network: entry.networkLines.length, ...(saved.error ? { error: saved.error } : {}) };
 
       // Disconnect any attached CDP client, then release the ODR-owned persistent Chromium context
       // so Playwright flushes its single continuous `.webm` file and ODR verifies PGID closure.
@@ -645,6 +707,8 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
         webmKey = persisted.webmKey;
       }
     } finally {
+      if (entry.logFlush) clearInterval(entry.logFlush);
+      entry.logFlush = undefined;
       this.#byEndpointRef.delete(handle.endpointRef);
       this.#bySessionId.delete(handle.sessionId);
       await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
@@ -659,6 +723,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       ...(webmKey ? { webmKey } : {}),
       ...(consoleKey ? { consoleKey } : {}),
       ...(networkKey ? { networkKey } : {}),
+      ...(logsReport ? { logs: logsReport } : {}),
       recordingStartEpochMs: handle.recordingStartEpochMs,
       durationMs,
       closureVerified,

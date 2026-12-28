@@ -387,10 +387,13 @@ def main():
     with TemporaryDirectory() as home:
         os.environ.update(HERMES_HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
         os.chdir(home)
+        # hermes-agent==0.17.0 clamps api_max_retries via max(n, 1) (1 = 0 retries).
+        # Setting 2 grants exactly 1 Hermes-level retry for transient 429/529 rate limits,
+        # matching plan-pr-check.py.
         Path("config.yaml").write_text(json.dumps({
             "tools": {"tool_search": {"enabled": "off"}},
             "memory": {"memory_enabled": False, "user_profile_enabled": False, "provider": ""},
-            "agent": {"api_max_retries": 0},
+            "agent": {"api_max_retries": 2},
             "model": {"streaming": False},
         }))
         sys.path.insert(0, job["hermesRoot"])

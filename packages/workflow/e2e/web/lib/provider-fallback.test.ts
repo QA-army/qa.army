@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { wrapLanguageModel } from 'ai';
-import { resolveAgentSelection, resolveFallbackSelection, toBedrockModelId } from './agent.ts';
+import { BEDROCK_STABLE_MODELS, resolveAgentSelection, resolveFallbackChain, resolveFallbackSelection, toBedrockModelId } from './agent.ts';
 import { fallbackReason, ProviderBreaker, providerFallbackMiddleware } from './provider-fallback.ts';
 
 const creditError = Object.assign(new Error('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'), { statusCode: 400 });
@@ -28,7 +28,7 @@ const params = { prompt: [{ role: 'user', content: [{ type: 'text', text: 'Is th
 function wrapped(primary: ReturnType<typeof fakeModel>, fallback: ReturnType<typeof fakeModel>, breaker: ProviderBreaker, log: string[] = []) {
   return wrapLanguageModel({
     model: primary.model as never,
-    middleware: providerFallbackMiddleware({ primaryProvider: 'anthropic', fallbackProvider: 'bedrock', fallback: fallback.model as never, breaker, log: (l) => log.push(l) }),
+    middleware: providerFallbackMiddleware({ primaryLabel: 'anthropic/claude-sonnet-5-5', fallbacks: [{ label: 'bedrock/global.anthropic.claude-sonnet-4-6', model: fallback.model as never }], breaker, log: (l) => log.push(l) }),
   });
 }
 
@@ -56,7 +56,7 @@ test('an empty Anthropic balance moves the call to Bedrock, and later calls skip
   assert.deepEqual(first.content, [{ type: 'text', text: 'yes' }]);
   assert.equal(primary.calls.length, 1);
   assert.equal(fallback.calls.length, 1);
-  assert.match(log[0]!, /anthropic unavailable \(credits\); using bedrock/);
+  assert.match(log[0]!, /anthropic\/claude-sonnet-5-5 unavailable \(credits\); using bedrock\//);
 
   await model.doGenerate(params as never);
   assert.equal(primary.calls.length, 1, 'the open breaker skips the empty account');
@@ -103,17 +103,74 @@ test('an invalid request is not retried elsewhere, and a failed fallback surface
   await assert.rejects(Promise.resolve(wrapped(fakeModel('anthropic', fail(creditError)), deadFallback, new ProviderBreaker(60_000)).doGenerate(params as never)), /credit balance is too low/);
 });
 
-test('resolveFallbackSelection pairs Anthropic with Bedrock both ways', () => {
-  const anthropic = resolveAgentSelection({ ANTHROPIC_API_KEY: 'k' });
-  assert.deepEqual(resolveFallbackSelection(anthropic, { ANTHROPIC_API_KEY: 'k' }), { provider: 'bedrock', modelId: 'us.anthropic.claude-sonnet-5-5' });
+test('the chain walks every fallback in order until one answers, and skips one whose account is empty', async () => {
+  const breaker = new ProviderBreaker(60_000);
+  const denied = Object.assign(new Error('User is not authorized to perform: bedrock:InvokeModel'), { name: 'AccessDeniedException', $metadata: { httpStatusCode: 403 } });
+  const throttled = Object.assign(new Error('Too many tokens per day, please wait before trying again.'), { name: 'ThrottlingException' });
+  const primary = fakeModel('anthropic', fail(creditError));
+  const b1 = fakeModel('bedrock', fail(denied));
+  const b2 = fakeModel('bedrock', fail(throttled));
+  const gemini = fakeModel('gemini', ok('gemini'));
+  const log: string[] = [];
+  const model = wrapLanguageModel({
+    model: primary.model as never,
+    middleware: providerFallbackMiddleware({
+      primaryLabel: 'anthropic/claude-sonnet-5-5',
+      fallbacks: [
+        { label: 'bedrock/us.anthropic.claude-sonnet-5-5', model: b1.model as never },
+        { label: 'bedrock/global.anthropic.claude-sonnet-4-6', model: b2.model as never },
+        { label: 'gemini/gemini-4-neon', model: gemini.model as never },
+      ],
+      breaker,
+      log: (l) => log.push(l),
+    }),
+  });
+  assert.deepEqual((await model.doGenerate(params as never)).content, [{ type: 'text', text: 'gemini' }]);
+  assert.deepEqual([primary.calls.length, b1.calls.length, b2.calls.length, gemini.calls.length], [1, 1, 1, 1]);
+  await model.doGenerate(params as never);
+  assert.deepEqual([primary.calls.length, b1.calls.length, b2.calls.length, gemini.calls.length], [1, 1, 2, 2], 'empty and refused accounts are skipped; a throttled one is retried');
+  assert.ok(log.some((l) => /unavailable \(credits\)/.test(l)));
+
+  // Every entry failing surfaces the primary's error.
+  const allDown = wrapLanguageModel({
+    model: fakeModel('anthropic', fail(creditError)).model as never,
+    middleware: providerFallbackMiddleware({ primaryLabel: 'anthropic/x', fallbacks: [{ label: 'bedrock/y', model: fakeModel('bedrock', fail(throttled)).model as never }], breaker: new ProviderBreaker(60_000), log: () => {} }),
+  });
+  await assert.rejects(Promise.resolve(allDown.doGenerate(params as never)), /credit balance is too low/);
+});
+
+test('resolveFallbackChain: Bedrock profiles the workers can call, then Anthropic and Gemini when their keys exist', () => {
+  const env = { QAARMY_AGENT_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'a', GEMINI_API_KEY: 'g', QAARMY_AGENT_MODEL: 'global.anthropic.claude-sonnet-4-6', QAARMY_ANTHROPIC_MODEL: 'claude-sonnet-5-5' };
+  const chain = resolveFallbackChain(resolveAgentSelection(env), env);
+  assert.deepEqual(chain.map((c) => `${c.provider}/${c.modelId}`), [
+    'bedrock/us.anthropic.claude-sonnet-5-5',
+    'bedrock/global.anthropic.claude-sonnet-4-6',
+    'bedrock/us.anthropic.claude-sonnet-4-6',
+    'bedrock/global.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'gemini/gemini-4-neon',
+  ], 'Anthropic itself is the primary, so it is not repeated');
+
+  const bedrockEnv = { QAARMY_AGENT_PROVIDER: 'bedrock', QAARMY_AGENT_MODEL: 'global.anthropic.claude-sonnet-4-6', ANTHROPIC_API_KEY: 'a', GEMINI_API_KEY: 'g' };
+  const fromBedrock = resolveFallbackChain(resolveAgentSelection(bedrockEnv), bedrockEnv);
+  assert.deepEqual(fromBedrock.map((c) => `${c.provider}/${c.modelId}`), [
+    'bedrock/us.anthropic.claude-sonnet-4-6',
+    'bedrock/global.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'anthropic/claude-sonnet-4-6',
+    'gemini/gemini-4-neon',
+  ]);
+  assert.equal(fromBedrock.find((c) => c.provider === 'anthropic')!.apiKey, 'a');
+
+  const noKeys = resolveFallbackChain(resolveAgentSelection({}), {});
+  assert.deepEqual(noKeys.map((c) => c.modelId), [...BEDROCK_STABLE_MODELS], 'Bedrock alone still has other profiles');
+
+  assert.deepEqual(resolveFallbackChain(resolveAgentSelection(env), { ...env, QAARMY_AGENT_FALLBACK_PROVIDER: 'off' }), []);
+  assert.deepEqual(resolveFallbackChain(resolveAgentSelection(env), { ...env, QAARMY_AGENT_FALLBACK_PROVIDER: 'gemini' }).map((c) => c.provider), ['gemini']);
+  assert.deepEqual(
+    resolveFallbackChain(resolveAgentSelection(env), { ...env, QAARMY_AGENT_FALLBACKS: 'gemini, bedrock=us.anthropic.claude-sonnet-4-6' }).map((c) => `${c.provider}/${c.modelId}`),
+    ['gemini/gemini-4-neon', 'bedrock/us.anthropic.claude-sonnet-4-6'],
+  );
+  assert.deepEqual(resolveFallbackChain(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a', QAARMY_AGENT_FALLBACKS: 'gemini' }), [], 'an entry without its key is left out');
   assert.equal(toBedrockModelId('claude-haiku-4-5-20251001'), 'us.anthropic.claude-haiku-4-5-20251001-v1:0');
-  assert.equal(toBedrockModelId('us.anthropic.claude-sonnet-5-5'), 'us.anthropic.claude-sonnet-5-5');
-
-  const bedrock = resolveAgentSelection({ QAARMY_AGENT_PROVIDER: 'bedrock', ANTHROPIC_API_KEY: 'k' });
-  assert.deepEqual(resolveFallbackSelection(bedrock, { QAARMY_AGENT_PROVIDER: 'bedrock', ANTHROPIC_API_KEY: 'k' }), { provider: 'anthropic', modelId: 'claude-sonnet-5-5', apiKey: 'k' });
-  assert.equal(resolveFallbackSelection(resolveAgentSelection({}), {}), null, 'Bedrock with no Anthropic key has nothing to fall back to');
-
-  assert.equal(resolveFallbackSelection(anthropic, { ANTHROPIC_API_KEY: 'k', QAARMY_AGENT_FALLBACK_PROVIDER: 'off' }), null);
-  assert.deepEqual(resolveFallbackSelection(anthropic, { ANTHROPIC_API_KEY: 'k', QAARMY_FALLBACK_MODEL: 'us.anthropic.claude-sonnet-4-6' }), { provider: 'bedrock', modelId: 'us.anthropic.claude-sonnet-4-6' });
-  assert.throws(() => resolveFallbackSelection(anthropic, { QAARMY_AGENT_FALLBACK_PROVIDER: 'openai' }), /Unsupported/);
+  assert.equal(resolveFallbackSelection(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a' })!.modelId, 'us.anthropic.claude-sonnet-5-5');
+  assert.throws(() => resolveFallbackChain(resolveAgentSelection(env), { QAARMY_AGENT_FALLBACK_PROVIDER: 'openai' }), /Unsupported/);
 });

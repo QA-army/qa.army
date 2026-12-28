@@ -7,6 +7,7 @@
   import { follow, router, runHref, workspaceHref } from '../lib/router.svelte';
   import RunDetail from '../run-page/run/RunDetail.svelte';
   import RunReceipt from '../run/RunReceipt.svelte';
+  import RunFacts from '../run/RunFacts.svelte';
   import { createLocalRunClient, localPageState, localRunMetrics } from '../run-page/local-run';
   import type { RunConnection } from '../run-page/run/model';
 
@@ -17,9 +18,10 @@
   const follower = new RunFollower(runId);
   let now = $state(Date.now());
   let context = $state<{ view: WorkspaceView | null; test: TestVersion | null; groupId: string | null }>({ view: null, test: null, groupId: null });
+  let contextController: AbortController | null = null;
   const clock = setInterval(() => { now = Date.now(); }, 1_000);
   onMount(() => { follower.start(); });
-  onDestroy(() => { follower.stop(); clearInterval(clock); });
+  onDestroy(() => { follower.stop(); contextController?.abort(); clearInterval(clock); });
 
   const run = $derived(follower.run);
   const location = $derived(follower.location);
@@ -31,15 +33,26 @@
     if (!run) return;
     const key = `${run.workspaceId}/${run.projectId}/${run.admission.testId}@${run.admission.testRevision}`;
     if (key === contextFor) return;
+    if (contextFor) context = { view: null, test: null, groupId: null };
     contextFor = key;
+    contextController?.abort();
+    const controller = new AbortController();
+    contextController = controller;
     const { workspaceId, projectId } = run;
     const { testId, testRevision } = run.admission;
-    Promise.allSettled([api.getWorkspace(workspaceId), api.listTests(workspaceId, projectId), api.listTestGroups(workspaceId, projectId)]).then(([view, tests, groups]) => {
-      if (contextFor !== key) return;
-      const test = tests.status === 'fulfilled' ? tests.value.find((item) => item.id === testId && item.revision === testRevision) ?? null : null;
-      const groupId = groups.status === 'fulfilled' ? groups.value.find(group => group.testIds.includes(testId))?.id ?? null : null;
-      context = { groupId, view: view.status === 'fulfilled' ? view.value : null, test };
-    });
+    const active = () => !controller.signal.aborted && contextFor === key;
+    api.getWorkspace(workspaceId, controller.signal).then(
+      (view) => { if (active()) context.view = view; },
+      () => {},
+    );
+    api.getTestVersion(workspaceId, projectId, testId, testRevision, controller.signal).then(
+      (test) => { if (active()) context.test = test; },
+      () => {},
+    );
+    api.listTestGroups(workspaceId, projectId, controller.signal).then(
+      (groups) => { if (active()) context.groupId = groups.find(group => group.testIds.includes(testId))?.id ?? null; },
+      () => {},
+    );
   });
 
   const connection = $derived(({ connecting: 'refreshing', live: 'connected', reconnecting: 'reconnecting', settled: 'connected', stopped: 'connected' } as Record<Connection, RunConnection>)[follower.connection]);
@@ -83,28 +96,9 @@
       </nav>
     {/if}
   {/snippet}
-  {#snippet issues()}
+  {#snippet summaryExtra()}
     {#if run}
-      {#if run.admission.memoryRevisions.length}
-        <section class="panel" aria-labelledby="memory-heading">
-          <div class="panel__head">
-            <h2 id="memory-heading">Project Memory</h2>
-          </div>
-          <div class="panel__body memory-supply">
-            {#if run.suppliedMemory}
-              {#each run.suppliedMemory as fact (`${fact.id}@${fact.revision}`)}
-                <p class="memory-fact"><span class="mono">{fact.kind === 'hermes_skill' ? 'Hermes skill · ' : ''}{fact.id} · revision {fact.revision}</span><span>{fact.text}</span></p>
-              {/each}
-              <p class="small muted">Supplied to this Run’s worker</p>
-            {:else}
-              {#each run.admission.memoryRevisions as pin (`${pin.id}@${pin.revision}`)}
-                <p class="mono">{pin.id} · revision {pin.revision}</p>
-              {/each}
-              <p class="small muted">Pinned at admission. Worker supply has not been recorded.</p>
-            {/if}
-          </div>
-        </section>
-      {/if}
+      <RunFacts {run} />
       {#if location}<RunReceipt {run} {location} />{/if}
     {/if}
   {/snippet}
@@ -112,6 +106,4 @@
 
 <style>
   .crumbs a { color: inherit; }
-  .memory-supply { display: grid; gap: 8px; }
-  .memory-fact { display: grid; gap: 4px; margin: 0; font-size: 13px; }
 </style>

@@ -61,6 +61,16 @@ export interface LiveCapabilityPayload {
   readonly expiresAt: string;
 }
 
+/** One redacted `browser-debugger-record.v1`, as stored in console.ndjson and network.ndjson. */
+export type LiveActivityRecord = Readonly<Record<string, unknown>>;
+
+export interface LiveActivityPayload {
+  /** Counts up for every snapshot of the Run. */
+  readonly revision: number;
+  readonly console: readonly LiveActivityRecord[];
+  readonly network: readonly LiveActivityRecord[];
+}
+
 export interface EvidenceStore {
   /** Stores (or replaces) one file. Throws on a name outside EVIDENCE_NAME. */
   put(teamId: string, runId: string, name: string, bytes: Uint8Array, meta?: EvidenceMeta): Promise<EvidenceItem>;
@@ -72,11 +82,13 @@ export interface EvidenceStore {
   /** Everything stored for the run, by name, with the sha256 recorded when each was written. */
   list(teamId: string, runId: string): Promise<EvidenceItem[]>;
   /** Publishes an ephemeral live-view frame sidecar outside the finalized evidence manifest. */
-  putLiveFrame?(teamId: string, runId: string, frame: LiveFramePayload): Promise<void>;
+  putLiveFrame?(teamId: string, runId: string, frame: LiveFramePayload): Promise<void | boolean>;
   /** Reads the latest ephemeral live-view frame sidecar, or null when none exists. */
   getLiveFrame?(teamId: string, runId: string): Promise<LiveFramePayload | null>;
   /** Publishes an ephemeral provider live-view capability sidecar outside the finalized evidence manifest. */
   putLiveCapability?(teamId: string, runId: string, capability: LiveCapabilityPayload): Promise<void>;
+  /** Replaces the newest console and network records of a running Run. False when nobody could see them. */
+  putLiveActivity?(teamId: string, runId: string, activity: LiveActivityPayload): Promise<boolean>;
   /** Clears ephemeral live-view sidecars when an attempt finishes. */
   clearLiveView?(teamId: string, runId: string): Promise<void>;
 }

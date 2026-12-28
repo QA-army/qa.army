@@ -15,8 +15,11 @@ export type TestAccount = Schemas["TestAccount"];
 export type TestAccountInput = Schemas["TestAccountInput"];
 export type TestGroup = Schemas["TestGroup"];
 export type TestVersion = Schemas["TestVersion"];
+export type TestVersionSummary = Schemas["TestVersionSummary"];
+export type WorkspaceMemoryContext = Schemas["WorkspaceMemoryContext"];
 export type Memory = Schemas["Memory"];
 export type Run = Schemas["Run"];
+export type RunSummary = Schemas["RunSummary"];
 export type Admission = Schemas["Admission"];
 export type Candidate = Schemas["Candidate"];
 export type RunEvent = Schemas["RunEvent"];
@@ -63,6 +66,28 @@ function isProblem(value: unknown): value is Problem {
 }
 
 const seg = encodeURIComponent;
+
+export interface RunListOptions {
+  idempotencyKey?: string;
+  testId?: string;
+  limit?: number;
+  offset?: number;
+  before?: string;
+  latestPerTest?: boolean;
+}
+
+function runQuery(options?: RunListOptions) {
+  if (!options) return "";
+  const params = new URLSearchParams();
+  if (options.idempotencyKey) params.set("idempotencyKey", options.idempotencyKey);
+  if (options.testId) params.set("testId", options.testId);
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.before) params.set("before", options.before);
+  if (options.latestPerTest !== undefined) params.set("latestPerTest", options.latestPerTest ? "true" : "false");
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
 
 async function request<T>(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
   let response: Response;
@@ -120,8 +145,8 @@ export const api = {
         ? `/v1/workspaces/${seg(account.workspaceId)}/projects/${seg(account.projectId)}/test-accounts/${seg(account.id)}`
         : `/v1/workspaces/${seg(account.workspaceId)}/test-accounts/${seg(account.id)}`,
       { method: "DELETE" }),
-  listTestGroups: (workspaceId: string, projectId: string) => request<TestGroup[]>(
-    `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`),
+  listTestGroups: (workspaceId: string, projectId: string, signal?: AbortSignal) => request<TestGroup[]>(
+    `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/test-groups`, {}, signal),
   saveTestGroup: (project: Project, id: string, body: Schemas["TestGroupInput"]) => request<TestGroup>(
     `/v1/workspaces/${seg(project.workspaceId)}/projects/${seg(project.id)}/test-groups/${seg(id)}`, { method: "PUT", body: JSON.stringify(body) }),
   assignTestGroup: (project: Project, testId: string, groupId: string, previousGroupId: string, previousRevision: number) => request<Schemas["TestGroupAssignment"]>(
@@ -130,6 +155,9 @@ export const api = {
   listTests: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests`, {}, signal),
+  getTestVersion: (workspaceId: string, projectId: string, testId: string, revision: number, signal?: AbortSignal) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/tests/{testId}/versions/{revision}", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/tests/${seg(testId)}/versions/${revision}`, {}, signal),
   saveMemory: (memory: Memory) => request<Memory>(
     memory.projectId
       ? `/v1/workspaces/${seg(memory.workspaceId)}/projects/${seg(memory.projectId)}/memory/${seg(memory.id)}/versions/${memory.revision}`
@@ -144,14 +172,23 @@ export const api = {
   listWorkspaceMemory: (workspaceId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/workspaces/{workspaceId}/memory", "get">>(
       `/v1/workspaces/${seg(workspaceId)}/memory`, {}, signal),
+  getWorkspaceMemoryContext: (workspaceId: string, signal?: AbortSignal) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/memory/context", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/memory/context`, {}, signal),
   listEngines: () => request<Ok<"/v1/engines", "get">>("/v1/engines"),
   submitRun: (admission: Admission) =>
     request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "post">>(
       `/v1/workspaces/${seg(admission.workspaceId)}/projects/${seg(admission.projectId)}/runs`,
       { method: "POST", body: JSON.stringify(admission) }),
-  listRuns: (workspaceId: string, projectId: string, signal?: AbortSignal) =>
-    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "get">>(
-      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs`, {}, signal),
+  listRuns: (workspaceId: string, projectId: string, optionsOrSignal?: RunListOptions | AbortSignal, signal?: AbortSignal) => {
+    const opts = optionsOrSignal instanceof AbortSignal ? undefined : optionsOrSignal;
+    const sig = optionsOrSignal instanceof AbortSignal ? optionsOrSignal : signal;
+    return request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs${runQuery(opts)}`, {}, sig);
+  },
+  listRunSummaries: (workspaceId: string, projectId: string, options?: Omit<RunListOptions, "idempotencyKey">, signal?: AbortSignal) =>
+    request<Ok<"/v1/workspaces/{workspaceId}/projects/{projectId}/runs/summaries", "get">>(
+      `/v1/workspaces/${seg(workspaceId)}/projects/${seg(projectId)}/runs/summaries${runQuery(options)}`, {}, signal),
   resolveRun: (runId: string, signal?: AbortSignal) =>
     request<Ok<"/v1/runs/{runId}/location", "get">>(`/v1/runs/${seg(runId)}/location`, {}, signal),
   getRun: (location: RunLocation, signal?: AbortSignal) =>
