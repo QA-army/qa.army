@@ -29,6 +29,7 @@ import {
   normalizeSafeRelativeRoute,
   type ObserveScreenInput,
 } from '../src/temporal/discovery-run.ts';
+import { noWorkLifecycle } from '../src/temporal/work-lifecycle.ts';
 import {
   CONTROL_QUEUE,
   DISCOVERY_RUN_WORKFLOW_TYPE,
@@ -191,6 +192,7 @@ test('DiscoveryRunWorkflow turn loop: cross-origin drift block, 25-turn continue
     };
 
     const controlActs = {
+      ...noWorkLifecycle,
       enrichExploreContext: async (input: DiscoveryRunInput) => ({ ...input, contextEnriched: true }),
       decideNextExploreStepActivity: async (input: DecideNextExploreStepInput): Promise<ExploreStepDecision> => {
         decideTurns.push(input.observation.turn);
