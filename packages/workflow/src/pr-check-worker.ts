@@ -12,8 +12,8 @@
 //                            The credentials stay in this process: the lease is a reference, and only the
 //                            e2e child gets the values, as env (QAARMY_USER_*) and an e2e secret. Unset: no
 //                            pool, and a login step is refused. The password and the code are entered only on
-//                            the Run's own site and the account's origins (a list, or QA_ARMY_USER_ORIGINS,
-//                            comma-separated): list your identity provider there if sign-in happens on its site.
+//                            the Run's own site, the account's login sites (origins, a list, or QA_ARMY_USER_ORIGINS,
+//                            comma-separated) and https sites on the same registered domains: list your identity provider there if sign-in happens on its site.
 //
 // Hosted (HOSTED=1): no local default at all. Every port comes from the module QA_ARMY_PORTS_MODULE
 // names, whose `createPorts(env)` returns { store, evidence, admitPrCheckRun, resolvePrTarget,

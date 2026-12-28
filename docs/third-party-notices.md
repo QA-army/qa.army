@@ -14,6 +14,7 @@ QA.army's first-party platform code is released under the [AGPL-3.0-only License
 | Temporal TypeScript SDK | 1.24.0 | MIT | Worker and client |
 | Temporal server, admin-tools, UI | 1.32.2 / 1.32.2 / 2.56.1 | MIT | Durable execution (`temporalio/*` images) |
 | OpenDeviceRouter | `3b5feff` | MIT | Local Chromium and device session leasing |
+| tldts, tldts-core | 7.6.10 | MIT (includes the Public Suffix List, MPL-2.0) | Which addresses belong to one registered domain |
 | node-postgres (`pg`) | 8.23.1 | MIT | Database client |
 | Ajv, ajv-formats | 8.17.1 / 3.0.1 | MIT | Contract validation |
 | PostgreSQL | 17.12 | PostgreSQL License | Database (`postgres` image) |

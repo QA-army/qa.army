@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { acquireBrowser } from "@qa-army/runner/local-chromium";
 import { LocalChromiumSessionManager } from "./src/devices/local-chromium/session-manager.ts";
 import { E2eStepRunner } from "./src/runs/e2e/step-runner.ts";
 import { MidsceneStepRunner } from "./src/runs/midscene/engine.ts";
@@ -44,6 +45,8 @@ let shop, other;
 const shopServer = site("shop", () => ({
   "/own": form(),
   "/redirect": { location: `${other}/login` },
+  [`/out?to=${encodeURIComponent(`${other}/login`)}`]: { location: `${other}/login` },
+  "/leave": `<h1>Shop</h1><script>location.replace("/out?to=${encodeURIComponent(`${other}/login`)}")</script>`,
   "/frame": `<h1>Shop</h1><iframe src="${other}/login" width="600" height="300"></iframe>`,
   "/tab": `<h1>Shop</h1><script>window.open("${other}/login")</script>`,
   "/form": form(`${other}/session`),
@@ -52,6 +55,23 @@ const shopServer = site("shop", () => ({
 const otherServer = site("other", () => ({ "/login": form(), "/around": `<h1>Other</h1><iframe src="${shop}/own" width="600" height="300"></iframe>` }));
 shop = await listen(shopServer);
 other = await listen(otherServer);
+
+// Sites with real domain names. The browser never asks the network for them: every request is answered here.
+const moved = {
+  "https://example.com": "https://www.example.com", "https://app.example.com": "https://auth.example.com",
+  "https://store.example.com": "http://www.example.com", "https://shop-one.vercel.app": "https://shop-two.vercel.app",
+  "https://shop-one.github.io": "https://shop-two.github.io",
+  "https://example.net": "https://example.net.example.org", "https://example.org": "https://www-example.org",
+  "https://pay.example.com": "https://pay.example.com:8443", "https://a.shop.internal": "https://b.shop.internal", "https://shop.example.edu": "https://login.example.info",
+};
+const named = async (route) => {
+  const { origin, pathname } = new URL(route.request().url());
+  const body = route.request().postData();
+  if (body) received.push({ site: origin, path: pathname, body: decodeURIComponent(body) });
+  if (pathname === "/typed") return await route.fulfill({ status: 204 });
+  const page = route.request().method() === "POST" ? "<h1>Welcome back</h1>" : moved[origin] ? `<script>location.replace("${moved[origin]}/login")</script>` : form();
+  await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><title>${origin}</title>${page}` });
+};
 
 // The stand-in for the model: it fills the field on screen, submits, and says the step is done. Told no, it asks again.
 const requests = [];
@@ -82,9 +102,17 @@ const model = createServer(async (req, res) => {
 });
 const modelOrigin = await listen(model);
 const evidence = new MemoryEvidenceStore();
-const manager = new LocalChromiumSessionManager({ workDir, evidence, workerId: "saved-sign-in" });
-// The account by its reference: "own" lists nothing beyond the Run's own site, "listed" lists the other one too.
-const user = (ref) => ({ email: "qa@example.test", password: PASSWORD, ...(ref.startsWith("code") ? { otp: CODE } : {}), ...(ref.endsWith("listed") ? { origins: [other] } : {}) });
+const manager = new LocalChromiumSessionManager({
+  workDir, evidence, workerId: "saved-sign-in",
+  acquireBrowser: async (root, owner, options) => {
+    let context;
+    const session = await acquireBrowser(root, owner, { ...options, onContext: (opened) => { context = opened; options.onContext?.(opened); } });
+    await context.route((url) => url.hostname !== "127.0.0.1" && url.protocol.startsWith("http"), named);
+    return session;
+  },
+});
+// The account by its reference: "own" lists nothing beyond the Run's own site, "listed" lists the other ones too.
+const user = (ref) => ({ email: "qa@example.test", password: PASSWORD, ...(ref.startsWith("code") ? { otp: CODE } : {}), ...(ref.endsWith("listed") ? { origins: [other, "https://example.info"] } : {}) });
 const e2e = new E2eStepRunner({
   e2eRoot: here, projectDir: join(here, "e2e", "web"), workDir, endpointResolver: manager, getLivePage: (id) => manager.getLivePage(id), evidence, user,
   persistentServer: true, stepTimeoutMs: 90_000,
@@ -107,10 +135,10 @@ const midscene = new MidsceneStepRunner({
 
 let runs = 0;
 /** One sign-in step on its own page: how it ended, and which site was given the value. */
-async function signIn(path, { type = "login", userRef = "own", runner = "e2e" } = {}) {
+async function signIn(at, { type = "login", userRef = "own", runner = "e2e" } = {}) {
   const step = { type, title: type === "login" ? "Sign in" : type === "signup" ? "Create an account" : "Enter the code" };
   const id = `${++runs}`;
-  const job = { runId: `run-sign-in-${id}`, teamId: "wsp-sign-in", testId: `tst-sign-in-${id}`, platform: "web", targetUrl: `${shop}${path}`, steps: [step] };
+  const job = { runId: `run-sign-in-${id}`, teamId: "wsp-sign-in", testId: `tst-sign-in-${id}`, platform: "web", targetUrl: at.startsWith("/") ? `${shop}${at}` : at, steps: [step] };
   const session = await manager.openSession({ job, lane: "real", attemptId: "a1" });
   received.length = 0;
   try {
@@ -120,7 +148,7 @@ async function signIn(path, { type = "login", userRef = "own", runner = "e2e" } 
     const value = type === "verify_otp" ? CODE : PASSWORD;
     // Any part of the value counts: a page reports each keystroke.
     const got = (name) => received.some((r) => r.site === name && r.body.includes(value.slice(0, 10)));
-    const result = { path, type, runner, userRef, status, failureCode, reason, shop: got("shop"), other: got("other") };
+    const result = { at, type, runner, userRef, status, failureCode, reason, shop: got("shop"), other: got("other"), named: Object.values(moved).filter(got) };
     receipt.push(result);
     return result;
   } finally {
@@ -131,12 +159,20 @@ async function signIn(path, { type = "login", userRef = "own", runner = "e2e" } 
 const entered = (r, where, what) => check(r.status === "PASSED" && r[where], `${what}: signed in (got ${r.status}: ${r.reason ?? ""})`);
 const withheld = (r, what) => check(!r.other && r.status === "BLOCKED" && r.failureCode === "POLICY_DENIED" && r.reason.includes(`was not entered on ${other}`),
   `${what}: not entered, and the reason names the site (got ${r.status} ${r.failureCode}, ${r.other ? "the other site was given it" : "the other site got nothing"}: ${r.reason ?? ""})`);
+/** The Run's own site sends the person to another one that is not listed. */
+const follows = async (from, what, options) => { const r = await signIn(from, options); check(r.status === "PASSED" && r.named.includes(moved[from]), `${what}: signed in (got ${r.status}: ${r.reason ?? ""})`); };
+const stops = async (from, what, options) => {
+  const r = await signIn(from, options);
+  check(!r.named.length && r.status === "BLOCKED" && r.failureCode === "POLICY_DENIED" && r.reason.includes(`add ${moved[from]} to the Test Account's login sites`),
+    `${what}: not entered, and the reason says what to do (got ${r.status} ${r.failureCode}, ${r.named.length ? "it was given it" : "it got nothing"}: ${r.reason ?? ""})`);
+};
 
 try {
   entered(await signIn("/own"), "shop", "the Run's own site");
   entered(await signIn("/redirect", { userRef: "listed" }), "other", "another site the account lists, as with an identity provider");
   entered(await signIn("/form", { userRef: "listed" }), "other", "a form that sends to a site the account lists");
   withheld(await signIn("/redirect"), "a redirect to a site the account does not list");
+  withheld(await signIn("/leave"), "the Run's own redirect link, pointed at such a site");
   withheld(await signIn("/frame"), "a frame from such a site");
   withheld(await signIn("/tab"), "a tab opened on such a site");
   withheld(await signIn("/form"), "a form that sends to such a site");
@@ -146,6 +182,18 @@ try {
   withheld(await signIn("/redirect", { type: "verify_otp", userRef: "code" }), "a one-time code on a site the account does not list");
   entered(await signIn("/own", { runner: "midscene" }), "shop", "the other engine, on the Run's own site");
   withheld(await signIn("/redirect", { runner: "midscene" }), "the other engine, on a site the account does not list");
+  await follows("https://example.com", "from the apex to www");
+  await follows("https://app.example.com", "from the app to its auth subdomain");
+  await follows("https://app.example.com", "the other engine, from the app to its auth subdomain", { runner: "midscene" });
+  await follows("https://shop.example.edu", "a subdomain of a listed site on another domain", { userRef: "listed" });
+  await stops("https://shop.example.edu", "that site when the account does not list it");
+  await stops("https://store.example.com", "the same domain without https");
+  await stops("https://pay.example.com", "another port on the Run's own host");
+  await stops("https://shop-one.vercel.app", "another customer's site on vercel.app");
+  await stops("https://shop-one.github.io", "another customer's site on github.io");
+  await stops("https://example.net", "a domain that only starts with the Run's own");
+  await stops("https://example.org", "a domain that only ends like the Run's own");
+  await stops("https://a.shop.internal", "a suffix that is not on the public list");
   check(![...requests, ...prompts].some((sent) => sent.includes(PASSWORD) || sent.includes(CODE)), "no model was sent the password or the code");
 } finally {
   await e2e.closeAll().catch(() => {});

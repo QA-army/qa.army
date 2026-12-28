@@ -3,11 +3,17 @@
 // of entry, so a redirect, a new tab, a frame or a page that changed since the last look are all covered:
 //   - the document that holds the field, and every page that document is framed in
 //   - the address the field's form sends to
+// An https page on the same registrable domain as one of them counts as well, so a move from the apex to www or
+// from app to auth needs no listing. Domains are told apart with the public suffix list, private section
+// included: two customers of one hosting provider are two sites. Addresses without a registrable domain (IP
+// addresses, localhost, suffixes that are not on the list) match exactly, and so does any other port.
 // Anywhere else nothing is entered and the step ends POLICY_DENIED: the Run could not be carried out, which
 // says nothing about the product.
 //
 // The check and the entry use one element handle. A handle belongs to one document, so if the page moves on
 // between the two, the entry fails instead of landing on the next page.
+
+import { parse } from 'tldts';
 
 /** The child process's list of the account's addresses, a JSON array. The Run's own site is always added. */
 export const SIGN_IN_ORIGINS_ENV = 'QAARMY_USER_ORIGINS';
@@ -50,11 +56,24 @@ export function signInOriginsFromEnv(env: NodeJS.ProcessEnv): string[] {
   return signInOrigins(env.QAARMY_TARGET_URL, Array.isArray(listed) ? listed : []);
 }
 
+/** The domain one owner registered, else null: none for an IP address, localhost, a suffix itself or an unknown suffix. */
+function registrableDomain(origin: string): string | null {
+  const { domain, isIcann, isPrivate } = parse(origin, { allowPrivateDomains: true });
+  return domain && (isIcann || isPrivate) ? domain : null;
+}
+
+export function mayUseSignIn(origin: string, allowed: readonly string[]): boolean {
+  if (allowed.includes(origin)) return true;
+  const { protocol, port } = new URL(origin);
+  const domain = protocol === 'https:' && port === '' ? registrableDomain(origin) : null;
+  return domain !== null && allowed.some((site) => registrableDomain(site) === domain);
+}
+
 export class SignInSiteError extends Error {
   readonly code = 'POLICY_DENIED';
   constructor(site: string | null) {
     super(site
-      ? `The saved sign-in was not entered on ${site}, because the Test Account does not list that site. If you sign in there, use a Test Account that lists ${site} under its authentication service origins.`
+      ? `The saved sign-in was not entered on ${site}, because that site is not one of the Test Account's login sites. If people sign in there, add ${site} to the Test Account's login sites and run the Test again.`
       : 'The saved sign-in was not entered, because the page has no web address to check against the Test Account.');
     this.name = 'SignInSiteError';
   }
@@ -85,12 +104,12 @@ export async function assertSignInSite(field: FieldHandle, allowed: readonly str
     // A frame with no address of its own (about:blank, srcdoc) belongs to the page around it.
     if (/^about:/.test(url) && frame.parentFrame()) continue;
     const origin = webOrigin(url);
-    if (!origin || !allowed.includes(origin)) throw new SignInSiteError(origin);
+    if (!origin || !mayUseSignIn(origin, allowed)) throw new SignInSiteError(origin);
   }
   for (const target of await field.evaluate(formTargets)) {
     if (/^javascript:/i.test(target)) continue;
     const origin = webOrigin(target);
-    if (!origin || !allowed.includes(origin)) throw new SignInSiteError(origin);
+    if (!origin || !mayUseSignIn(origin, allowed)) throw new SignInSiteError(origin);
   }
 }
 
