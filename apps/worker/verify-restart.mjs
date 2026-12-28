@@ -169,7 +169,7 @@ async function verify() {
         assert.ok((await readdir(scratch)).some((name) => name !== "unrelated"), "The interrupted attempt must leave its scratch for recovery.");
       }
       const before = await request(runPath);
-      assert.equal(before.state, "running");
+      assert.equal(before.state, checked ? expectedVerdict : "running");
       if (checked) {
         // The provider has closed and the authoritative outcome has committed.
         // A delayed cancellation cannot replace the recorded assertion result.

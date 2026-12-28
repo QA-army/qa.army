@@ -97,13 +97,6 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
       signal.removeEventListener("abort", leave);
     }
   }
-  // The outcome is already durable. Publish the verdict now instead of behind
-  // every queued attempt. The workflow still schedules finalizeAttempt, which
-  // is idempotent and completes the Run if this write fails.
-  async function publishOutcome(ref) {
-    try { await finalizeAttempt(store, ref); }
-    catch { console.error("QA.army could not publish a Run outcome immediately. The finalizeAttempt activity will publish it."); }
-  }
   async function execute(ref) {
     const context = Context.current();
     context.heartbeat();
@@ -116,8 +109,7 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
       const input = await startAttempt(store, ref);
       if (!input) return;
       if (!supports(input.run.admission.engine)) {
-        await recordOutcome(store, ref, input.test, { state: "error", steps: [], evidence: [], cleanupState: "complete" });
-        await publishOutcome(ref);
+        await writeWithRetry(() => recordOutcome(store, ref, input.test, { state: "error", steps: [], evidence: [], cleanupState: "complete" }, { publish: true }));
         return;
       }
 
@@ -149,11 +141,10 @@ export function makeActivities(store, { runner = executeRun, localModel, sweepSe
         });
         if (controlUnavailable || (signal.aborted && !controller.signal.aborted)) {
           // A worker shutdown/control outage cannot be a user-requested cancellation.
-          await writeWithRetry(() => recordOutcome(store, ref, input.test, { ...result, state: "error" }));
+          await writeWithRetry(() => recordOutcome(store, ref, input.test, { ...result, state: "error" }, { publish: true }));
         } else {
-          await writeWithRetry(() => recordOutcome(store, ref, input.test, result));
+          await writeWithRetry(() => recordOutcome(store, ref, input.test, result, { publish: true }));
         }
-        await publishOutcome(ref);
       } finally {
         clearInterval(timer);
         await poll;
