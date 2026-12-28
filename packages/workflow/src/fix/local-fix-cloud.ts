@@ -22,10 +22,9 @@ import { join } from 'node:path';
 import type { TestStep } from '@qa-army-platform/contracts';
 import { statusOfRun } from '../status/run-status.ts';
 import type { Store } from '../store/store.ts';
-import type { PrCheckItem } from '../temporal/pr-check.ts';
+import type { AdmitPrCheckRunInput, PrCheckItem } from '../temporal/pr-check.ts';
 import { prCheckRunId } from '../temporal/pr-check-activities.ts';
 import type { RequestedVerifiedFix, RequestVerifiedFixInput } from '../temporal/verified-fix-trigger.ts';
-import type { VerifiedFixCheckpoint, VerifiedFixRef } from '../temporal/verified-fix.ts';
 import {
   draftPrBody, fixBranchName, isAllowedFixBranch, isForbiddenFixPath, terminalVerifiedFixStates, testHash, validatePatch, verifiedFixPolicy,
   type VerifiedFixJob, type VerifiedFixState,
@@ -35,6 +34,19 @@ import {
   failureFingerprint,
   FileSimLedger,
 } from './sim-ledger.ts';
+
+export interface VerifiedFixRef {
+  jobId: string;
+  actorId: string;
+  bugId?: string | null;
+  targetMode?: 'PR_HEAD' | 'DEFAULT_BRANCH';
+}
+
+export type VerifiedFixCheckpoint =
+  | { state: 'PATCH'; claim: { jobId: string; claimId: string; issuedAt: string } }
+  | { state: 'WAIT' }
+  | { state: 'DONE'; job: string; outcome: string }
+  | { state: 'VERIFY'; verify: AdmitPrCheckRunInput & { workflowId: string } };
 
 /** The job as #273 stores it, plus the local facts the checkpoints need. */
 export type LocalFixJob = { -readonly [K in keyof VerifiedFixJob]: VerifiedFixJob[K] } & {

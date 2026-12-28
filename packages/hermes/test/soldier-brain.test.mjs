@@ -12,7 +12,6 @@ import {
   buildSessionRunContext,
   commitSessionMemoryReceipt,
   loadSkillRegistry,
-  readSessionMemoryContext,
   runHermesTurn,
   scrubHermesEnv,
   scrubSecretText,

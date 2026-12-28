@@ -667,14 +667,6 @@ export function resolveFallbackChain(
   });
 }
 
-/** The first model in the fallback chain, or null when there is none. */
-export function resolveFallbackSelection(
-  selection: AgentSelection,
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): AgentSelection | null {
-  return resolveFallbackChain(selection, env)[0] ?? null;
-}
-
 /** Names the account behind a direct API key by a short hash of it, for the breaker. Bedrock access is per model. */
 function accountOf(selection: AgentSelection): string | undefined {
   if (!selection.apiKey) return undefined;

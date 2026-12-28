@@ -102,7 +102,7 @@ const bugPacket = {
   severity: "P1",
   title: "90 Days filter retains +142 MB JS Heap",
   fingerprint: "a".repeat(64),
-  stepId: firstStepId(run),
+  stepId: run.steps[0]?.id ?? "step_1",
   stepSequence: 2,
   stepLabel: "Open 90 Days view",
   observedUrlPath: "/analytics",
@@ -113,7 +113,6 @@ const bugPacket = {
   consoleLines: ["[14.210s] LoAF 940ms script: /assets/Table.js"],
   networkLines: [],
 };
-function firstStepId(r) { return r.steps[0]?.id ?? "step_1"; }
 validateContract("BugEvidencePacket", bugPacket);
 assert.throws(() => validateContract("BugEvidencePacket", { ...bugPacket, severity: "CRITICAL" }));
 validateContract("Adapter", { name: "hermes", version: "0.21.1", target: "desktop", capabilities: ["navigate", "assertText", "screenshot", "replay"] });

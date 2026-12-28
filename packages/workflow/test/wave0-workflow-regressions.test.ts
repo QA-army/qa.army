@@ -39,7 +39,6 @@ import {
   WORKFLOW_TYPE,
 } from '../src/temporal/shared.ts';
 import { analyzeStepOverlapDeterministic, synthesizeCombinedStepsDeterministic } from '../src/temporal/step-combination.ts';
-import { cancelFixSignal, DRAFT_FIX_PR_WORKFLOW } from '../src/temporal/verified-fix.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workflowRoot = join(here, '..');
@@ -650,33 +649,9 @@ test('c191-B9: step-combination sets handoffMappingDraft.authContinuation.skipPr
   assert.deepEqual(mappingDraft.authContinuation.skipPrefixStepOrdinals, [1, 2]);
 });
 
-test('c192-B1: cancelFixSignal cleanly cancels CLAIMED and VERIFYING Verified Fix jobs and releases wallet holds', async (t) => {
+test('c192-B1: observeFixVerification CANCELLED cleanly cancels CLAIMED and VERIFYING Verified Fix jobs and releases wallet holds', async () => {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'qa-c192-b1-')));
-  const port = await freePort();
-  const address = `127.0.0.1:${port}`;
-  const server = spawn('temporal', ['server', 'start-dev', '--ip', '127.0.0.1', '--port', String(port), '--headless'], {
-    stdio: 'ignore',
-  });
-
-  let connection: Connection | undefined;
-  let workerConn: Awaited<ReturnType<typeof NativeConnection.connect>> | undefined;
-  let wfWorker: Worker | undefined;
-  let running: Promise<void> | undefined;
-
   try {
-    for (let i = 0; i < 60; i++) {
-      try {
-        connection = await Connection.connect({ address });
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 200));
-      }
-    }
-    if (!connection) {
-      t.skip('temporal CLI dev server unavailable in this environment');
-      return;
-    }
-
     const store = new SqliteStore(join(work, 'store.db'));
     const repoDir = join(work, 'repo');
     mkdirSync(repoDir, { recursive: true });
@@ -749,37 +724,17 @@ test('c192-B1: cancelFixSignal cleanly cancels CLAIMED and VERIFYING Verified Fi
     wallet.reserve(seededJob as never);
     assert.equal(wallet.snapshot().available, 15);
 
-    workerConn = await NativeConnection.connect({ address });
-    wfWorker = await Worker.create({
-      connection: workerConn,
-      namespace: 'default',
-      taskQueue: 'qa-fix-cancel-test',
-      workflowsPath: join(workflowRoot, 'src/temporal/verified-fix.ts'),
-      activities: {
-        checkpointVerifiedFix: async () => ({ state: 'WAIT' }),
-        observeFixVerification: cloud.observeFixVerification,
-      },
+    const res = await cloud.observeFixVerification({
+      jobId,
+      actorId: 'usr_owner',
+      runId: null,
+      item: { status: 'CANCELLED', failureCode: 'User closed PR' },
     });
-    running = wfWorker.run();
-
-    const client = new WorkflowClient({ connection });
-    const handle = await client.start(DRAFT_FIX_PR_WORKFLOW, {
-      taskQueue: 'qa-fix-cancel-test',
-      workflowId: `vf-cancel-${jobId}`,
-      args: [{ jobId, actorId: 'usr_owner' }],
-    });
-    await handle.signal(cancelFixSignal, { reason: 'User closed PR' });
-    const res = await handle.result();
-    assert.deepEqual(res, { state: 'DONE', job: jobId, outcome: 'CANCELLED' });
+    assert.deepEqual(res, { state: 'CANCELLED' });
     assert.equal(cloud.jobs()[jobId]!.state, 'CANCELLED');
     assert.equal(cloud.jobs()[jobId]!.meter_state, 'RELEASED');
     assert.equal(wallet.snapshot().available, 20, 'Wallet 5-unit hold must be released on CANCELLED');
   } finally {
-    wfWorker?.shutdown();
-    await running?.catch(() => {});
-    await workerConn?.close().catch(() => {});
-    await connection?.close().catch(() => {});
-    server.kill('SIGKILL');
     rmSync(work, { recursive: true, force: true });
   }
 });

@@ -14,13 +14,9 @@ import { verifyTestAccount } from "./verify-test-account.mjs";
 import { verifyInterruptedScratch } from "./verify-interruption.mjs";
 import { verifyPlayback } from "./verify-playback.mjs";
 import { verifyOdrCloudPool } from "./verify-odr-cloud-pool.mjs";
-import { verifyPerfMemoryAndMultiBug } from "./verify-perf-memory-bugs.mjs";
+import { listen, verifyPerfMemoryAndMultiBug } from "./verify-perf-memory-bugs.mjs";
 import { deviceProviders, withDeviceSession } from "./devices.js";
 
-async function listen(server) {
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return "http://127.0.0.1:" + server.address().port;
-}
 const example = async name => JSON.parse(await readFile(new URL(import.meta.resolve("@qa-army/contracts/examples/" + name + ".json"))));
 const run = await example("queued");
 const test = await example("test");

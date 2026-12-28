@@ -891,7 +891,6 @@ if (plan && plan.stepHandoff) {
         updatedAt: createdAt,
       });
 
-      let ownershipConfirmed = false;
       let outputs: Record<string, string> = {};
       let continuationToken = '';
 
@@ -937,7 +936,6 @@ if (plan && plan.stepHandoff) {
         },
       );
 
-      ownershipConfirmed = true;
       continuationToken = continuationTokenFor(creationIntentId, outputs.projectId!);
       upsertLedgerSnapshot(sh.ledgerFile, {
         runId: sh.runId,
@@ -966,7 +964,7 @@ if (plan && plan.stepHandoff) {
           ...(resolvedAuthContinuation ? { authContinuation: resolvedAuthContinuation } : {}),
         });
       } finally {
-        if (ownershipConfirmed && sh.cleanupDelete) {
+        if (sh.cleanupDelete) {
           await test.step('Teardown Run-owned Project', async () => {
             try {
               const del = await request.delete(resolveHandoffUrlTemplate(sh.cleanupDelete!.urlTemplate, outputs), {

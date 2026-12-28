@@ -55,13 +55,7 @@ export async function runReceiptVerifyBenchmark({ bytesRounds = 250, dirRounds =
     // 6 real tamper-rejection checks
     const tamperResults = [];
     const expectReject = async (name, fn) => {
-      let rejected = false;
-      try {
-        await fn();
-      } catch {
-        rejected = true;
-      }
-      assert.equal(rejected, true, `Tamper vector "${name}" should have been rejected`);
+      await assert.rejects(fn, `Tamper vector "${name}" should have been rejected`);
       tamperResults.push(name);
     };
 

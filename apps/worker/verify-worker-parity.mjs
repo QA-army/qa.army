@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -16,11 +15,10 @@ import { openStore } from "@qa-army/api/store";
 import { verifyReceiptBytes } from "@qa-army/receipt";
 import { operations } from "../api/service.mjs";
 import { makeActivities } from "./activities.js";
-import { buildTemporalConnectOptions, expandWorkerQueues, isDrainRequested, runWorker } from "./service.js";
+import { buildTemporalConnectOptions, expandWorkerQueues, isDrainRequested, runWorker, workflowWebpackConfigHook } from "./service.js";
 import { finalizeAttempt, persistStep, recordOutcome, startAttempt } from "./state.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
 
 test("buildTemporalConnectOptions handles Temporal Cloud TLS + API key and local plaintext", () => {
   const cloud = buildTemporalConnectOptions({
@@ -110,16 +108,7 @@ test("apps/worker/workflows.js bundles testRunWorkflow and OdrSessionSweepWorkfl
   const workflowsPath = join(here, "workflows.js");
   const bundle = await bundleWorkflowCode({
     workflowsPath,
-    webpackConfigHook: (config) => {
-      config.resolve = {
-        ...(config.resolve ?? {}),
-        alias: {
-          ...(config.resolve?.alias ?? {}),
-          "@temporalio/workflow$": require.resolve("@temporalio/workflow"),
-        },
-      };
-      return config;
-    },
+    webpackConfigHook: workflowWebpackConfigHook,
   });
   for (const symbol of ["qaRun", "testRunWorkflow", "OdrSessionSweepWorkflow", "odrSessionSweepWorkflow"]) {
     assert.ok(bundle.code.includes(symbol), `Expected worker bundle to include ${symbol}`);

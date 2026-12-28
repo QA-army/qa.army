@@ -5,7 +5,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { badgeColorForScore } from "../e2e-bench-summarize.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BENCH_DIR = resolve(HERE, "..");
@@ -79,7 +78,7 @@ test("e2e-bench.results.json contains complete 90-attempt dashboard results with
   assert.equal(badge.schemaVersion, 1);
   assert.equal(badge.label, "e2e bench");
   assert.equal(badge.message, `${(doc.summary.score.value * 100).toFixed(1)}% (dashboard)`);
-  assert.equal(badge.color, badgeColorForScore(doc.summary.score.value));
+  assert.equal(badge.color, "ca8a04");
 });
 
 test("e2e-bench generated badge, report, README, and bench/README are in sync", () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { wrapLanguageModel } from 'ai';
-import { BEDROCK_STABLE_MODELS, resolveAgentSelection, resolveFallbackChain, resolveFallbackSelection, toBedrockModelId } from './agent.ts';
+import { BEDROCK_STABLE_MODELS, resolveAgentSelection, resolveFallbackChain, toBedrockModelId } from './agent.ts';
 import { fallbackReason, ProviderBreaker, providerFallbackMiddleware } from './provider-fallback.ts';
 
 const creditError = Object.assign(new Error('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'), { statusCode: 400 });
@@ -171,6 +171,6 @@ test('resolveFallbackChain: Gemini then Bedrock after Anthropic; other Bedrock p
   );
   assert.deepEqual(resolveFallbackChain(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a', QAARMY_AGENT_FALLBACKS: 'gemini' }), [], 'an entry without its key is left out');
   assert.equal(toBedrockModelId('claude-haiku-4-5-20251001'), 'us.anthropic.claude-haiku-4-5-20251001-v1:0');
-  assert.equal(resolveFallbackSelection(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a' })!.modelId, 'global.anthropic.claude-sonnet-4-6');
+  assert.equal(resolveFallbackChain(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a' })[0]!.modelId, 'global.anthropic.claude-sonnet-4-6');
   assert.throws(() => resolveFallbackChain(resolveAgentSelection(env), { QAARMY_AGENT_FALLBACK_PROVIDER: 'openai' }), /Unsupported/);
 });

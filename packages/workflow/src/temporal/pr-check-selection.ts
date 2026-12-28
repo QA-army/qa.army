@@ -310,12 +310,19 @@ export async function selectRegressionCandidatesWithLlm(input: {
     };
   }
 
-  const deterministic = scoreRegressionCandidatesDeterministically({
+  const scored = scoreRegressionCandidatesDeterministically({
     savedTests: input.savedTests,
     changedPaths: input.autoSelectFromDiff === false ? [] : input.changedPaths,
     impactedRoutes: input.autoSelectFromDiff === false ? [] : input.impactedRoutes,
-    requestedRegressionCount: count,
+    requestedRegressionCount: 50,
   });
+  const deterministic = {
+    selected: scored.selected.slice(0, count),
+    rationale:
+      input.savedTests.length === 0
+        ? scored.rationale
+        : `Deterministically selected ${Math.min(count, scored.selected.length)}/${input.savedTests.length} regression test(s) across ${input.autoSelectFromDiff === false ? 0 : input.changedPaths.length} changed path(s)`,
+  };
 
   if (!input.llmPick || input.savedTests.length <= 1 || input.autoSelectFromDiff === false) {
     return {
@@ -327,12 +334,7 @@ export async function selectRegressionCandidatesWithLlm(input: {
   }
 
   try {
-    const orderedCandidates = scoreRegressionCandidatesDeterministically({
-      savedTests: input.savedTests,
-      changedPaths: input.changedPaths,
-      impactedRoutes: input.impactedRoutes,
-      requestedRegressionCount: 50,
-    }).selected;
+    const orderedCandidates = scored.selected;
     const byId = new Map(input.savedTests.map((t) => [t.testId, t]));
     const candidates = orderedCandidates
       .map((item) => byId.get(item.testId))

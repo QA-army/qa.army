@@ -146,8 +146,6 @@ function preflightCacheKey(mobileDir: string, env: NodeJS.ProcessEnv): string {
     env.QAARMY_AGENT_PROVIDER ?? '',
     env.QAARMY_AGENT_MODEL ?? '',
     env.QAARMY_JUDGE_MODEL ?? '',
-    env.E2E_PROVIDER ?? '',
-    env.E2E_MODEL ?? '',
     env.QAARMY_AGENT_REGION ?? '',
     env.AWS_REGION ?? '',
   ].join('\0');

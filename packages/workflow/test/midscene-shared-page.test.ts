@@ -1091,7 +1091,6 @@ test('LocalChromiumSessionManager + MidsceneStepRunner preserve real Chromium co
 });
 
 test('Bug 2: MidsceneStepRunner tolerates missing PR check evidence owner on synthetic Discovery turns', async () => {
-  const workDir = mkdtempSync(join(tmpdir(), 'qa-midscene-missing-owner-'));
   let fallbackFrames = 0;
   const fakePage = {
     url: () => 'https://example.com/',
@@ -1133,40 +1132,35 @@ test('Bug 2: MidsceneStepRunner tolerates missing PR check evidence owner on syn
       fallbackFrames += 1;
     },
   });
-  try {
-    const summary = await runner.runStep({
-      session: {
-        sessionId: 'sess-missing-owner',
-        leaseId: 'lease-1',
-        runId: 'exp-synthetic-1',
-        teamId: 'wsp-1',
-        lane: 'real',
-        stickyTaskQueue: 'qaarmy-session-w1',
-        endpointRef: 'local-chromium:lease-1',
-        targetOrigin: 'https://example.com',
-        viewport: { width: 1280, height: 720 },
-        recordingStartEpochMs: Date.now() - 1000,
-        expiresAtEpochMs: Date.now() + 60_000,
-      },
-      job: {
-        runId: 'exp-synthetic-1',
-        teamId: 'wsp-1',
-        targetUrl: 'https://example.com/',
-        steps: [{ type: 'act', title: 'Click Pricing' }],
-      } as never,
-      stepOrdinal: 1,
-      stepId: 'step-1',
-      step: { type: 'act', title: 'Click Pricing' },
-      attempt: 1,
-      runner: 'midscene',
-      userRef: null,
-    });
-    assert.equal(summary.status, 'PASSED');
-    assert.equal(summary.screenshotKey, undefined);
-    assert.equal(fallbackFrames, 1, 'fallback frame must still be recorded even when evidence owner row is absent');
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
+  const summary = await runner.runStep({
+    session: {
+      sessionId: 'sess-missing-owner',
+      leaseId: 'lease-1',
+      runId: 'exp-synthetic-1',
+      teamId: 'wsp-1',
+      lane: 'real',
+      stickyTaskQueue: 'qaarmy-session-w1',
+      endpointRef: 'local-chromium:lease-1',
+      targetOrigin: 'https://example.com',
+      viewport: { width: 1280, height: 720 },
+      recordingStartEpochMs: Date.now() - 1000,
+    },
+    job: {
+      runId: 'exp-synthetic-1',
+      teamId: 'wsp-1',
+      targetUrl: 'https://example.com/',
+      steps: [{ type: 'act', title: 'Click Pricing' }],
+    } as never,
+    stepOrdinal: 1,
+    stepId: 'step-1',
+    step: { type: 'act', title: 'Click Pricing' },
+    attempt: 1,
+    runner: 'midscene',
+    userRef: null,
+  });
+  assert.equal(summary.status, 'PASSED');
+  assert.equal(summary.screenshotKey, undefined);
+  assert.equal(fallbackFrames, 1, 'fallback frame must still be recorded even when evidence owner row is absent');
 });
 
 test('Bug 4: findPrimaryReportStep picks terminal ASSERTION_FAILED over earlier caught waitFor POLICY_DENIED', () => {

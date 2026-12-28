@@ -71,7 +71,6 @@ export class ProviderBreaker {
     return true;
   }
   trip(provider: string): void { this.openUntil.set(provider, this.now() + this.cooldownMs); }
-  reset(provider: string): void { this.openUntil.delete(provider); }
 }
 
 export function fallbackCooldownMs(env: Readonly<Record<string, string | undefined>>): number {
@@ -191,8 +190,7 @@ export function providerFallbackMiddleware(options: FallbackOptions): LanguageMo
         log(`qa-army e2e agent: ${primaryLabel} unavailable (${lastReason ?? 'breaker open'}); using ${candidate.label} for this call`);
       }
       try {
-        const result = await candidate.call();
-        return result;
+        return await candidate.call();
       } catch (error) {
         const reason = fallbackReason(error);
         if (firstError === undefined) firstError = error;

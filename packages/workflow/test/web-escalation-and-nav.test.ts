@@ -2,9 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { compileExploreTests } from '../src/runs/e2e/compile-explore-tests.ts';
 import { canEscalateBlockedWebRunToMidscene } from '../src/temporal/workflows.ts';
 import type { RunJob } from '../src/runs/engine.ts';
@@ -183,7 +180,6 @@ function freePort(): Promise<number> {
 }
 
 test('testRunWorkflow escalates BLOCKED non-mutating web runs to qaarmy-midscene and falls back safely on error', async (t) => {
-  const work = mkdtempSync(join(tmpdir(), 'qa-midscene-fallback-'));
   const port = await freePort();
   const address = `127.0.0.1:${port}`;
   const server = spawn('temporal', ['server', 'start-dev', '--ip', '127.0.0.1', '--port', String(port), '--headless'], {
@@ -300,6 +296,5 @@ test('testRunWorkflow escalates BLOCKED non-mutating web runs to qaarmy-midscene
     await workerConn?.close();
     await connection?.close();
     server.kill('SIGTERM');
-    rmSync(work, { recursive: true, force: true });
   }
 });

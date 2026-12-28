@@ -25,20 +25,6 @@ const stepStates: Record<Step["status"], Label> = {
   skipped: { text: "Skipped", tone: "neutral" },
   unknown: { text: "Unknown", tone: "neutral" },
 };
-const evidenceStates: Record<Run["evidenceState"], Label> = {
-  pending: { text: "Pending", tone: "progress" },
-  finalizing: { text: "Finalizing", tone: "progress" },
-  ready: { text: "Ready", tone: "success" },
-  unavailable: { text: "Unavailable", tone: "neutral" },
-  unknown: { text: "Unknown", tone: "neutral" },
-};
-const replayStates: Record<Run["replayState"], Label> = {
-  pending: { text: "Pending", tone: "progress" },
-  ready: { text: "Ready", tone: "success" },
-  unavailable: { text: "Unavailable", tone: "neutral" },
-  expired: { text: "Expired", tone: "warning" },
-  unknown: { text: "Unknown", tone: "neutral" },
-};
 const receiptStates: Record<Run["receiptState"], Label> = {
   pending: { text: "Pending", tone: "progress" },
   available: { text: "Available · not verified", tone: "neutral" },
@@ -52,17 +38,13 @@ const cleanupStates: Record<Run["cleanupState"], Label> = {
   unknown: { text: "Unknown", tone: "neutral" },
 };
 
-const unknownLabel: Label = { text: "Unknown", tone: "neutral" };
 const lookup = <K extends string>(table: Record<K, Label>, key: string): Label =>
   Object.hasOwn(table, key) ? table[key as K] : { text: key ? `Unrecognized (${key})` : "Unknown", tone: "neutral" };
 
 export const runLabel = (state: string) => lookup(runStates, state);
 export const stepLabel = (status: string) => lookup(stepStates, status);
-export const evidenceLabel = (state: string) => lookup(evidenceStates, state);
-export const replayLabel = (state: string) => lookup(replayStates, state);
 export const receiptLabel = (state: string) => lookup(receiptStates, state);
 export const cleanupLabel = (state: string) => lookup(cleanupStates, state);
-export { unknownLabel };
 
 export const isTerminal = (state: Run["state"]) => state === "passed" || state === "failed" || state === "error" || state === "cancelled";
 
@@ -114,19 +96,6 @@ export function mergeEvents(known: readonly RunEvent[], incoming: readonly RunEv
 
 export const eventCursor = (events: readonly RunEvent[]) => events.reduce((max, event) => Math.max(max, event.sequence), 0);
 
-const eventWords: Record<RunEvent["type"], string> = {
-  admitted: "Admitted",
-  started: "Started",
-  step: "Step updated",
-  evidence: "Evidence recorded",
-  terminal: "Verdict recorded",
-  cleanup: "Cleanup updated",
-  receipt: "Receipt updated",
-  replay: "Replay updated",
-  cancel_requested: "Cancellation requested",
-};
-export const eventLabel = (type: string) => Object.hasOwn(eventWords, type) ? eventWords[type as RunEvent["type"]] : `Unrecognized event (${type})`;
-
 export function formatTime(value: string | Date | null | undefined) {
   if (!value) return "Not reported";
   const date = value instanceof Date ? value : new Date(value);
@@ -134,24 +103,7 @@ export function formatTime(value: string | Date | null | undefined) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" }).format(date);
 }
 
-export function relativeTo(value: Date, now: number) {
-  const seconds = Math.round((value.getTime() - now) / 1000);
-  const format = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-  const abs = Math.abs(seconds);
-  if (abs < 60) return format.format(seconds, "second");
-  if (abs < 3600) return format.format(Math.round(seconds / 60), "minute");
-  if (abs < 86400) return format.format(Math.round(seconds / 3600), "hour");
-  return format.format(Math.round(seconds / 86400), "day");
-}
-
 export const shortDigest = (value: string, length = 12) => value.slice(0, length);
-
-export function formatBytes(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes < 0) return "Not reported";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
 
 /** Path and query of a URL relative to the Project origin, so steps read like the product. */
 export function pathWithin(url: string, origin: string) {
@@ -165,18 +117,6 @@ export function pathWithin(url: string, origin: string) {
 export function formatDuration(milliseconds: number) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1_000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-/**
- * Wall time from the first recorded start (or admission) to the verdict, or to now while the Run
- * is active. It includes queue and setup time; null when the timestamps cannot be read.
- */
-export function runDuration(run: Run, events: readonly RunEvent[], now: number): number | null {
-  const started = events.find((event) => event.type === "started")?.at ?? run.createdAt;
-  const ended = isTerminal(run.state) ? events.findLast((event) => event.type === "terminal")?.at ?? run.updatedAt : null;
-  const from = Date.parse(started);
-  const to = ended ? Date.parse(ended) : now;
-  return Number.isFinite(from) && Number.isFinite(to) && to >= from ? to - from : null;
 }
 
 /** A replay position with tenths, so steps a second apart stay distinguishable. */

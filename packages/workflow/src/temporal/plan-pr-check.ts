@@ -181,7 +181,6 @@ export interface PrCheckPlan {
   proposal: PlanProposal | null;
   /** Saved Tests the parent can start now: Regression, and Dynamic items that cite an exact Test. */
   tests: PrCheckTest[];
-  /** Dynamic Tests to save (admission) before the parent starts them as coverage 'dynamic'. */
   /** Authored Dynamic Tests to save; distinguishingAssertion is the Step the differential run judges. */
   toAuthor: { name: string; description: string; steps: PlanStep[]; distinguishingAssertion: string }[];
   /** Bounded goal-directed `e2e explore` charters for Dynamic PR checks (0..3). */

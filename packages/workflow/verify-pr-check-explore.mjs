@@ -173,13 +173,11 @@ test('Temporal workflow bundle compiles cleanly with PRCHECK_HERMES_CONTROL_QUEU
 });
 
 test('plan-pr-check.py accepts mode=explore proposals cleanly', () => {
-  const work = mkdtempSync(join(tmpdir(), 'hermes-py-explore-'));
-  try {
-    const out = execFileSync(
-      'python3',
-      [
-        '-c',
-        `
+  const out = execFileSync(
+    'python3',
+    [
+      '-c',
+      `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(here, 'hermes'))})
 import importlib.util
@@ -190,13 +188,10 @@ proj = mod.Projection({"planId": "p1", "tests": [], "memory": [], "maxItems": 10
 issues = proj.reference_issues({"regression": [], "dynamic": [{"mode": "explore", "explore": {"goal": "Check /memory", "acceptanceCriteria": ["Badge visible"]}}]})
 print(json.dumps(issues))
 `,
-      ],
-      { encoding: 'utf8' },
-    );
-    assert.deepEqual(JSON.parse(out.trim()), []);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.deepEqual(JSON.parse(out.trim()), []);
 });
 
 test('createPrCheckActivities forwards selectPrCheckTests & confirmExploreFinding and builds local repro Test', async () => {

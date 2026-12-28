@@ -49,5 +49,4 @@ const activeManifest = {
 writeFileSync(join(outDir, "active-profile.json"), JSON.stringify(activeManifest, null, 2) + "\n");
 NODE
 
-chmod 0755 "$SCRIPT_DIR/apply-profile.sh" 2>/dev/null || true
 echo "Applied Soldier profile '$TIER' -> $OUT_DIR/active-profile.json"

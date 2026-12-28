@@ -133,11 +133,7 @@ export interface TestGenerationCommitResult {
   readonly errorCode?: string;
 }
 
-export interface TestGenerationWorkflowResult {
-  readonly status: 'READY' | 'FAILED';
-  readonly testId?: string;
-  readonly errorCode?: string;
-}
+export type TestGenerationWorkflowResult = TestGenerationCommitResult;
 
 export interface TestGenerationActivities {
   markGenerationPhase(input: {

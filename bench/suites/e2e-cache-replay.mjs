@@ -75,13 +75,7 @@ export async function runE2eCacheReplayBenchmark({ rounds = 40, filesPerBundle =
       const vecDir = join(secretDir, vec.name);
       mkdirSync(vecDir, { recursive: true });
       writeFileSync(join(vecDir, "leak.json"), JSON.stringify(vec.payload));
-      let rejected = false;
-      try {
-        await packE2eCacheDir(vecDir);
-      } catch {
-        rejected = true;
-      }
-      assert.equal(rejected, true, `Expected secret vector ${vec.name} to be rejected`);
+      await assert.rejects(() => packE2eCacheDir(vecDir), /Refusing to persist credential-like value/, `Expected secret vector ${vec.name} to be rejected`);
       secretsBlocked += 1;
     }
 

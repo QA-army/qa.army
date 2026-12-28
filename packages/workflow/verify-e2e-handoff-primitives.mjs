@@ -38,14 +38,6 @@ function runE2e({ cwd, args }) {
   });
 }
 
-function collectAllSteps(steps = []) {
-  const out = [];
-  for (const step of steps) {
-    out.push(step);
-  }
-  return out;
-}
-
 assert.ok(existsSync(E2E_BIN), `Missing e2e CLI binary at ${E2E_BIN}`);
 
 let projectSeq = 0;
@@ -311,7 +303,7 @@ handoffTest('Open Project Integrations', { session: 'signed-in' }, async ({ app,
   assert.ok(passConsumer, "Expected Open Project Integrations result in pass report");
   assert.equal(passConsumer.status, "passed");
 
-  const passSteps = collectAllSteps(passConsumer.attempts?.[0]?.steps ?? []);
+  const passSteps = passConsumer.attempts?.[0]?.steps ?? [];
   const setupStep = passSteps.find((s) => s.label === "Used Onboard a new Project, Steps 1–4");
   const consumerStep = passSteps.find((s) => s.label === "Open Project Integrations");
   const teardownStep = passSteps.find((s) => s.label === "Teardown Run-owned Project");
@@ -339,7 +331,7 @@ handoffTest('Open Project Integrations', { session: 'signed-in' }, async ({ app,
   assert.ok(failConsumer, "Expected Open Project Integrations result in fail report");
   assert.equal(failConsumer.status, "failed");
 
-  const failSteps = collectAllSteps(failConsumer.attempts?.[0]?.steps ?? []);
+  const failSteps = failConsumer.attempts?.[0]?.steps ?? [];
   const failSetupStep = failSteps.find((s) => s.label === "Used Onboard a new Project, Steps 1–4");
   const failConsumerStep = failSteps.find((s) => s.label === "Open Project Integrations");
   const failTeardownStep = failSteps.find((s) => s.label === "Teardown Run-owned Project");

@@ -9,7 +9,6 @@ import { createServer } from "vite";
 
 const uiRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = "/@live-activity-test-entry.ts";
-const shots = process.env.LIVE_VIEW_SHOTS;
 
 type Next = { state?: "waiting" | "unavailable" | null; lines?: number; restarted?: number; fail?: boolean };
 type Harness = { reads: number; set(next: Next): void; finish(): void };
@@ -91,27 +90,19 @@ test("Console and Network follow a running Run and keep their records when it fi
     await Promise.all([[375, 637, "light"], [375, 637, "dark"], [1440, 900, "light"], [1440, 900, "dark"], [1280, 720, "light"], [1920, 1080, "light"]].map(async ([width, height, scheme]) => {
       const page = await open(width as number, height as number, scheme as "light" | "dark");
       const consolePanel = page.getByRole("tabpanel", { name: "Console" });
-      const shot = async (name: string) => {
-        if (!shots) return;
-        await page.locator(".run-evidence, [aria-label='Run diagnostic evidence']").first().scrollIntoViewIfNeeded();
-        await page.screenshot({ path: join(shots, `${name}-${width}-${scheme}.png`) });
-      };
       await consolePanel.getByText("Waiting for browser activity…").waitFor();
       assert.equal(await page.getByText("Updates interrupted").count(), 0);
-      await shot("waiting");
 
       await live(page, (h) => h.set({ state: null, lines: 4 }));
       await consolePanel.getByText("Console line 4", { exact: true }).waitFor();
       await live(page, (h) => h.set({ lines: 5 }));
       await consolePanel.getByText("Console line 5", { exact: true }).waitFor();
-      await shot("console");
 
       // New lines stay in view until the viewer scrolls back, past the first page too.
       const position = () => page.locator(".console-panel__scroll").evaluate((list) => ({ top: list.scrollTop, left: list.scrollHeight - list.scrollTop - list.clientHeight }));
       await live(page, (h) => h.set({ lines: 130 }));
       await consolePanel.getByText("Console line 130", { exact: true }).waitFor();
       assert.ok((await position()).left < 2, "the newest line is in view");
-      await shot("following");
       await page.locator(".console-panel__scroll").evaluate((list) => { list.scrollTop = 40; });
       await page.waitForTimeout(100);
       await live(page, (h) => h.set({ lines: 140 }));
@@ -124,7 +115,6 @@ test("Console and Network follow a running Run and keep their records when it fi
 
       await page.getByRole("tab", { name: "Network" }).click();
       await page.getByRole("tabpanel", { name: "Network" }).getByText("https://shop.example.test/api/cart/150").first().waitFor();
-      await shot("network");
       await page.getByRole("tab", { name: "Console" }).click();
       await consolePanel.getByText("Console line 150", { exact: true }).waitFor();
 

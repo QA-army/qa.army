@@ -63,7 +63,6 @@ function makeStubLauncher() {
       launch: async () => browser,
       connectOverCDP: async () => browser,
     },
-    getUrl: () => currentUrl,
   };
 }
 

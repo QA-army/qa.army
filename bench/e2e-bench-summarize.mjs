@@ -22,10 +22,6 @@ function pct(value, digits = 1) {
   return `${(value * 100).toFixed(digits)}%`;
 }
 
-function pctCi(rate) {
-  return `${pct(rate.value)} ([${pct(rate.ci95[0])}, ${pct(rate.ci95[1])}])`;
-}
-
 export function badgeColorForScore(scoreValue) {
   if (scoreValue >= 0.8) return "16a34a";
   if (scoreValue >= 0.6) return "ca8a04";

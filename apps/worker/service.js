@@ -16,6 +16,17 @@ const require = createRequire(import.meta.url);
 
 export { ADAPTER_TASK_QUEUES, DEVICE_QUEUE, RUNS_QUEUE, getAdapterTaskQueue, taskQueueForAdapter };
 
+export function workflowWebpackConfigHook(config) {
+  config.resolve = {
+    ...(config.resolve ?? {}),
+    alias: {
+      ...(config.resolve?.alias ?? {}),
+      "@temporalio/workflow$": require.resolve("@temporalio/workflow"),
+    },
+  };
+  return config;
+}
+
 /**
  * Builds Temporal client/worker connection options for local plaintext or Temporal Cloud TLS + API key.
  * Enables `tls: true` (plus `apiKey` when non-empty) when `TEMPORAL_TLS === "true"`, `TEMPORAL_API_KEY`
@@ -128,16 +139,7 @@ export async function runWorker({
     const workflowBundle = queues.length > 1
       ? await bundleWorkflowCode({
           workflowsPath,
-          webpackConfigHook: (config) => {
-            config.resolve = {
-              ...(config.resolve ?? {}),
-              alias: {
-                ...(config.resolve?.alias ?? {}),
-                "@temporalio/workflow$": require.resolve("@temporalio/workflow"),
-              },
-            };
-            return config;
-          },
+          webpackConfigHook: workflowWebpackConfigHook,
         })
       : undefined;
     const workers = await Promise.all(queues.map((queue) => Worker.create({

@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { executeRun, getAdapter } from "./index.js";
 import { computeBugFingerprint, evaluateStepBugCandidates } from "./perf-memory-sensor.js";
 
-async function listen(server) {
+export async function listen(server) {
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   return "http://127.0.0.1:" + server.address().port;
 }
