@@ -222,15 +222,29 @@ jobs:
           merge-multiple: true
       - name: Merge with the current judge
         working-directory: qa-bench
+        env:
+          PLANNED: ${{ needs.plan.outputs.fixtures }}
         run: |
           set -euo pipefail
-          pnpm merge --fixtures-dir "$RUNNER_TEMP/october-fixtures" --fixtures "$FIXTURES" || true
+          list=$(node -e 'console.log(JSON.parse(process.argv[1]).join(","))' "$PLANNED")
+          pnpm merge --fixtures "$list" || true
           { echo '## QA Bench, current judge'; echo; cat reports/comparison.md 2>/dev/null || echo 'No comparison written.'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Regrade with the leaderboard's October grader
         run: |
           set -euo pipefail
           qa.army/bench/qa-bench/october-regrade.sh qa-bench qa-bench-october
           { echo; echo '## QA Bench, October grader (comparable with the published rows)'; echo; cat qa-bench-october/reports/comparison.md 2>/dev/null || echo 'No comparison written.'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Fill the results write-up
+        run: |
+          set -euo pipefail
+          if node qa.army/bench/qa-bench/fill-results.mjs --reports qa-bench-october/reports/qa-army \
+            --fixtures qa-bench-october/fixtures/oss --published qa-bench/results/2026-11-02.csv \
+            --model "${QA_ARMY_MODEL:-openai/gpt-6.1-sol}" --max-usd "${{ inputs.max_usd || '10' }}" \
+            --artifact "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --out qa-bench-october/reports/results.md; then
+            { echo; echo '## Draft write-up (check before it goes anywhere)'; echo; cat qa-bench-october/reports/results.md; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::No graded QA.army runs to write up."
+          fi
       - name: Keep the graded results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -240,4 +254,5 @@ jobs:
             qa-bench/reports/
             qa-bench-october/reports/qa-army/
             qa-bench-october/reports/comparison.md
+            qa-bench-october/reports/results.md
           retention-days: 30
