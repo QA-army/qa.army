@@ -136,16 +136,8 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
     target.addEventListener('scroll', read, { passive: true });
     return () => target.removeEventListener('scroll', read);
   });
-  // Each step's console and network lines, read once the Run has ended (the evidence panels read the same files).
+  // Each step's console and network lines: the evidence panels read them, and hand them over here once the Run has ended.
   let stepLogRecords = $state<{ runId: string; console: readonly BrowserDebuggerRecord[]; network: readonly BrowserDebuggerRecord[] } | null>(null);
-  $effect(() => {
-    const id = run?.id;
-    if (!id || !terminal || stepLogRecords?.runId === id) return;
-    const read = (type: 'console' | 'network') => client.loadDebugger(id, type).catch(() => [] as readonly BrowserDebuggerRecord[]);
-    void Promise.all([read('console'), read('network')]).then(([consoleRecords, network]) => {
-      if (run?.id === id) stepLogRecords = { runId: id, console: consoleRecords, network };
-    });
-  });
   let summaryRecording = $derived(terminal && recording?.runId === run?.id ? recording : null);
   let strictTruth = $derived(page.capturedPlan !== undefined);
   let planSteps = $derived(page.capturedPlan === false ? undefined : test?.steps);
@@ -544,7 +536,7 @@ import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
         {#if resolvedMediaKind !== 'browser' && strictTruth && !client.loadScreengraph}
           <RunScreenshots {planSteps} runs={client} runId={run.id} {events} {terminal} viewport={recordedViewport} title="Screenshots" graph selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} />
         {:else}
-          <RunEvidence runs={client} runId={run.id} {terminal} {awaitingFinalResult} {events} viewport={recordedViewport} {planSteps} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} {fallbackMetrics} />
+          <RunEvidence runs={client} runId={run.id} {terminal} {awaitingFinalResult} {events} viewport={recordedViewport} {planSteps} selectedStepId={selectedEvent?.correlation.stepId ?? null} onSelect={select} {panels} suppliedMetrics={metrics} {fallbackMetrics} onDebuggerRecords={(runId, records) => { if (runId === run?.id && (stepLogRecords?.runId !== runId || stepLogRecords.console !== records.console || stepLogRecords.network !== records.network)) stepLogRecords = { runId, ...records }; }} />
         {/if}
       </section>
       {/snippet}

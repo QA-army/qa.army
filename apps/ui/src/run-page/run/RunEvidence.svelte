@@ -16,10 +16,12 @@
     { id: 'screengraph', label: 'Screengraph' },
     { id: 'metrics', label: 'Metrics' },
   ];
-  let { runs, runId, terminal, awaitingFinalResult = false, events, selectedStepId, viewport = null, planSteps, onSelect, panels = defaultPanels, suppliedMetrics = null, fallbackMetrics = null }: {
+  let { runs, runId, terminal, awaitingFinalResult = false, events, selectedStepId, viewport = null, planSteps, onSelect, panels = defaultPanels, suppliedMetrics = null, fallbackMetrics = null, onDebuggerRecords }: {
     runs: RunClient; runId: string; terminal: boolean; awaitingFinalResult?: boolean; events: readonly RunEvent[];
     selectedStepId: string | null; viewport?: { width: number; height: number } | null; planSteps?: readonly TranscriptPlanStep[] | undefined; onSelect: (eventId: string) => void;
     panels?: readonly EvidencePanel[]; suppliedMetrics?: readonly RunMetric[] | null; fallbackMetrics?: readonly RunMetric[] | null;
+    /** The console and network lines this panel read, so the transcript can show each step's own logs without reading them again. */
+    onDebuggerRecords?: (runId: string, records: { console: readonly BrowserDebuggerRecord[]; network: readonly BrowserDebuggerRecord[] }) => void;
   } = $props();
   type Panel = EvidencePanel['id'];
   type DebuggerPanel = 'console' | 'network';
@@ -30,6 +32,11 @@
   );
   let visiblePanel = $derived(panels.some(item => item.id === panel) ? panel : panels[0]?.id ?? 'console');
   let debuggerRecords = $state.raw<Record<DebuggerPanel, readonly BrowserDebuggerRecord[] | null>>({ console: null, network: null });
+  $effect(() => {
+    const { console: consoleRecords, network } = debuggerRecords;
+    const id = runId;
+    if (terminal && (consoleRecords !== null || network !== null)) untrack(() => onDebuggerRecords?.(id, { console: consoleRecords ?? [], network: network ?? [] }));
+  });
   let debuggerFailures = $state.raw<Record<DebuggerPanel, string | null>>({ console: null, network: null });
   let debuggerEmpty = $state.raw<Record<DebuggerPanel, boolean>>({ console: false, network: false });
   let metricsFailure = $state<string | null>(null);
