@@ -14,6 +14,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
 const HUNT_BIN = join(REPO_ROOT, 'packages/hunt/bin/qa-army-hunt.mjs');
 const PASSWORD_ENV = 'QA_BENCH_ACCOUNT_PASSWORD_';
+/** e2e's shortest redactable secret. */
+const MIN_SECRET = 6;
 // The report is written a minute before the harness's cutoff.
 const SAFETY_MS = 60_000;
 
@@ -76,9 +78,15 @@ export function huntInput(context: AgentContext, options: QaArmyOptions, minutes
   const area = fixture.productArea;
   const accounts = fixtureAccounts(fixture);
   const responsive = area ? (area.testResponsiveness ?? false) : (fixture.testResponsiveness ?? false);
-  const redact = (text: string) => accounts.reduce((t, a) => t.split(a.password).join("the credential's password"), text);
+  // e2e redacts a credential's password from every log and report, which needs 6 or more characters. A
+  // fixture account with a shorter password (Saleor's seeded admin uses "admin") is a public benchmark
+  // login, so it goes to the explorers as plain sign-in text instead of a credential.
+  const secure = accounts.map((a, i) => ({ ...a, index: i })).filter((a) => a.password.length >= MIN_SECRET);
+  const plain = accounts.filter((a) => a.password.length < MIN_SECRET);
+  const redact = (text: string) => secure.reduce((t, a) => t.split(a.password).join("the credential's password"), text);
   const context_ = [
     'Do not change credentials for the supplied accounts. You may create other test accounts and change theirs.',
+    ...plain.map((a) => `Sign-in for the ${a.role.toLowerCase()} (${a.name}): username ${a.username}, password ${a.password}.`),
     responsive ? 'Also test at desktop, tablet and mobile widths (about 1440, 768 and 390 CSS pixels).' : null,
     fixture.authentication ? `How to sign in: ${redact(fixture.authentication)}` : null,
   ]
@@ -88,7 +96,7 @@ export function huntInput(context: AgentContext, options: QaArmyOptions, minutes
     targetUrl: context.targetUrl.href,
     scope: area ? `The ${area.name} area: ${area.scope}` : `The whole app at ${context.targetUrl.href}`,
     entryPoints: area ? area.entryPoints : [{ path: fixture.entryPath ?? '/', directions: 'Start here and explore the app.' }],
-    accounts: accounts.map((a, i) => ({ name: a.name, username: a.username, role: a.role, passwordEnv: `${PASSWORD_ENV}${i}` })),
+    accounts: secure.map((a) => ({ name: a.name, username: a.username, role: a.role, passwordEnv: `${PASSWORD_ENV}${a.index}` })),
     model: options.model,
     ...(options.plannerModel ? { plannerModel: options.plannerModel } : {}),
     ...(options.effort ? { effort: options.effort } : {}),

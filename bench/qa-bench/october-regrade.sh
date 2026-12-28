@@ -9,6 +9,7 @@ current=$(cd "$1" && pwd)
 october=$(cd "$2" && pwd)
 shopt -s nullglob
 runs=0
+fixtures=()
 while IFS= read -r -d '' report; do
   run_dir=$(dirname "$report")
   rel=${run_dir#"$current/reports/qa-army/"}
@@ -23,6 +24,11 @@ while IFS= read -r -d '' report; do
   echo "regrading $fixture $run_id"
   (cd "$october" && pnpm eval --agent qa-army --fixtures "$fixture" --grade-only --run-id "$run_id") || echo "::warning::regrade of $fixture $run_id failed"
   runs=$((runs + 1))
+  case " ${fixtures[*]} " in *" $fixture "*) ;; *) fixtures+=("$fixture") ;; esac
 done < <(find "$current/reports/qa-army" -name report.json -print0)
 echo "$runs runs regraded"
-(cd "$october" && pnpm merge) || true
+if [ "$runs" -gt 0 ]; then
+  # Only the areas QA.army ran, so a run on part of the benchmark merges beside the published rows for those areas.
+  list=$(IFS=,; echo "${fixtures[*]}")
+  (cd "$october" && pnpm merge --fixtures "$list") || true
+fi

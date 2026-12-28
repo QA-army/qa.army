@@ -6,8 +6,10 @@
 //   node october-fixtures.mjs <qa-bench checkout at e77c72b>/fixtures/oss <output dir>
 // The October layout keeps each app's areas under <app>/e2e/areas and the app-wide brief flags in
 // <app>/e2e/fixture.json; the current one keeps them under <app>/areas and in <app>/fixture.json.
-// Labels are copied as they are, apart from per-label "id" fields, which the current harness's
-// strict label schema rejects and which grading never reads.
+// Labels are copied as they are, apart from two shape changes the current harness's strict label
+// schema needs: per-label "id" fields are dropped (grading never reads them), and the few labels whose
+// matchingGuidance is a plain sentence get it as { guidance: "<sentence>" }. Only the current judge reads
+// these copies; the published-comparable grade uses the October grader with its own unchanged labels.
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
@@ -18,10 +20,14 @@ if (!source || !target) {
   process.exit(2);
 }
 
+const reshape = ({ id: _id, ...rest }) =>
+  typeof rest.matchingGuidance === 'string'
+    ? { ...rest, matchingGuidance: { guidance: rest.matchingGuidance } }
+    : rest;
 const stripIds = (doc) => ({
   ...doc,
-  ...(Array.isArray(doc.bugs) ? { bugs: doc.bugs.map(({ id: _id, ...rest }) => rest) } : {}),
-  ...(Array.isArray(doc.claims) ? { claims: doc.claims.map(({ id: _id, ...rest }) => rest) } : {}),
+  ...(Array.isArray(doc.bugs) ? { bugs: doc.bugs.map(reshape) } : {}),
+  ...(Array.isArray(doc.claims) ? { claims: doc.claims.map(reshape) } : {}),
 });
 
 let labels = 0;
