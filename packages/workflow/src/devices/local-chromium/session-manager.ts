@@ -713,38 +713,57 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       entry.livePublisher = undefined;
       entry.activityPublisher = undefined;
 
-      // Upload host-owned continuous console & network debugger logs, retried; a failure is logged and reported.
+      // Upload host-owned continuous console & network debugger logs concurrently with browser close
+      // and video persistence. `#saveLogs` snapshots and encodes both arrays synchronously before its
+      // first await, so snapshotting counts here keeps `logsReport` exact even while closing Chromium.
       if (entry.logFlush) clearInterval(entry.logFlush);
       entry.logFlush = undefined;
-      const saved = await this.#saveLogs(entry, true);
+      const logCounts = { console: entry.consoleLines.length, network: entry.networkLines.length };
+      const logsPromise = this.#saveLogs(entry, true);
+
+      let persistError: unknown;
+      let hasPersistError = false;
+      try {
+        // Disconnect any attached CDP client, then release the ODR-owned persistent Chromium context
+        // so Playwright flushes its single continuous `.webm` file and ODR verifies PGID closure.
+        if (entry.cdpBrowser) {
+          const cdpBrowser = entry.cdpBrowser;
+          entry.cdpBrowser = undefined;
+          await cdpBrowser.close().catch(() => {});
+        }
+        const receipt = await entry.odrSession.release(options.status ?? 'ok').catch(() => null);
+        closureVerified = receipt?.closure?.status === 'verified' && !receipt.error && !receipt.health?.dropped;
+
+        if (!entry.disableVideo && options.recording === 'after') {
+          this.#saveRecordingLater(entry);
+          savingLater = true;
+        } else if (!entry.disableVideo) {
+          const persisted = await this.#persistContinuousVideo(entry, options.signal);
+          videoKey = persisted.videoKey;
+          webmKey = persisted.webmKey;
+        }
+      } catch (error) {
+        persistError = error;
+        hasPersistError = true;
+      }
+
+      const saved = await logsPromise;
       if (saved.console) consoleKey = CONSOLE_NDJSON_FILE;
       if (saved.network) networkKey = NETWORK_NDJSON_FILE;
-      logsReport = { console: entry.consoleLines.length, network: entry.networkLines.length, ...(saved.error ? { error: saved.error } : {}) };
+      logsReport = { console: logCounts.console, network: logCounts.network, ...(saved.error ? { error: saved.error } : {}) };
 
-      // Disconnect any attached CDP client, then release the ODR-owned persistent Chromium context
-      // so Playwright flushes its single continuous `.webm` file and ODR verifies PGID closure.
-      if (entry.cdpBrowser) {
-        await entry.cdpBrowser.close().catch(() => {});
-        entry.cdpBrowser = undefined;
-      }
-      const receipt = await entry.odrSession.release(options.status ?? 'ok').catch(() => null);
-      closureVerified = receipt?.closure?.status === 'verified' && !receipt.error && !receipt.health?.dropped;
-
-      if (!entry.disableVideo && options.recording === 'after') {
-        this.#saveRecordingLater(entry);
-        savingLater = true;
-      } else if (!entry.disableVideo) {
-        const persisted = await this.#persistContinuousVideo(entry, options.signal);
-        videoKey = persisted.videoKey;
-        webmKey = persisted.webmKey;
+      if (hasPersistError) {
+        throw persistError;
       }
     } finally {
       if (entry.logFlush) clearInterval(entry.logFlush);
       entry.logFlush = undefined;
       this.#byEndpointRef.delete(handle.endpointRef);
       this.#bySessionId.delete(handle.sessionId);
-      await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
-      if (!savingLater) await rm(entry.sessionRoot, { recursive: true, force: true }).catch(() => {});
+      await Promise.all([
+        this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {}),
+        ...(!savingLater ? [rm(entry.sessionRoot, { recursive: true, force: true }).catch(() => {})] : []),
+      ]);
     }
 
     const durationMs = Math.max(0, this.#now() - handle.recordingStartEpochMs);
@@ -793,95 +812,112 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     const webmSize = webmPath ? await stat(webmPath).then((s) => s.size, () => 0) : 0;
 
     let webmKey: string | undefined;
+    let webmUploadPromise: Promise<void> = Promise.resolve();
     if (webmPath && webmSize > 0) {
-      const webmBytes = await readFile(webmPath).catch(() => null);
-      if (webmBytes && webmBytes.byteLength > 0) {
-        await this.#o.evidence
-          .put(entry.job.teamId, entry.job.runId, WEB_RECORDING_FILE, webmBytes, { mediaType: 'video/webm' })
-          .then(() => {
-            webmKey = WEB_RECORDING_FILE;
-          })
-          .catch(() => {});
-      }
-      await execFileAsync(
-        ffmpeg,
-        [
-          '-y',
-          '-loglevel',
-          'error',
-          '-i',
-          webmPath,
-          '-c:v',
-          'libx264',
-          '-preset',
-          'ultrafast',
-          '-crf',
-          '28',
-          '-threads',
-          '2',
-          '-pix_fmt',
-          'yuv420p',
-          '-movflags',
-          '+faststart',
-          '-an',
-          mp4Path,
-        ],
-        { timeout: 180_000, ...(signal ? { signal } : {}) },
-      ).catch(() => {});
+      // Overlap raw WebM upload with ffmpeg WebM->MP4 transcode + MP4 upload; WebM upload failure
+      // remains non-fatal while MP4 upload errors propagate identically after both branches settle.
+      webmUploadPromise = readFile(webmPath)
+        .catch(() => null)
+        .then((webmBytes) => {
+          if (!webmBytes || webmBytes.byteLength === 0) return;
+          return this.#o.evidence
+            .put(entry.job.teamId, entry.job.runId, WEB_RECORDING_FILE, webmBytes, { mediaType: 'video/webm' })
+            .then(() => {
+              webmKey = WEB_RECORDING_FILE;
+            })
+            .catch(() => {});
+        });
     }
 
-    let mp4Bytes = await readFile(mp4Path).catch(() => null);
-    if ((!mp4Bytes || mp4Bytes.byteLength === 0) && entry.fallbackFrames.length > 0) {
-      const framesDir = join(entry.sessionRoot, 'frames');
-      await mkdir(framesDir, { recursive: true });
-      const lines: string[] = [];
-      for (const [idx, buf] of entry.fallbackFrames.entries()) {
-        const frame = join(framesDir, `frame-${idx}.png`);
-        await writeFile(frame, buf);
-        lines.push(`file '${frame.replace(/'/g, "'\\''")}'`, 'duration 1.5');
+    const transcodeAndUploadMp4 = async (): Promise<string | undefined> => {
+      if (webmPath && webmSize > 0) {
+        await execFileAsync(
+          ffmpeg,
+          [
+            '-y',
+            '-loglevel',
+            'error',
+            '-i',
+            webmPath,
+            '-c:v',
+            'libx264',
+            '-preset',
+            'ultrafast',
+            '-crf',
+            '28',
+            '-threads',
+            '2',
+            '-pix_fmt',
+            'yuv420p',
+            '-movflags',
+            '+faststart',
+            '-an',
+            mp4Path,
+          ],
+          { timeout: 180_000, ...(signal ? { signal } : {}) },
+        ).catch(() => {});
       }
-      const last = join(framesDir, `frame-${entry.fallbackFrames.length - 1}.png`);
-      lines.push(`file '${last.replace(/'/g, "'\\''")}'`);
-      const concatFile = join(entry.sessionRoot, 'concat.txt');
-      await writeFile(concatFile, `${lines.join('\n')}\n`, 'utf8');
-      await execFileAsync(
-        ffmpeg,
-        [
-          '-y',
-          '-loglevel',
-          'error',
-          '-f',
-          'concat',
-          '-safe',
-          '0',
-          '-i',
-          concatFile,
-          '-vf',
-          screenshotReplayFilter(entry.handle.viewport),
-          '-c:v',
-          'libx264',
-          '-preset',
-          'ultrafast',
-          '-crf',
-          '28',
-          '-threads',
-          '2',
-          '-pix_fmt',
-          'yuv420p',
-          '-movflags',
-          '+faststart',
-          '-an',
-          mp4Path,
-        ],
-        { timeout: 180_000, ...(signal ? { signal } : {}) },
-      ).catch(() => {});
-      mp4Bytes = await readFile(mp4Path).catch(() => null);
-    }
 
-    if (mp4Bytes && mp4Bytes.byteLength > 0) {
-      await this.#o.evidence.put(entry.job.teamId, entry.job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
-      return { videoKey: VIDEO_FILE, ...(webmKey ? { webmKey } : {}) };
+      let mp4Bytes = await readFile(mp4Path).catch(() => null);
+      if ((!mp4Bytes || mp4Bytes.byteLength === 0) && entry.fallbackFrames.length > 0) {
+        const framesDir = join(entry.sessionRoot, 'frames');
+        await mkdir(framesDir, { recursive: true });
+        const lines: string[] = [];
+        for (const [idx, buf] of entry.fallbackFrames.entries()) {
+          const frame = join(framesDir, `frame-${idx}.png`);
+          await writeFile(frame, buf);
+          lines.push(`file '${frame.replace(/'/g, "'\\''")}'`, 'duration 1.5');
+        }
+        const last = join(framesDir, `frame-${entry.fallbackFrames.length - 1}.png`);
+        lines.push(`file '${last.replace(/'/g, "'\\''")}'`);
+        const concatFile = join(entry.sessionRoot, 'concat.txt');
+        await writeFile(concatFile, `${lines.join('\n')}\n`, 'utf8');
+        await execFileAsync(
+          ffmpeg,
+          [
+            '-y',
+            '-loglevel',
+            'error',
+            '-f',
+            'concat',
+            '-safe',
+            '0',
+            '-i',
+            concatFile,
+            '-vf',
+            screenshotReplayFilter(entry.handle.viewport),
+            '-c:v',
+            'libx264',
+            '-preset',
+            'ultrafast',
+            '-crf',
+            '28',
+            '-threads',
+            '2',
+            '-pix_fmt',
+            'yuv420p',
+            '-movflags',
+            '+faststart',
+            '-an',
+            mp4Path,
+          ],
+          { timeout: 180_000, ...(signal ? { signal } : {}) },
+        ).catch(() => {});
+        mp4Bytes = await readFile(mp4Path).catch(() => null);
+      }
+
+      if (mp4Bytes && mp4Bytes.byteLength > 0) {
+        await this.#o.evidence.put(entry.job.teamId, entry.job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
+        return VIDEO_FILE;
+      }
+      return undefined;
+    };
+
+    const [mp4Result] = await Promise.allSettled([transcodeAndUploadMp4(), webmUploadPromise]);
+    if (mp4Result.status === 'rejected') {
+      throw mp4Result.reason;
     }
-    return { ...(webmKey ? { webmKey } : {}) };
+    const videoKey = mp4Result.value;
+    return { ...(videoKey ? { videoKey } : {}), ...(webmKey ? { webmKey } : {}) };
   }
 }

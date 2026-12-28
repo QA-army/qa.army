@@ -37,6 +37,7 @@ import {
   type StepSubstepSource,
 } from '../session-handle.ts';
 import { webViewportEnv } from '../web-viewport.ts';
+import { resolveE2eCommand } from './command.ts';
 import type { E2eCachePort, TestUser } from './device-engine.ts';
 import { LIVE_SUBSTEP_PREFIX, parseLiveSubstepLine, type ExploreSubstepEvent } from './explore-engine.ts';
 import { SIGN_IN_ORIGINS_ENV } from '../sign-in-scope.ts';
@@ -732,8 +733,7 @@ export class E2eStepRunner implements StepRunnerPort {
       ...(params.job.agentModel ? { agentModel: params.job.agentModel } : {}),
       ...(params.job.agentEffort ? { agentEffort: params.job.agentEffort } : {}),
     });
-    const args = [
-      'e2e',
+    const e2eArgs = [
       'run',
       '--target',
       WEB_TARGET,
@@ -745,6 +745,45 @@ export class E2eStepRunner implements StepRunnerPort {
       ...(params.job.strictReplay ? ['--strict-cache'] : []),
       relative(params.projectDir, params.testFile),
     ];
+    const resolvedCmd = resolveE2eCommand(
+      params.projectDir,
+      e2eArgs,
+      {
+        ...baseEnv,
+        // One small action against the clock. What to do next is the planner's call, unless the job pinned its own effort.
+        ...(params.shortSteps && !params.job.agentEffort
+          ? { QAARMY_AGENT_EFFORT: baseEnv.QAARMY_EXPLORE_EFFORT?.trim() || 'low' }
+          : {}),
+        QAARMY_TARGET_URL: params.job.targetUrl ?? params.session.targetOrigin,
+        QAARMY_CDP_ENDPOINT: params.resolved.cdpEndpoint,
+        QAARMY_STEP_SLICE: '1',
+        QAARMY_STEP_SERVER_SOCKET: socketPath,
+        ...(cache ? { E2E_CACHE_DIR: cache.dir } : {}),
+        ...(params.job.teamId && params.job.projectId
+          ? { QAARMY_APP_IDENTITY: `${params.job.teamId}/${params.job.projectId}` }
+          : {}),
+        QAARMY_VIEWPORT: webViewportEnv(params.session.viewport),
+        ...(params.resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: params.resolved.vercelBypassSecret } : {}),
+        QAARMY_PLAN_FILE: planFile,
+        QAARMY_LIVE_SUBSTEPS: '1',
+        QAARMY_VIDEO: 'off',
+        QAARMY_LIVE_VIEW: 'off',
+        QAARMY_JOURNEY_TIMEOUT_MS: '900000',
+        QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+        E2E_OUTPUT: outDir,
+        ...(params.user
+          ? {
+              QAARMY_USER_EMAIL: params.user.email,
+              QAARMY_USER_PASSWORD: params.user.password,
+              [SIGN_IN_ORIGINS_ENV]: JSON.stringify(params.user.origins ?? []),
+              ...(params.user.otp ? { QAARMY_USER_OTP: params.user.otp } : {}),
+            }
+          : {}),
+        E2E_TELEMETRY_DISABLED: '1',
+        DO_NOT_TRACK: '1',
+      },
+      { customSpawner: Boolean(this.#o.spawn) },
+    );
 
     let resolveReady!: () => void;
     let rejectReady!: (err: Error) => void;
@@ -768,42 +807,9 @@ export class E2eStepRunner implements StepRunnerPort {
     const runSpawn = this.#o.spawn ?? pgidRecordingSpawn(spawnRunner);
     let spawnPromise: Promise<number>;
     try {
-      spawnPromise = runSpawn('npx', args, {
+      spawnPromise = runSpawn(resolvedCmd.cmd, resolvedCmd.args, {
         cwd: params.projectDir,
-        env: {
-          ...baseEnv,
-          // One small action against the clock. What to do next is the planner's call, unless the job pinned its own effort.
-          ...(params.shortSteps && !params.job.agentEffort
-            ? { QAARMY_AGENT_EFFORT: baseEnv.QAARMY_EXPLORE_EFFORT?.trim() || 'low' }
-            : {}),
-          QAARMY_TARGET_URL: params.job.targetUrl ?? params.session.targetOrigin,
-          QAARMY_CDP_ENDPOINT: params.resolved.cdpEndpoint,
-          QAARMY_STEP_SLICE: '1',
-          QAARMY_STEP_SERVER_SOCKET: socketPath,
-          ...(cache ? { E2E_CACHE_DIR: cache.dir } : {}),
-          ...(params.job.teamId && params.job.projectId
-            ? { QAARMY_APP_IDENTITY: `${params.job.teamId}/${params.job.projectId}` }
-            : {}),
-          QAARMY_VIEWPORT: webViewportEnv(params.session.viewport),
-          ...(params.resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: params.resolved.vercelBypassSecret } : {}),
-          QAARMY_PLAN_FILE: planFile,
-          QAARMY_LIVE_SUBSTEPS: '1',
-          QAARMY_VIDEO: 'off',
-          QAARMY_LIVE_VIEW: 'off',
-          QAARMY_JOURNEY_TIMEOUT_MS: '900000',
-          QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
-          E2E_OUTPUT: outDir,
-          ...(params.user
-            ? {
-                QAARMY_USER_EMAIL: params.user.email,
-                QAARMY_USER_PASSWORD: params.user.password,
-                [SIGN_IN_ORIGINS_ENV]: JSON.stringify(params.user.origins ?? []),
-                ...(params.user.otp ? { QAARMY_USER_OTP: params.user.otp } : {}),
-              }
-            : {}),
-          E2E_TELEMETRY_DISABLED: '1',
-          DO_NOT_TRACK: '1',
-        },
+        env: resolvedCmd.env,
         signal: serverAbort.signal,
         logFile: join(params.logDir, 'runner.log'),
         graceMs: this.#o.graceMs ?? 2_000,
@@ -1366,8 +1372,7 @@ export class E2eStepRunner implements StepRunnerPort {
       ...(job.agentModel ? { agentModel: job.agentModel } : {}),
       ...(job.agentEffort ? { agentEffort: job.agentEffort } : {}),
     });
-    const args = [
-      'e2e',
+    const e2eArgs = [
       'run',
       '--target',
       WEB_TARGET,
@@ -1379,39 +1384,45 @@ export class E2eStepRunner implements StepRunnerPort {
       ...(job.strictReplay ? ['--strict-cache'] : []),
       relative(projectDir, testFile),
     ];
+    const resolvedCmd = resolveE2eCommand(
+      projectDir,
+      e2eArgs,
+      {
+        ...baseEnv,
+        QAARMY_TARGET_URL: job.targetUrl ?? session.targetOrigin,
+        QAARMY_CDP_ENDPOINT: resolved.cdpEndpoint,
+        QAARMY_STEP_SLICE: '1',
+        QAARMY_STEP_IS_LAST: isLastStep ? '1' : '0',
+        ...(resumeFile ? { QAARMY_STEP_RESUME_FILE: resumeFile } : {}),
+        QAARMY_VIEWPORT: webViewportEnv(session.viewport),
+        ...(resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: resolved.vercelBypassSecret } : {}),
+        QAARMY_PLAN_FILE: planFile,
+        QAARMY_LIVE_SUBSTEPS: '1',
+        QAARMY_VIDEO: 'off',
+        QAARMY_LIVE_VIEW: 'off',
+        QAARMY_JOURNEY_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+        QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+        E2E_OUTPUT: outDir,
+        ...(user
+          ? {
+              QAARMY_USER_EMAIL: user.email,
+              QAARMY_USER_PASSWORD: user.password,
+              [SIGN_IN_ORIGINS_ENV]: JSON.stringify(user.origins ?? []),
+              ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}),
+            }
+          : {}),
+        E2E_TELEMETRY_DISABLED: '1',
+        DO_NOT_TRACK: '1',
+      },
+      { customSpawner: Boolean(this.#o.spawn) },
+    );
 
     let exit = 1;
     let lastLine = '';
     try {
-      exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
+      exit = await (this.#o.spawn ?? spawnRunner)(resolvedCmd.cmd, resolvedCmd.args, {
         cwd: projectDir,
-        env: {
-          ...baseEnv,
-          QAARMY_TARGET_URL: job.targetUrl ?? session.targetOrigin,
-          QAARMY_CDP_ENDPOINT: resolved.cdpEndpoint,
-          QAARMY_STEP_SLICE: '1',
-          QAARMY_STEP_IS_LAST: isLastStep ? '1' : '0',
-          ...(resumeFile ? { QAARMY_STEP_RESUME_FILE: resumeFile } : {}),
-          QAARMY_VIEWPORT: webViewportEnv(session.viewport),
-          ...(resolved.vercelBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: resolved.vercelBypassSecret } : {}),
-          QAARMY_PLAN_FILE: planFile,
-          QAARMY_LIVE_SUBSTEPS: '1',
-          QAARMY_VIDEO: 'off',
-          QAARMY_LIVE_VIEW: 'off',
-          QAARMY_JOURNEY_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
-          QAARMY_STEP_TIMEOUT_MS: String(this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
-          E2E_OUTPUT: outDir,
-          ...(user
-            ? {
-                QAARMY_USER_EMAIL: user.email,
-                QAARMY_USER_PASSWORD: user.password,
-                [SIGN_IN_ORIGINS_ENV]: JSON.stringify(user.origins ?? []),
-                ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}),
-              }
-            : {}),
-          E2E_TELEMETRY_DISABLED: '1',
-          DO_NOT_TRACK: '1',
-        },
+        env: resolvedCmd.env,
         signal: controller.signal,
         logFile: join(logDir, 'runner.log'),
         graceMs: this.#o.graceMs ?? DEFAULT_GRACE_MS,

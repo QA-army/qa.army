@@ -22,6 +22,7 @@ import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../liv
 import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE, testStepsOfPlan } from '../plain-language.ts';
 import { CHECK_APIS, DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
 import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, readLiveActivity, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
+import { resolveE2eCommand } from './command.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
 import { readJudgedFrames, readSettledChecks, type SettledCheck, withJudgedFrames } from './judged.ts';
 import { SIGN_IN_ORIGINS_ENV } from '../sign-in-scope.ts';
@@ -825,7 +826,7 @@ export class E2eDeviceEngine implements Engine {
       if (planForAttempt) await writeFile(planFile, JSON.stringify(planForAttempt, null, 2));
       let lastLine = '';
       // Strict replay: a recording that no longer replays fails its step REPLAY_STALE, with no model call, and the cache is never written.
-      const args = ['e2e', 'run', '--target', session.target, '--workers', '1', '--retries', '0', '--ai-trace', ...(job.strictReplay ? ['--strict-cache'] : []), relative(mobile, testFile)];
+      const e2eArgs = ['run', '--target', session.target, '--workers', '1', '--retries', '0', '--ai-trace', ...(job.strictReplay ? ['--strict-cache'] : []), relative(mobile, testFile)];
       const liveForwarder = hideLiveView
         ? { stop: async () => {} }
         : startDirLiveFrameForwarder({
@@ -844,35 +845,48 @@ export class E2eDeviceEngine implements Engine {
             teamId: job.teamId,
             runId: job.runId,
           });
+      const resolvedCmd = resolveE2eCommand(
+        mobile,
+        e2eArgs,
+        {
+          ...withModelTier(farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId, {
+            ...(job.modelTier ? { explicitTier: job.modelTier } : {}),
+            ...(job.targetUrl ? { targetUrl: job.targetUrl } : {}),
+            ...(job.agentModel ? { agentModel: job.agentModel } : {}),
+            ...(job.agentEffort ? { agentEffort: job.agentEffort } : {}),
+          }),
+          // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off', or ENTIRE_ATTEMPT_NO_VIDEO applies.
+          QAARMY_VIDEO: disableVideo ? 'off' : 'on',
+          ...session.env,
+          ...(disableVideo ? { QAARMY_VIDEO: 'off' } : {}),
+          ...(hideLiveView ? { QAARMY_LIVE_VIEW: 'off' } : {}),
+          QAARMY_CAPTURE_POLICY: capturePolicy,
+          E2E_OUTPUT: outDir,
+          ...(cacheDir ? { E2E_CACHE_DIR: cacheDir } : {}),
+          // The Project is the app under test wherever this Run finds it, so a recording made on one PR
+          // preview replays on the next. Recordings are already kept apart by Workspace, Project and Test.
+          QAARMY_APP_IDENTITY: `${job.teamId}/${job.projectId}`,
+          // The package e2e launches: the build's own, so one target serves every app.
+          ...(build.package ? { APP_ID: build.package } : {}),
+          ...(planForAttempt ? { QAARMY_PLAN_FILE: planFile } : {}),
+          ...(user
+            ? {
+                QAARMY_USER_EMAIL: user.email,
+                QAARMY_USER_PASSWORD: user.password,
+                [SIGN_IN_ORIGINS_ENV]: JSON.stringify(user.origins ?? []),
+                ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}),
+              }
+            : {}),
+          E2E_TELEMETRY_DISABLED: '1',
+          DO_NOT_TRACK: '1',
+        },
+        { customSpawner: Boolean(this.#o.spawn) },
+      );
       let exit: number;
       try {
-        exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
+        exit = await (this.#o.spawn ?? spawnRunner)(resolvedCmd.cmd, resolvedCmd.args, {
           cwd: mobile,
-          env: {
-            ...withModelTier(farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId, {
-              ...(job.modelTier ? { explicitTier: job.modelTier } : {}),
-              ...(job.targetUrl ? { targetUrl: job.targetUrl } : {}),
-              ...(job.agentModel ? { agentModel: job.agentModel } : {}),
-              ...(job.agentEffort ? { agentEffort: job.agentEffort } : {}),
-            }),
-            // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off', or ENTIRE_ATTEMPT_NO_VIDEO applies.
-            QAARMY_VIDEO: disableVideo ? 'off' : 'on',
-            ...session.env,
-            ...(disableVideo ? { QAARMY_VIDEO: 'off' } : {}),
-            ...(hideLiveView ? { QAARMY_LIVE_VIEW: 'off' } : {}),
-            QAARMY_CAPTURE_POLICY: capturePolicy,
-            E2E_OUTPUT: outDir,
-            ...(cacheDir ? { E2E_CACHE_DIR: cacheDir } : {}),
-            // The Project is the app under test wherever this Run finds it, so a recording made on one PR
-            // preview replays on the next. Recordings are already kept apart by Workspace, Project and Test.
-            QAARMY_APP_IDENTITY: `${job.teamId}/${job.projectId}`,
-            // The package e2e launches: the build's own, so one target serves every app.
-            ...(build.package ? { APP_ID: build.package } : {}),
-            ...(planForAttempt ? { QAARMY_PLAN_FILE: planFile } : {}),
-            ...(user ? { QAARMY_USER_EMAIL: user.email, QAARMY_USER_PASSWORD: user.password, [SIGN_IN_ORIGINS_ENV]: JSON.stringify(user.origins ?? []), ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}) } : {}),
-            E2E_TELEMETRY_DISABLED: '1',
-            DO_NOT_TRACK: '1',
-          },
+          env: resolvedCmd.env,
           signal: context.signal,
           logFile: join(logDir, 'runner.log'),
           graceMs: this.#o.graceMs ?? 30_000,
