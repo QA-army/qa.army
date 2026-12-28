@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+// E2E journey for checks about what a form field holds. The real E2eStepRunner opens a small site on loopback in real
+// Chromium and judges each check through the real e2e runner. By default the judge is a stand-in for the Anthropic
+// API on loopback that knows only what it is sent: it answers from the page's fields in the request, and without them
+// takes a placeholder for a value, as a model did when it was shown the page tree and the screenshot alone.
+//
+//   QA_ARMY_FIELD_JUDGE=live  use the configured model instead (lib/agent.ts), to check that a real one decides
+//   QA_ARMY_E2E_ARTIFACT_DIR (optional, for receipt.json)
+import { createServer } from "node:http";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { LocalChromiumSessionManager } from "./src/devices/local-chromium/session-manager.ts";
+import { E2eStepRunner } from "./src/runs/e2e/step-runner.ts";
+import { MemoryEvidenceStore } from "./src/runs/evidence.ts";
+
+const live = process.env.QA_ARMY_FIELD_JUDGE === "live";
+const here = dirname(fileURLToPath(import.meta.url));
+const workDir = await mkdtemp(join(tmpdir(), "qa-field-checks-"));
+const failures = [];
+const receipt = [];
+const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failures.push(what); };
+const listen = (server) => new Promise((done) => server.listen(0, "127.0.0.1", () => done(`http://127.0.0.1:${server.address().port}`)));
+
+const PASSWORD = "typed-and-never-shown-1";
+const FORM = `<!doctype html><title>Sign up</title><h1>Create your account</h1><form>
+  <p><label>Email <input type="email" name="email" placeholder="you@company.com"></label></p>
+  <p><label>Password <input type="password" name="password" placeholder="At least 12 characters"></label></p>
+  <button type="button">Continue with email</button></form>`;
+let judging = false;
+const site = createServer((req, res) => {
+  if (req.url === "/judging") return void res.end(String(judging));
+  // On /late the page fills the field itself, but only once the judge has begun to look at it.
+  const late = `<script>const t = setInterval(async () => { if (await (await fetch("/judging")).text() === "true") { clearInterval(t); document.querySelector("[name=email]").value = "saved@example.test"; } }, 50)</script>`;
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(FORM + (req.url === "/late" ? late : ""));
+});
+
+const requests = [];
+const judge = createServer(async (req, res) => {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  const body = JSON.parse(raw);
+  const text = body.messages.flatMap((m) => (typeof m.content === "string" ? [m.content] : m.content.filter((c) => c.type === "text").map((c) => c.text))).join("\n");
+  requests.push(raw);
+  const second = /^What the form fields on the page hold now[^{]*(\{.*\})$/m.exec(text);
+  const params = second ?? /^Parameters: (.*)$/m.exec(text);
+  const fields = params ? JSON.parse(params[1]).fieldsOnPage?.fields : undefined;
+  const field = (label) => fields?.find((f) => f.label === label);
+  let verdict = "fails";
+  let explanation = "The Email field contains the placeholder text 'you@company.com', which indicates it is not empty";
+  if (text.includes("heading is visible")) [verdict, explanation] = ["holds", "The heading is visible"];
+  else if (fields) {
+    const ok = text.includes("the Password field is filled in") ? field("Password")?.empty === false : field("Email")?.empty === true;
+    [verdict, explanation] = [ok ? "holds" : "fails", `The Email field holds "${field("Email")?.value}"`];
+  }
+  if (text.includes("on the late page") && !judging) {
+    judging = true;
+    await new Promise((done) => setTimeout(done, 1_000));
+  }
+  const answer = text.includes("<check>")
+    ? { claims: [{ claim: "The field", reason: explanation, screens: [1], clicked: "about_no_click", verdict }] }
+    : { protocolVersion: "agent-judgment-2", explanation, verdict };
+  const tool = body.tools?.[0]?.name;
+  const content = tool ? [{ type: "tool_use", id: "toolu_1", name: tool, input: answer }] : [{ type: "text", text: JSON.stringify(answer) }];
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+    id: "msg_1", type: "message", role: "assistant", model: body.model, content, stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+  }));
+});
+
+const origin = await listen(site);
+const judgeOrigin = await listen(judge);
+const evidence = new MemoryEvidenceStore();
+const manager = new LocalChromiumSessionManager({ workDir, evidence, workerId: "field-checks" });
+const runner = new E2eStepRunner({
+  e2eRoot: here, projectDir: join(here, "e2e", "web"), workDir, endpointResolver: manager, getLivePage: (id) => manager.getLivePage(id), evidence,
+  persistentServer: true, stepTimeoutMs: 90_000,
+  env: { QAARMY_SETTLE_MS: live ? "15000" : "3000", ...(live ? {} : { QAARMY_AGENT_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "loopback", ANTHROPIC_BASE_URL: `${judgeOrigin}/v1` }) },
+});
+
+const SIGN_UP = "Verify the sign-up form shows an empty Email field, a Password field and a Continue with email button";
+const EMPTY = "The Email field is empty";
+const LATE = "The Email field on the late page is empty";
+const FILLED = "the Password field is filled in";
+const HEADING = "The 'Create your account' heading is visible";
+
+async function runChecks(path, titles, typed = {}) {
+  const job = { runId: `run-fields-${path}${Object.keys(typed).length}`, teamId: "wsp-fields", testId: "tst-fields", platform: "web", targetUrl: `${origin}/${path}`, steps: [{ type: "act", title: `Open /${path}` }, ...titles.map((title) => ({ type: "assert", title }))] };
+  const session = await manager.openSession({ job, lane: "real", attemptId: "a1" });
+  const results = [];
+  try {
+    for (const [i, step] of job.steps.entries()) {
+      const { status, failureCode = null, reason = null } = await runner.runStep({ session, job, stepOrdinal: i + 1, stepId: `step-${i + 1}`, step, attempt: 1, runner: "e2e", userRef: null });
+      if (i === 0) for (const [name, text] of Object.entries(typed)) await manager.getLivePage(session.sessionId).locator(`[name=${name}]`).pressSequentially(text);
+      else results.push({ page: path, check: step.title, status, failureCode, reason });
+    }
+  } finally {
+    await runner.closeSession(session.sessionId).catch(() => {});
+    await manager.finalizeSession(session).catch(() => {});
+  }
+  receipt.push(...results);
+  return results;
+}
+
+const got = (r) => `(got ${r.status} ${r.failureCode ?? ""}: ${r.reason ?? ""})`;
+try {
+  const [[signUp, empty, heading], [typed, filled]] = await Promise.all([
+    runChecks("form", [SIGN_UP, EMPTY, HEADING]),
+    runChecks("form", [EMPTY, FILLED], { email: "someone@example.test", password: PASSWORD }),
+  ]);
+  check(signUp.status === "PASSED", `a sign-up form whose empty field shows a placeholder: PASSED ${got(signUp)}`);
+  check(empty.status === "PASSED", `a field with only a placeholder is empty: PASSED ${got(empty)}`);
+  check(typed.status === "FAILED" && typed.failureCode === "ASSERTION_FAILED", `the same field with typed text is not: FAILED ${got(typed)}`);
+  check(filled.status === "PASSED", `a password field is known to be filled in: PASSED ${got(filled)}`);
+  check(heading.status === "PASSED", `an ordinary check still passes ${got(heading)}`);
+  check(!requests.some((r) => r.includes(PASSWORD)), "the password never reached the model");
+  if (!live) {
+    const [late] = await runChecks("late", [LATE]);
+    check(late.status === "FAILED", `a field the page filled while it was judged is not passed as empty: FAILED ${got(late)}`);
+    check(requests.some((r) => r.includes('\\"empty\\":true,\\"placeholder\\":\\"you@company.com\\",\\"value\\":\\"\\"')), "the judge is told the value and the placeholder apart");
+    check(!requests.some((r) => r.includes("heading is visible") && r.includes("fieldsOnPage")), "an ordinary check is sent no fields");
+  }
+} finally {
+  await runner.closeAll().catch(() => {});
+  site.close();
+  judge.close();
+  if (process.env.QA_ARMY_E2E_ARTIFACT_DIR) {
+    await mkdir(process.env.QA_ARMY_E2E_ARTIFACT_DIR, { recursive: true });
+    await writeFile(join(process.env.QA_ARMY_E2E_ARTIFACT_DIR, "receipt.json"), JSON.stringify({ journey: "field-checks", judge: live ? "live" : "stand-in", failures, checks: receipt }, null, 2));
+  }
+  await rm(workDir, { recursive: true, force: true });
+}
+console.log(failures.length ? `FAILED: ${failures.length} check(s)` : "PASSED: field checks");
+process.exit(failures.length ? 1 : 0);

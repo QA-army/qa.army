@@ -148,7 +148,8 @@ export function readPlan(env: Readonly<Record<string, string | undefined>> = pro
 /** True of any website under test: goes to every model call, judges included. What is specific to one Project comes from the plan. */
 export const QA_ARMY_CONTEXT = `This is a website or web app, opened in a real browser.
 - Cookie notices, promotional banners, "What's new" dialogs, rating prompts and onboarding overlays can appear at any time. They are not what a step is about unless it says so.
-- "Not allowed in your region" or "unavailable in your location" means the browser runs in a place the site does not serve: an environment problem, not a product bug, unless the step is about location.`;
+- "Not allowed in your region" or "unavailable in your location" means the browser runs in a place the site does not serve: an environment problem, not a product bug, unless the step is about location.
+- A placeholder is a hint inside a field, not its value. A field that shows only its placeholder is empty.`;
 
 /** True for this tester on any app: the act loop only. */
 export const QA_ARMY_SYSTEM = `You are a QA engineer executing one step of a test on a website in a real browser.

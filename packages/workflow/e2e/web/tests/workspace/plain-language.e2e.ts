@@ -36,6 +36,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { classifyStepComplexity, navigationTarget, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { readFieldParams } from '../../lib/field-values.ts';
 import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
@@ -75,14 +76,23 @@ function isWaitTimeout(err: unknown): boolean {
   return e?.code === 'STEP_TIMEOUT' || (e?.code === 'ACTION_FAILED' && /^\s*operation timed out\.?\s*$/i.test(e.message ?? ''));
 }
 
+/** What the runner reads from the live page for the judge: where its links go, and what its form fields hold. */
+async function pageFacts(check: string, links: boolean) {
+  const facts = { ...(links ? await readLinkParams(check) : {}), ...(await readFieldParams(check)) };
+  return Object.keys(facts).length > 0 ? facts : undefined;
+}
+
 /** A look down the page while a wait is on, which can pass the check through the gate of that wait. */
 type EarlyLook = (wait: { gate: WaitGate; until: number; signal: AbortSignal }) => Promise<DecidedOn | null>;
 
 async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false, early?: EarlyLook): Promise<DecidedOn> {
   const until = Date.now() + Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
-  const wait = async () => {
-    const params = links ? await readLinkParams(condition) : undefined;
+  const wait = async (): Promise<void> => {
+    const params = await pageFacts(condition, links);
     await agent.waitFor(condition, { timeout: Math.max(1_000, until - Date.now()), vision, ...(params ? { params } : {}) });
+    // The page may have filled or cleared a field since: a pass on what the fields held before does not count.
+    if (!params || JSON.stringify(await pageFacts(condition, links)) === JSON.stringify(params)) return;
+    await (until - Date.now() > 1_000 ? wait() : finalAssert(agent, condition, vision, links));
   };
   const over = new AbortController();
   const gate = early && WaitGate.open(pictureNow);
@@ -112,8 +122,8 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
 
 /** The verdict on a settled screen. If the low-cost judge cannot decide, the primary model judges it once. */
 async function finalAssert(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
-  // Read again: the page may have changed its links since the wait began.
-  const params = links ? await readLinkParams(condition) : undefined;
+  // Read again: the page may have changed its links or fields since the wait began.
+  const params = await pageFacts(condition, links);
   const options = { vision, ...(params ? { params } : {}) };
   try {
     await agent.assert(condition, options);
@@ -205,7 +215,7 @@ async function judgeOnWeb(agent: Fixtures['agent'], check: string, vision: Visio
     const failed = (answer as { code?: string }).code === 'ASSERTION_FAILED';
     const budgetMs = Math.min(LOOK_MS.most, startedAt + STEP_LIMIT_MS - REPORT_MS - Date.now());
     if (!isAnswer(answer) || (failed && (links || vision !== 'only')) || budgetMs < LOOK_MS.least) throw answer;
-    return await secondLook({ ...secondLookModel(process.env, plan), check, answer, ...(links ? { links: await readLinkParams(check) } : {}), trail, outDir, waitedMs: Date.now() - checkedAt, budgetMs });
+    return await secondLook({ ...secondLookModel(process.env, plan), check, answer, ...(links ? { links: await readLinkParams(check) } : {}), fields: await readFieldParams(check), trail, outDir, waitedMs: Date.now() - checkedAt, budgetMs });
   }
 }
 
