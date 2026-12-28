@@ -230,7 +230,12 @@ export async function openBrowserAttempt({ adapter, origin, scope, signal, local
   async function observe(step) {
     const target = scope.target(step.url);
     const navigation = { waitUntil: "domcontentloaded", timeout: 15000 };
-    const sensorBegin = await perfSensor.beginStep({ consoleCount: consoleLogs.length, networkCount: networkLogs.length });
+    const sensorBegin = await perfSensor.beginStep({
+      consoleCount: consoleLogs.length,
+      networkCount: networkLogs.length,
+      consoleSeq: debuggerSequence,
+      networkSeq: debuggerSequence,
+    });
     let response;
     if (approval) response = await surface.page().goto(target, navigation);
     else await browser.goto(target, navigation);

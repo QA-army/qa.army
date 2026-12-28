@@ -782,9 +782,20 @@ async function runWebStepsOnSession(
         return { continued: false, winningRunner: initialRunner, finalSummary: attempt1 };
       };
 
-      // On sticky worker recovery, replay completed prefix steps on the fresh SessionHandle before resuming.
+      // On sticky worker recovery, replay completed prefix steps on the fresh SessionHandle before resuming,
+      // unless rerunBlocker forbids repeating the job's steps (mutating acts, disposableInbox, EXECUTED_SOURCE_PREFIX).
       let prefixFailed = false;
       if (sessionAttempt > 1 && completedCount > 0) {
+        const recoveryBlocker = rerunBlocker(input.job, stepHandoff);
+        if (recoveryBlocker) {
+          const nonReplayableErr: RunError = {
+            code: lastError?.code ?? 'NON_RETRYABLE_RECOVERY',
+            message: `${lastError?.message ?? 'Step-level session recovery stopped'}; cannot replay completed steps because ${recoveryBlocker}`.slice(0, 900),
+            stage: lastError?.stage ?? 'execute',
+            retryable: false,
+          };
+          return { kind: 'outcome', outcome: { kind: 'error', error: nonReplayableErr } };
+        }
         for (let prefixIdx = 0; prefixIdx < completedCount; prefixIdx++) {
           const planned = executableSteps[prefixIdx]!;
           const runnerForPrefix = completedRunners[prefixIdx] ?? primaryRunner;
@@ -843,6 +854,22 @@ async function runWebStepsOnSession(
       await control.noteAttempt({ ref, lane, attempt: sessionAttempt, error: lastError });
       if (lastError.code === 'REPLAY_STALE') {
         return { kind: 'outcome', outcome: { kind: 'error', error: lastError } };
+      }
+      if (completedCount > 0) {
+        const recoveryBlocker = rerunBlocker(input.job, stepHandoff);
+        if (recoveryBlocker) {
+          return {
+            kind: 'outcome',
+            outcome: {
+              kind: 'error',
+              error: {
+                ...lastError,
+                retryable: false,
+                message: `${lastError.message}; cannot replay completed steps because ${recoveryBlocker}`.slice(0, 900),
+              },
+            },
+          };
+        }
       }
       if (!lastError.retryable) break;
     } finally {

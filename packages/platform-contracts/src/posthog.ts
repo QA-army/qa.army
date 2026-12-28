@@ -91,12 +91,14 @@ const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
 const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g;
 const POSTHOG_TOKEN_PATTERN = /\bph[cxs]_[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/gi;
-const VENDOR_KEY_PATTERN = /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16})\b/g;
+const VENDOR_KEY_PATTERN =
+  /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16})\b/g;
 const DASH_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/g;
+const PRIVATE_KEY_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi;
 const SENSITIVE_QUERY_PARAM_PATTERN =
-  /([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|pwd|auth|code|session|session_id|signature|sig|email)=)[^&\s"'<>]+/gi;
+  /([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|pwd|auth|code|session|session_id|signature|sig|email|X-Amz-[A-Za-z0-9-]+)=)[^&\s"'<>]+/gi;
 const SECRET_ASSIGNMENT_PATTERN =
-  /(["']?)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|set-cookie|session[_-]?id))\1(\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;"'}\]]+)/gi;
+  /(["']?)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|set-cookie|session[_-]?id|x-amz-signature))\1(\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;"'}\]]+)/gi;
 const NOT_SECRET_LITERAL = /^["']?(?:true|false|null|undefined|none|nil|\[redacted[^\]]*\])["']?$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -131,12 +133,19 @@ function clampText(text: string, maxLen: number): string {
 }
 
 /**
- * Strips emails, bearer/basic auth headers, JWTs, API keys, and secret assignments from
- * untrusted PostHog excerpts while enforcing a hard <= 4000-char ceiling.
+ * Strips emails, bearer/basic auth headers, JWTs, API keys, private keys, X-Amz query/header
+ * tokens, secret assignments, and prompt-injection delimiters/tags/roles from untrusted PostHog
+ * excerpts while enforcing a hard <= 4000-char ceiling.
  */
 export function scrubPostHogExcerpt(raw: string, maxLen = POSTHOG_MAX_EXCERPT_CHARS): string {
   const cleaned = String(raw ?? '')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/<<<+/g, '[lt-fence]')
+    .replace(/>>>+/g, '[gt-fence]')
+    .replace(/<\/?\s*(?:system|assistant|developer|user|tool|untrusted_page_data)\b[^>]*>/gi, '[redacted-tag]')
+    .replace(/^\s*(?:system|assistant|developer)\s*:/gim, '[untrusted-role]:')
+    .replace(/ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/gi, '[neutralized-directive]')
+    .replace(PRIVATE_KEY_PATTERN, '[redacted-private-key]')
     .replace(EMAIL_PATTERN, '[redacted-email]')
     .replace(AUTH_SCHEME_PATTERN, (_m, scheme: string) => `${scheme} [redacted]`)
     .replace(JWT_PATTERN, '[redacted-jwt]')

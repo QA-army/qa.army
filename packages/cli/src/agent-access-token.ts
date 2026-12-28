@@ -42,37 +42,61 @@ export class WorkosAgentAccessTokenProvider implements ApiAccessTokenProvider {
 
   private singleFlight(forceRefresh: boolean): Promise<string> {
     if (this.inFlight) return this.inFlight;
-    const work = () => this.exchange(forceRefresh);
-    const pending = this.store.withCredentialLock ? this.store.withCredentialLock(work) : work();
+    const pending = forceRefresh ? this.lockedExchange(true) : this.exchangeValidAssertion();
     this.inFlight = pending;
     void pending.finally(() => { if (this.inFlight === pending) this.inFlight = undefined; }).catch(() => undefined);
     return pending;
   }
 
-  private async exchange(forceRefresh: boolean): Promise<string> {
+  /** Exchanging a valid assertion never changes the stored credential, so parallel processes
+   * do it without the process lock. Only paths that may rotate the credential take the lock. */
+  private async exchangeValidAssertion(): Promise<string> {
+    const credential = this.initialCredential ?? await this.store.get();
+    if (!credential || this.assertionExpired(credential)) return this.lockedExchange(false);
+    this.initialCredential = undefined;
+    try {
+      return await this.exchangeAndCache(credential);
+    } catch (error) {
+      if (!isDenied(error)) throw error;
+      return this.lockedExchange(false, credential.assertion);
+    }
+  }
+
+  private lockedExchange(forceRefresh: boolean, deniedAssertion?: string): Promise<string> {
+    const work = () => this.exchange(forceRefresh, deniedAssertion);
+    return this.store.withCredentialLock ? this.store.withCredentialLock(work) : work();
+  }
+
+  private async exchange(forceRefresh: boolean, deniedAssertion?: string): Promise<string> {
     // Native clients re-read after acquiring the process lock: another process
     // may have rotated the persisted refresh credential while we waited.
     let credential = this.store.withCredentialLock ? await this.store.get() : this.initialCredential ?? await this.store.get();
     this.initialCredential = undefined;
     if (!credential) throw new Error("No QA.army credential is available");
 
-    const assertionExpired = Date.parse(credential.assertionExpiresAt) <= this.now() + expirySkewMs;
-    if (assertionExpired) {
+    // An assertion this process already saw denied is not worth a second attempt; one that
+    // another process rotated in the meantime is, before spending the refresh token again.
+    if (this.assertionExpired(credential) || credential.assertion === deniedAssertion) {
       credential = await this.refresh(credential);
+      // The pre-lock attempt already used this call's one denial, so do not rotate twice.
+      if (deniedAssertion !== undefined) return this.exchangeAndCache(credential);
     }
     try {
-      const exchanged = await this.workos.exchangeAssertion(credential.assertion);
-      this.cached = { value: exchanged.accessToken, expiresAt: this.now() + exchanged.expiresIn * 1_000 };
-      return exchanged.accessToken;
+      return await this.exchangeAndCache(credential);
     } catch (error) {
-      if (!forceRefresh && error instanceof AgentRegistrationError && error.code === "DENIED") {
-        credential = await this.refresh(credential);
-        const exchanged = await this.workos.exchangeAssertion(credential.assertion);
-        this.cached = { value: exchanged.accessToken, expiresAt: this.now() + exchanged.expiresIn * 1_000 };
-        return exchanged.accessToken;
-      }
-      throw error;
+      if (forceRefresh || !isDenied(error)) throw error;
+      return this.exchangeAndCache(await this.refresh(credential));
     }
+  }
+
+  private async exchangeAndCache(credential: AgentCredential): Promise<string> {
+    const exchanged = await this.workos.exchangeAssertion(credential.assertion);
+    this.cached = { value: exchanged.accessToken, expiresAt: this.now() + exchanged.expiresIn * 1_000 };
+    return exchanged.accessToken;
+  }
+
+  private assertionExpired(credential: AgentCredential): boolean {
+    return Date.parse(credential.assertionExpiresAt) <= this.now() + expirySkewMs;
   }
 
   private async refresh(credential: AgentCredential): Promise<AgentCredential> {
@@ -86,4 +110,8 @@ export class WorkosAgentAccessTokenProvider implements ApiAccessTokenProvider {
     await this.store.set(refreshed);
     return refreshed;
   }
+}
+
+function isDenied(error: unknown): boolean {
+  return error instanceof AgentRegistrationError && error.code === "DENIED";
 }

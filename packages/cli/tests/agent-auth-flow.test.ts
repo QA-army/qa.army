@@ -285,3 +285,83 @@ describe("relayable claim link for remote, CI and sandboxed agents (AO-1, AO-4)"
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe("one identity per keyring slot (AO-3)", () => {
+  it("refuses to register over an identity the slot already holds", async () => {
+    const f = fixture();
+    vi.mocked(f.store.get).mockResolvedValue({ registrationId, assertion, assertionExpiresAt: "2099-01-01T00:00:00.000Z",
+      refreshToken, refreshExpiresAt: "2099-01-01T00:00:00.000Z" });
+    const pending = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const command = new WorkosAgentAuthCommand(f.protocol, f.store, f.codeReader, f.opener, f.request, pending);
+    await expect(command.start({ loginHint: "person@example.com" })).rejects.toThrow("QA_ARMY_PROFILE");
+    await expect(command.registerAndClaim({ loginHint: "person@example.com", productApiBaseUrl: "https://api.qa.army",
+      onAwaitingUserCode: vi.fn() })).rejects.toThrow("already holds an agent identity");
+    expect(f.protocol.register).not.toHaveBeenCalled();
+    vi.mocked(pending.get).mockResolvedValue({ loginHint: "person@example.com", registration: {
+      registrationId, claimToken, claimExpiresAt: "2099-01-01T00:00:00.000Z",
+      verificationUri: `https://app.qa.army/auth/agent/claim?token=${attemptToken}`, verificationExpiresAt: "2099-01-01T00:00:00.000Z" } } as never);
+    vi.mocked(f.store.get).mockResolvedValue({ registrationId: `agent_reg_${"O".repeat(26)}`, assertion, assertionExpiresAt: "2099-01-01T00:00:00.000Z",
+      refreshToken, refreshExpiresAt: "2099-01-01T00:00:00.000Z" });
+    await expect(command.complete({ productApiBaseUrl: "https://api.qa.army" })).rejects.toThrow(/cannot finish here and was discarded.*QA_ARMY_PROFILE/);
+    expect(f.protocol.completeClaim).not.toHaveBeenCalled();
+    expect(f.codeReader.read).not.toHaveBeenCalled();
+    expect(pending.delete).toHaveBeenCalledOnce();
+    expect(f.store.delete).not.toHaveBeenCalled();
+  });
+
+  it("a retry after the identity was saved verifies it without completing again or deleting it", async () => {
+    const f = fixture();
+    vi.mocked(f.store.get).mockResolvedValue({ registrationId, assertion, assertionExpiresAt: "2099-01-01T00:00:00.000Z",
+      refreshToken, refreshExpiresAt: "2099-01-01T00:00:00.000Z" });
+    let saved: unknown = { loginHint: "person@example.com", registration: { registrationId, claimToken, claimExpiresAt: "2099-01-01T00:00:00.000Z",
+      verificationUri: `https://app.qa.army/auth/agent/claim?token=${attemptToken}`, verificationExpiresAt: "2099-01-01T00:00:00.000Z" } };
+    const pending = { get: vi.fn(async () => saved as never), set: vi.fn(), delete: vi.fn(async () => { saved = undefined; return true; }) };
+    const command = new WorkosAgentAuthCommand(f.protocol, f.store, f.codeReader, f.opener, f.request, pending);
+    expect(await command.complete({ productApiBaseUrl: "https://api.qa.army" })).toMatchObject({ status: "AUTHENTICATED", registration_id: registrationId });
+    expect(f.protocol.completeClaim).not.toHaveBeenCalled();
+    expect(f.store.delete).not.toHaveBeenCalled();
+    expect(pending.delete).toHaveBeenCalledOnce();
+  });
+
+  it("never replays an interrupted completion", async () => {
+    const f = fixture();
+    vi.mocked(f.protocol.completeClaim).mockRejectedValueOnce(new Error("ambiguous transport failure"));
+    let saved: unknown = { loginHint: "person@example.com", registration: { registrationId, claimToken, claimExpiresAt: "2099-01-01T00:00:00.000Z",
+      verificationUri: `https://app.qa.army/auth/agent/claim?token=${attemptToken}`, verificationExpiresAt: "2099-01-01T00:00:00.000Z" } };
+    const pending = { get: vi.fn(async () => saved as never), set: vi.fn(async (next: unknown) => { saved = next; }), delete: vi.fn(async () => { saved = undefined; return true; }) };
+    const command = new WorkosAgentAuthCommand(f.protocol, f.store, f.codeReader, f.opener, f.request, pending);
+    await expect(command.complete({ productApiBaseUrl: "https://api.qa.army" })).rejects.toThrow("ambiguous");
+    expect(saved).toMatchObject({ completionStarted: true });
+    await expect(command.complete({ productApiBaseUrl: "https://api.qa.army" })).rejects.toThrow("cannot be replayed");
+    expect(f.protocol.completeClaim).toHaveBeenCalledOnce();
+    expect(saved).toBeUndefined();
+  });
+});
+
+describe("pending claims that cannot be finished (cli#38 Bugbot)", () => {
+  const live = { loginHint: "person@example.com", registration: { registrationId, claimToken, claimExpiresAt: "2099-01-01T00:00:00.000Z",
+    verificationUri: `https://app.qa.army/auth/agent/claim?token=${attemptToken}`, verificationExpiresAt: "2099-01-01T00:00:00.000Z" } };
+
+  it("start never re-issues a link whose completion was interrupted; it registers anew", async () => {
+    const f = fixture();
+    let saved: unknown = { ...live, completionStarted: true };
+    const pending = { get: vi.fn(async () => saved as never), set: vi.fn(async (next: unknown) => { saved = next; }), delete: vi.fn(async () => { saved = undefined; return true; }) };
+    const command = new WorkosAgentAuthCommand(f.protocol, f.store, f.codeReader, f.opener, f.request, pending);
+    const link = await command.start({ loginHint: "person@example.com" });
+    expect(f.protocol.register).toHaveBeenCalledOnce();
+    expect(pending.delete).toHaveBeenCalledOnce();
+    expect(saved).not.toHaveProperty("completionStarted");
+    expect(link.registration_id).toBe(registrationId);
+  });
+
+  it("interactive registration cannot occupy a slot while a printed link is still pending", async () => {
+    const f = fixture();
+    const pending = { get: vi.fn(async () => live as never), set: vi.fn(), delete: vi.fn() };
+    const command = new WorkosAgentAuthCommand(f.protocol, f.store, f.codeReader, f.opener, f.request, pending);
+    await expect(command.registerAndClaim({ loginHint: "person@example.com", productApiBaseUrl: "https://api.qa.army",
+      onAwaitingUserCode: vi.fn() })).rejects.toThrow("still pending");
+    expect(f.protocol.register).not.toHaveBeenCalled();
+    expect(f.store.set).not.toHaveBeenCalled();
+  });
+});
+

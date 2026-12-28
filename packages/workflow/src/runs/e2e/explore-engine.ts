@@ -4,7 +4,7 @@
 // parses `report.json` (`run.explore` + `run.results[].attempts[].steps`), stores evidence,
 // and sweeps child processes on release.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   BugCategory,
@@ -37,7 +37,8 @@ import type {
 } from '../../temporal/discovery-run.ts';
 import { EngineError } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
-import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, STEP_TELEMETRY_FILE } from './evidence.ts';
+import { AI_TRACE_FILE, AI_TRACE_MAX_BYTES, BUG_CANDIDATES_FILE, scrubReportJson, STEP_TELEMETRY_FILE } from './evidence.ts';
+import { scrubAiTrace } from './ai-trace.ts';
 import type { ReportStep } from './report.ts';
 import { emailPatterns, scrubSecrets, scrubText, secretPatterns, substepsOf, toSubstepPayload } from './substeps.ts';
 import { DEFAULT_GRACE_MS, type SpawnRunner, spawnRunner } from './suite-engine.ts';
@@ -962,9 +963,19 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
           ...(run.startRoute ? { startRoute: run.startRoute } : {}),
         });
         if (deps.evidence) {
-          await deps.evidence.put(run.workspaceId, run.exploreRunId, 'report.json', Buffer.from(rawReport, 'utf8')).catch(() => {});
-          const trace = await readFile(join(outDir, AI_TRACE_FILE)).catch(() => null);
-          if (trace) await deps.evidence.put(run.workspaceId, run.exploreRunId, AI_TRACE_FILE, trace).catch(() => {});
+          if (Buffer.byteLength(rawReport, 'utf8') <= AI_TRACE_MAX_BYTES) {
+            const scrubbedReport = scrubReportJson(rawReport, secrets);
+            await deps.evidence.put(run.workspaceId, run.exploreRunId, 'report.json', Buffer.from(scrubbedReport, 'utf8'), { mediaType: 'application/json' }).catch(() => {});
+          }
+          const tracePath = join(outDir, AI_TRACE_FILE);
+          const traceSize = await stat(tracePath).then((s) => s.size, () => null);
+          if (traceSize !== null && traceSize > 0 && traceSize <= AI_TRACE_MAX_BYTES) {
+            const rawTrace = await readFile(tracePath, 'utf8').catch(() => null);
+            if (rawTrace !== null) {
+              const { text: scrubbedTrace } = scrubAiTrace(rawTrace, secrets);
+              await deps.evidence.put(run.workspaceId, run.exploreRunId, AI_TRACE_FILE, Buffer.from(scrubbedTrace, 'utf8'), { mediaType: 'application/json' }).catch(() => {});
+            }
+          }
           if (result.bugCandidates && result.bugCandidates.length > 0) {
             const bugBytes = Buffer.from(JSON.stringify({ schemaVersion: 'bug-candidates.v1', bugs: result.bugCandidates }, null, 2), 'utf8');
             await deps.evidence.put(run.workspaceId, run.exploreRunId, BUG_CANDIDATES_FILE, bugBytes, { mediaType: 'application/json' }).catch(() => {});

@@ -27,10 +27,57 @@ test("launchd plists pass schema/lint validation, define 24h StartInterval, and 
   assert.doesNotMatch(runnerXml, /<key>SuccessfulExit<\/key>/);
   assert.match(runnerXml, /<key>PathState<\/key>/);
   assert.match(runnerXml, /drain\.requested<\/key>\s*<false\/>/);
+  assert.match(runnerXml, /<key>DATABASE_URL<\/key>/);
+  assert.match(runnerXml, /<key>TEMPORAL_ADDRESS<\/key>\s*<string>127\.0\.0\.1:7233<\/string>/);
+  assert.match(runnerXml, /<key>QA_ARMY_MACOS_ENV_FILE<\/key>/);
+  assert.match(runnerXml, /start-runner\.sh/);
 
   const shutoffXml = readFileSync(shutoffPlist, "utf8");
   assert.match(shutoffXml, /<key>StartInterval<\/key>\s*<integer>86400<\/integer>/);
   assert.match(shutoffXml, /graceful-shutoff\.sh/);
+});
+
+test("start-runner.sh loads DATABASE_URL and TEMPORAL_ADDRESS from QA_ARMY_MACOS_ENV_FILE and fails clearly when missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "qa-macos-runner-env-"));
+  const startScript = join(INFRA_MACOS, "start-runner.sh");
+  try {
+    const envFile = join(dir, "macos-runner.env");
+    writeFileSync(
+      envFile,
+      "DATABASE_URL=postgres://runner@127.0.0.1:5432/qa_army\nTEMPORAL_ADDRESS=10.0.0.2:7233\n",
+      "utf8",
+    );
+    const fakeNode = join(dir, "fake-node.sh");
+    writeFileSync(fakeNode, "#!/usr/bin/env bash\nprintf '%s|%s\\n' \"$DATABASE_URL\" \"$TEMPORAL_ADDRESS\"\n", { mode: 0o755 });
+
+    const out = execFileSync(startScript, [], {
+      env: {
+        PATH: process.env.PATH,
+        QA_ARMY_MACOS_ENV_FILE: envFile,
+        QA_ARMY_NODE_BIN: fakeNode,
+        QA_ARMY_WORKER_ENTRY: "/opt/qa-army/source/apps/worker/main.js",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(out.trim(), "postgres://runner@127.0.0.1:5432/qa_army|10.0.0.2:7233");
+
+    assert.throws(
+      () =>
+        execFileSync(startScript, [], {
+          env: {
+            PATH: process.env.PATH,
+            QA_ARMY_MACOS_ENV_FILE: join(dir, "missing.env"),
+            QA_ARMY_MACOS_STATE_DIR: dir,
+            TEMPORAL_ADDRESS: "127.0.0.1:7233",
+            QA_ARMY_NODE_BIN: fakeNode,
+          },
+          stdio: "pipe",
+        }),
+      /DATABASE_URL is required/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("graceful 24h shutoff stops Temporal polling, waits for in-flight Runs, runs odr sweep, then invokes pmset sleepnow", async () => {

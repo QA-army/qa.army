@@ -4,7 +4,6 @@
 // streams `@@QAARMY_SUBSTEP@@` stderr lines into `run-event.v2` under `correlation.stepId` + `attempt`,
 // and returns a compact `StepAttemptSummary` distinguishing `NOT_ACTIONABLE` / `STEP_BUDGET_EXHAUSTED`
 // from evaluated `ASSERTION_FAILED` verdicts (D16).
-import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -15,7 +14,7 @@ import { createInterface } from 'node:readline';
 import type { TestStep } from '@qa-army-platform/contracts';
 import type { Page } from '@qa-army/runner/midscene';
 import { packE2eCacheDir, unpackE2eCacheBundle } from '@qa-army/runner/e2e-cache';
-import { WEB_TARGET } from '../../devices/local-chromium/farm.ts';
+import { pgidRecordingSpawn, RUNNER_PGID_FILE, WEB_TARGET } from '../../devices/local-chromium/farm.ts';
 import { EngineError } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
 import { PLAIN_LANGUAGE_TEST, type PlainLanguagePlan, type PlainStep, type PlainStepType, verifyEvidence } from '../plain-language.ts';
@@ -42,7 +41,7 @@ import type { E2eCachePort, TestUser } from './device-engine.ts';
 import { LIVE_SUBSTEP_PREFIX, parseLiveSubstepLine, type ExploreSubstepEvent } from './explore-engine.ts';
 import { classifyModelInfrastructureError } from './model-errors.ts';
 import { classify, isRunnerTimeout, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
-import { scrubText, secretPatterns } from './substeps.ts';
+import { emailPatterns, scrubText, secretPatterns } from './substeps.ts';
 import { DEFAULT_GRACE_MS, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
 import { jpegToPng } from './judged.ts';
 import { withModelTier } from './model-tier.ts';
@@ -509,7 +508,8 @@ interface PersistentE2eSession {
   readonly sessionDir: string;
   readonly socketPath: string;
   readonly outDir: string;
-  readonly child: ChildProcess;
+  readonly logDir: string;
+  readonly abort: () => void;
   readonly exited: Promise<number | null>;
   readonly cache?: PersistentE2eSessionCache;
   readonly strictReplay: boolean;
@@ -517,6 +517,7 @@ interface PersistentE2eSession {
   hasFailure: boolean;
   ready: boolean;
   onLine: ((line: string) => void) | null;
+  scrub: (text: string | undefined) => string | undefined;
   socket: Socket | null;
   pending: Map<string, { resolve: (res: StepServerResponse) => void; reject: (err: Error) => void }>;
   reqSeq: number;
@@ -584,21 +585,27 @@ export class E2eStepRunner implements StepRunnerPort {
     if (entry.exitCode === undefined) {
       await waitForExitWithTimeout(entry.exited, 5_000);
     }
-    if (entry.exitCode === undefined && entry.child.pid) {
-      try {
-        process.kill(-entry.child.pid, 'SIGTERM');
-      } catch {
-        try { entry.child.kill('SIGTERM'); } catch { /* ignore */ }
+    if (entry.exitCode === undefined) {
+      entry.abort();
+      const pgidRaw = await readFile(join(entry.logDir, RUNNER_PGID_FILE), 'utf8').catch(() => '');
+      const pgid = Number(pgidRaw.trim());
+      if (Number.isInteger(pgid) && pgid > 1) {
+        try {
+          process.kill(-pgid, 'SIGTERM');
+        } catch {
+          // Already gone.
+        }
       }
       await waitForExitWithTimeout(entry.exited, 2_000);
-      if (entry.exitCode === undefined && entry.child.pid) {
+      if (entry.exitCode === undefined && Number.isInteger(pgid) && pgid > 1) {
         try {
-          process.kill(-entry.child.pid, 'SIGKILL');
+          process.kill(-pgid, 'SIGKILL');
         } catch {
-          try { entry.child.kill('SIGKILL'); } catch { /* ignore */ }
+          // Already gone.
         }
       }
     }
+    await rm(join(entry.logDir, RUNNER_PGID_FILE), { force: true }).catch(() => {});
     try {
       entry.socket?.destroy();
     } catch {
@@ -655,10 +662,12 @@ export class E2eStepRunner implements StepRunnerPort {
     /** The session's steps each have their own short limit (an exploration). */
     readonly shortSteps: boolean;
     readonly onLine: (line: string) => void;
+    readonly scrub: (text: string | undefined) => string | undefined;
   }): Promise<PersistentE2eSession> {
     const existing = this.#sessions.get(params.session.sessionId);
     if (existing && existing.exitCode === undefined && existing.ready && existing.socket && !existing.socket.destroyed) {
       existing.onLine = params.onLine;
+      existing.scrub = params.scrub;
       return existing;
     }
     if (existing) {
@@ -730,12 +739,30 @@ export class E2eStepRunner implements StepRunnerPort {
       relative(params.projectDir, params.testFile),
     ];
 
-    let child: ChildProcess;
+    let resolveReady!: () => void;
+    let rejectReady!: (err: Error) => void;
+    const readyPromise = new Promise<void>((res, rej) => {
+      resolveReady = res;
+      rejectReady = rej;
+    });
+    const serverAbort = new AbortController();
+    let entry!: PersistentE2eSession;
+    const handleLine = (line: string) => {
+      if (line.includes('qaarmy:step-server-ready')) {
+        entry.ready = true;
+        resolveReady();
+        return;
+      }
+      const cleanLine = entry.scrub(line) ?? line;
+      entry.stderrTail = `${entry.stderrTail}\n${cleanLine}`.slice(-2_000);
+      entry.onLine?.(line);
+    };
+
+    const runSpawn = this.#o.spawn ?? pgidRecordingSpawn(spawnRunner);
+    let spawnPromise: Promise<number>;
     try {
-      child = spawn('npx', args, {
+      spawnPromise = runSpawn('npx', args, {
         cwd: params.projectDir,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...baseEnv,
           // One small action against the clock. What to do next is the planner's call, not this model's.
@@ -767,6 +794,10 @@ export class E2eStepRunner implements StepRunnerPort {
           E2E_TELEMETRY_DISABLED: '1',
           DO_NOT_TRACK: '1',
         },
+        signal: serverAbort.signal,
+        logFile: join(params.logDir, 'runner.log'),
+        graceMs: this.#o.graceMs ?? 2_000,
+        onLine: handleLine,
       });
     } catch (err) {
       if (cache) await rm(cache.dir, { recursive: true, force: true }).catch(() => {});
@@ -775,14 +806,15 @@ export class E2eStepRunner implements StepRunnerPort {
       throw err;
     }
 
-    const entry: PersistentE2eSession = {
+    entry = {
       sessionId: params.session.sessionId,
       sessionDir,
       socketPath,
       outDir,
-      child,
-      exited: new Promise<number | null>((res) => {
-        child.once('exit', (code) => {
+      logDir: params.logDir,
+      abort: () => serverAbort.abort(),
+      exited: spawnPromise.then(
+        (code) => {
           entry.exitCode = code ?? -1;
           for (const waiter of entry.pending.values()) {
             waiter.reject(new EngineError('E2E_STEP_SERVER_EXITED', `Persistent e2e step server exited (${code})`, {
@@ -791,21 +823,22 @@ export class E2eStepRunner implements StepRunnerPort {
             }));
           }
           entry.pending.clear();
-          res(code);
-        });
-        child.once('error', (err) => {
+          return code;
+        },
+        (err) => {
           entry.exitCode = -1;
           for (const waiter of entry.pending.values()) waiter.reject(err);
           entry.pending.clear();
-          res(-1);
-        });
-      }),
+          return -1;
+        },
+      ),
       ...(cache ? { cache } : {}),
       strictReplay: Boolean(params.job.strictReplay),
       exitCode: undefined,
       hasFailure: false,
       ready: false,
       onLine: params.onLine,
+      scrub: params.scrub,
       socket: null,
       pending: new Map(),
       reqSeq: 0,
@@ -813,40 +846,19 @@ export class E2eStepRunner implements StepRunnerPort {
     };
     this.#sessions.set(params.session.sessionId, entry);
 
-    let resolveReady!: () => void;
-    let rejectReady!: (err: Error) => void;
-    const readyPromise = new Promise<void>((res, rej) => {
-      resolveReady = res;
-      rejectReady = rej;
-    });
     const readyTimer = setTimeout(() => {
-      rejectReady(new EngineError('E2E_STEP_SERVER_TIMEOUT', `Persistent e2e step server did not become ready within 45s (stderr: ${entry.stderrTail.slice(-400)})`, {
+      const safeTail = entry.scrub(entry.stderrTail.slice(-400)) ?? '';
+      rejectReady(new EngineError('E2E_STEP_SERVER_TIMEOUT', `Persistent e2e step server did not become ready within 45s (stderr: ${safeTail})`, {
         stage: 'setup',
         retryable: true,
       }));
     }, 45_000);
     readyTimer.unref?.();
 
-    const handleLine = (line: string) => {
-      if (line.includes('qaarmy:step-server-ready')) {
-        entry.ready = true;
-        resolveReady();
-        return;
-      }
-      entry.stderrTail = `${entry.stderrTail}\n${line}`.slice(-2_000);
-      entry.onLine?.(line);
-    };
-    if (child.stderr) {
-      const rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
-      rlErr.on('line', handleLine);
-    }
-    if (child.stdout) {
-      const rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
-      rlOut.on('line', handleLine);
-    }
     entry.exited.then((code) => {
       if (!entry.ready) {
-        rejectReady(new EngineError('E2E_STEP_SERVER_EXITED', `Persistent e2e step server exited before ready (code ${code}): ${entry.stderrTail.slice(-400)}`, {
+        const safeTail = entry.scrub(entry.stderrTail.slice(-400)) ?? '';
+        rejectReady(new EngineError('E2E_STEP_SERVER_EXITED', `Persistent e2e step server exited before ready (code ${code}): ${safeTail}`, {
           stage: 'setup',
           retryable: true,
         }));
@@ -952,7 +964,7 @@ export class E2eStepRunner implements StepRunnerPort {
             stepType: step.type,
             secrets,
           }));
-          context.onProgress?.(`e2e step ${stepOrdinal}: ${parsed.label.slice(0, 120)}`);
+          context.onProgress?.(`e2e step ${stepOrdinal}: ${(scrub(parsed.label) ?? parsed.label).slice(0, 120)}`);
           return;
         }
       }
@@ -969,6 +981,7 @@ export class E2eStepRunner implements StepRunnerPort {
       logDir: params.logDir,
       shortSteps: context.timeoutMs !== undefined,
       onLine,
+      scrub,
     });
 
     const reqId = `req-${++entry.reqSeq}`;
@@ -1189,10 +1202,21 @@ export class E2eStepRunner implements StepRunnerPort {
       });
     }
 
-    const secrets = [user?.password, user?.otp, user?.email, resolved.vercelBypassSecret, resolved.cdpEndpoint];
+    const secrets = [
+      user?.password,
+      user?.otp,
+      user?.email,
+      job.disposableInbox?.address,
+      resolved.vercelBypassSecret,
+      resolved.cdpEndpoint,
+    ];
     const scrub = (text: string | undefined): string | undefined => {
       if (!text) return undefined;
-      const patterns = secretPatterns(secrets);
+      const patterns = [
+        ...secretPatterns(secrets),
+        ...emailPatterns(user?.email),
+        ...emailPatterns(job.disposableInbox?.address),
+      ];
       const redacted = redactLogLine(text);
       return patterns.length > 0 ? scrubText(redacted, patterns) : redacted;
     };
@@ -1393,7 +1417,7 @@ export class E2eStepRunner implements StepRunnerPort {
                 secrets,
               });
               queueEvent(event);
-              context.onProgress?.(`e2e step ${stepOrdinal}: ${parsed.label.slice(0, 120)}`);
+              context.onProgress?.(`e2e step ${stepOrdinal}: ${(scrub(parsed.label) ?? parsed.label).slice(0, 120)}`);
               return;
             }
           }

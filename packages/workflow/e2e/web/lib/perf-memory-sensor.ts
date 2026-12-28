@@ -5,7 +5,7 @@ import type { Page, BrowserContext } from 'playwright';
 import { attachPerfMemorySensor } from '../../../../runner/perf-memory-sensor.js';
 
 export interface StepSensorHandle {
-  beginStep(meta?: { consoleCount?: number; networkCount?: number }): Promise<unknown>;
+  beginStep(meta?: { consoleCount?: number; networkCount?: number; consoleSeq?: number; networkSeq?: number }): Promise<unknown>;
   endActionWindow?(): Promise<unknown>;
   endStep(beginState: unknown, stepInfo: {
     stepId?: string;
@@ -219,7 +219,7 @@ export async function createE2ePerfMemorySensor(
     }
 
     let inner: {
-      beginStep: (meta?: { consoleCount?: number; networkCount?: number }) => Promise<unknown>;
+      beginStep: (meta?: { consoleCount?: number; networkCount?: number; consoleSeq?: number; networkSeq?: number }) => Promise<unknown>;
       endActionWindow?: () => Promise<unknown>;
       endStep: (beginState: unknown, info: Record<string, unknown>) => Promise<void>;
       summary: () => { bugCandidates: unknown[]; stepTelemetry: unknown[] };
@@ -246,7 +246,13 @@ export async function createE2ePerfMemorySensor(
     }
 
     return {
-      beginStep: () => inner.beginStep({ consoleCount: consoleLogs.length, networkCount: networkLogs.length }),
+      beginStep: () =>
+        inner.beginStep({
+          consoleCount: consoleLogs.length,
+          networkCount: networkLogs.length,
+          consoleSeq,
+          networkSeq,
+        }),
       endActionWindow: () => inner.endActionWindow ? inner.endActionWindow() : Promise.resolve(undefined),
       endStep: async (beginState, info) => {
         await inner.endStep(beginState, { ...info, consoleLogs, networkLogs });

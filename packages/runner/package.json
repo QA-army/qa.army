@@ -15,7 +15,7 @@
     "./local-chromium": "./local-chromium.js",
     "./macos": "./macos/index.js"
   },
-  "scripts": { "verify:runner": "node verify.mjs && node --test macos/test/*.test.mjs" },
+  "scripts": { "verify:runner": "node verify.mjs && node --test macos/test/*.test.mjs && node --test test/*.test.mjs" },
   "dependencies": {
     "@qa-army/contracts": "0.1.0",
     "@qa-army/opendevicerouter": "^0.1.2",

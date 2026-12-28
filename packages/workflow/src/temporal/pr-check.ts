@@ -629,57 +629,104 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           Object.assign(entry.item, { status: 'ERROR', reason: entry.failedError ?? 'EXPLORE_FAILED', ended: true });
           continue;
         }
-        const issues = result.findings.filter((f) => f.kind === 'issue').sort((a, b) => b.severity - a.severity);
+        const issues = result.findings.filter((f) => f.kind === 'issue').sort((a, b) => a.severity - b.severity);
         if (issues.length === 0) {
-          Object.assign(entry.item, {
-            status: 'PASSED',
-            verdict: 'PASS',
-            reason: result.summary,
-            assertions: entry.goal.acceptanceCriteria.map((c) => ({ title: c, status: 'PASSED', evaluated: true, judgedFrame: null })),
-            ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
-            ended: true,
-          });
+          if (result.ended !== 'finished') {
+            Object.assign(entry.item, {
+              status: 'ERROR',
+              verdict: null,
+              reason: `EXPLORE_INCOMPLETE (${result.ended}): ${result.summary || 'exploration ended before completing all acceptance criteria'}`,
+              assertions: entry.goal.acceptanceCriteria.map((c) => ({ title: c, status: 'NOT_RUN', evaluated: false, judgedFrame: null })),
+              ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
+              ended: true,
+            });
+          } else {
+            Object.assign(entry.item, {
+              status: 'PASSED',
+              verdict: 'PASS',
+              reason: result.summary,
+              assertions: entry.goal.acceptanceCriteria.map((c) => ({ title: c, status: 'PASSED', evaluated: true, judgedFrame: null })),
+              ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
+              ended: true,
+            });
+          }
         } else {
           // Clean-session confirmation: compile observed repro steps into a Test and replay in a fresh `testRunWorkflow`.
-          const primary = issues[0]!;
-          const reproTest = await control.confirmExploreFinding({ check: input, target, goal: entry.goal, finding: primary });
-          if (!reproTest) {
-            Object.assign(entry.item, { status: 'ERROR', reason: 'EXPLORE_REPRO_UNAVAILABLE: could not save candidate repro Test', ended: true });
-          } else {
+          const unconfirmed: ExploreFindingRecord[] = [];
+          let reproduced = false;
+          let reproInfraError: string | null = null;
+          for (const candidate of issues) {
+            const reproTest = await control.confirmExploreFinding({ check: input, target, goal: entry.goal, finding: candidate });
+            if (!reproTest) {
+              reproInfraError = 'EXPLORE_REPRO_UNAVAILABLE: could not save candidate repro Test';
+              unconfirmed.push(candidate);
+              continue;
+            }
             const reproAdmitted = await admitRun({ check: input, target, test: reproTest });
             if (!reproAdmitted.admitted) {
-              Object.assign(entry.item, { status: 'ERROR', reason: `${reproAdmitted.error.code}: ${reproAdmitted.error.message}`, ended: true });
-            } else {
-              const reproChild = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
-                workflowId: childWorkflowId(input.verificationId, reproTest.testId, input.attempt),
-                taskQueue: RUNS_QUEUE,
-                args: [reproAdmitted.childInput],
-                parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
-                workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
-                priority: { priorityKey: PRIORITY.prGate },
-                memo: { testTitle: reproAdmitted.childInput.job.testTitle, platform: reproAdmitted.childInput.job.platform, verificationId: input.verificationId, runId: reproAdmitted.runId, side: 'explore-repro' },
+              reproInfraError = `${reproAdmitted.error.code}: ${reproAdmitted.error.message}`;
+              unconfirmed.push(candidate);
+              continue;
+            }
+            const reproChild = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+              workflowId: childWorkflowId(input.verificationId, reproTest.testId, input.attempt),
+              taskQueue: RUNS_QUEUE,
+              args: [reproAdmitted.childInput],
+              parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
+              workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+              priority: { priorityKey: PRIORITY.prGate },
+              memo: { testTitle: reproAdmitted.childInput.job.testTitle, platform: reproAdmitted.childInput.job.platform, verificationId: input.verificationId, runId: reproAdmitted.runId, side: 'explore-repro' },
+            });
+            const reproDone = reproChild.result().then(() => 'completed' as const, () => 'failed' as const);
+            childEnds.push(reproDone);
+            const read = await control.readPrCheckRun({ teamId: input.teamId, runId: reproAdmitted.runId, testId: reproTest.testId, childEnded: await reproDone });
+            if (read.status === 'PASSED' || read.status === 'FLAKY' || read.status === 'MOCKED') {
+              unconfirmed.push(candidate);
+              continue;
+            }
+            Object.assign(entry.item, {
+              ...read,
+              testId: reproTest.testId,
+              revision: reproTest.revision,
+              runId: reproAdmitted.runId,
+              ...(unconfirmed.length > 0 ? { unconfirmedFindings: unconfirmed } : {}),
+              ended: true,
+            });
+            reproduced = true;
+            break;
+          }
+          if (!reproduced) {
+            if (reproInfraError) {
+              Object.assign(entry.item, {
+                status: 'ERROR',
+                verdict: null,
+                reason: reproInfraError,
+                unconfirmedFindings: unconfirmed,
+                ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
+                ended: true,
               });
-              const reproDone = reproChild.result().then(() => 'completed' as const, () => 'failed' as const);
-              childEnds.push(reproDone);
-              const read = await control.readPrCheckRun({ teamId: input.teamId, runId: reproAdmitted.runId, testId: reproTest.testId, childEnded: await reproDone });
-              if (read.status === 'PASSED' || read.status === 'FLAKY' || read.status === 'MOCKED') {
-                Object.assign(entry.item, {
-                  status: 'PASSED',
-                  verdict: 'PASS',
-                  reason: `Explore candidate finding "${primary.title}" did not reproduce in a clean session; recorded as advisory warning.`,
-                  unconfirmedFindings: issues,
-                  ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
-                  ended: true,
-                });
-              } else {
-                Object.assign(entry.item, {
-                  ...read,
-                  testId: reproTest.testId,
-                  revision: reproTest.revision,
-                  runId: reproAdmitted.runId,
-                  ended: true,
-                });
-              }
+            } else if (result.ended !== 'finished') {
+              Object.assign(entry.item, {
+                status: 'ERROR',
+                verdict: null,
+                reason: `EXPLORE_INCOMPLETE (${result.ended}): candidate findings did not reproduce and exploration did not finish`,
+                unconfirmedFindings: unconfirmed,
+                ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
+                ended: true,
+              });
+            } else {
+              const firstTitle = issues[0]!.title;
+              Object.assign(entry.item, {
+                status: 'PASSED',
+                verdict: 'PASS',
+                reason:
+                  issues.length === 1
+                    ? `Explore candidate finding "${firstTitle}" did not reproduce in a clean session; recorded as advisory warning.`
+                    : `None of ${issues.length} explore candidate findings (starting with "${firstTitle}") reproduced in clean sessions; recorded as advisory warnings.`,
+                unconfirmedFindings: unconfirmed,
+                ...(result.observedSteps?.length ? { observedSteps: result.observedSteps } : {}),
+                ended: true,
+              });
             }
           }
         }

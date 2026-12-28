@@ -75,6 +75,8 @@ export interface HybridBrowserFarmOptions {
   readonly createOdrPool?: typeof createOdrCloudBrowserPool;
   readonly onReceipt?: (receipt: OdrReceipt, meta: { readonly runId: string; readonly provider?: string }) => void;
   readonly log?: (line: string) => void;
+  /** Optional shared local-Chromium occupancy counter (e.g. active + opening step-level sessions). */
+  readonly externalLocalActive?: () => number;
 }
 
 export interface HybridBrowserFarmStats {
@@ -304,11 +306,13 @@ export class HybridBrowserFarm implements DeviceFarm {
   readonly #assignments = new Map<string, 'local' | 'odr'>();
   readonly #odrDevices = new Map<string, FarmDevice>();
   #poolPromise: Promise<OdrCloudBrowserPool | null> | null = null;
+  #externalLocalActive?: () => number;
 
   constructor(options: HybridBrowserFarmOptions) {
     this.#options = options;
     this.#env = options.env ?? process.env;
     this.#log = options.log ?? ((line: string) => console.warn(line));
+    this.#externalLocalActive = options.externalLocalActive;
     this.#local = new LocalChromiumFarm({
       projectDir: options.projectDir,
       evidence: options.evidence,
@@ -332,10 +336,19 @@ export class HybridBrowserFarm implements DeviceFarm {
     this.localCapacity = resolveLocalBrowserSlots(options, this.#env, this.spilloverEnabled);
   }
 
+  get localActiveCount(): number {
+    return this.#localActive.size;
+  }
+
+  setExternalLocalActive(counter: (() => number) | undefined): void {
+    this.#externalLocalActive = counter;
+  }
+
   /** Non-blocking local semaphore acquire (`< 1ms`). Returns `false` immediately when local slots are busy. */
   tryAcquireLocal(runId: string): boolean {
     if (this.#localActive.has(runId)) return true;
-    if (this.#localActive.size >= this.localCapacity) return false;
+    const external = Math.max(0, this.#externalLocalActive?.() ?? 0);
+    if (this.#localActive.size + external >= this.localCapacity) return false;
     this.#localActive.add(runId);
     return true;
   }
@@ -549,8 +562,9 @@ export class HybridBrowserFarm implements DeviceFarm {
   async stats(): Promise<HybridBrowserFarmStats> {
     const pool = this.spilloverEnabled && this.#poolPromise ? await this.#poolPromise.catch(() => null) : null;
     const poolStats = pool?.stats();
+    const external = Math.max(0, this.#externalLocalActive?.() ?? 0);
     return {
-      localActive: this.#localActive.size,
+      localActive: this.#localActive.size + external,
       localCapacity: this.localCapacity,
       odrActive: poolStats?.totalActive ?? 0,
       odrMaxConcurrent: poolStats?.maxTotalConcurrent ?? (this.spilloverEnabled ? (this.odrRemoteCapacity ?? 0) : 0),

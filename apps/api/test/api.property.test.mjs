@@ -88,11 +88,11 @@ test("091388a: bug ingestion deduplicates by fingerprint, increments occurrences
         } else {
           const prev = model.get(fp);
           if (!prev) continue;
-          const updated = await triageBug(store, projectId, prev.id, { action: action.action });
+          const updated = await triageBug(store, workspaceId, projectId, prev.id, { action: action.action });
           const next = expectedState[action.action];
           assert.equal(updated.stateGroup, next);
           prev.stateGroup = next;
-          const detail = await getBugDetail(store, projectId, prev.key);
+          const detail = await getBugDetail(store, workspaceId, projectId, prev.key);
           assert.equal(detail.bug.stateGroup, next);
         }
       }
@@ -134,7 +134,7 @@ test(
           networkLines: [],
         };
         const [first] = await ingestBugCandidates(store, { workspaceId, projectId, projectName, runId: "r1", candidates: [packet] });
-        await triageBug(store, projectId, first.id, { action });
+        await triageBug(store, workspaceId, projectId, first.id, { action });
         const [second] = await ingestBugCandidates(store, { workspaceId, projectId, projectName, runId: "r2", candidates: [packet] });
         assert.equal(second.id, first.id);
         assert.equal(second.stateGroup, "IGNORED");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { PRODUCTION_AGENT_ENDPOINTS } from "./agent-endpoints.js";
 import { evidenceMetadata } from "./evidence-metadata.js";
+import { type ExecutionPlatform } from "./platforms.js";
 export interface RunCharge {
   readonly state: "RESERVED" | "CONSUMED" | "RELEASED";
   readonly units: number;
@@ -17,6 +18,7 @@ export interface RunReceipt {
   readonly context_schema_version: 1 | 2 | 3 | 4 | 5;
   readonly test_version?: number | null;
   readonly journey?: Readonly<Record<string, unknown>>;
+  readonly handoff?: Readonly<Record<string, unknown>>;
   readonly charge?: RunCharge | null;
   readonly context_hash: string;
   readonly resolved_at: string;
@@ -53,7 +55,37 @@ const defaultCommandRuntime: CommandRuntime = {
   sleep: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
 };
 
+const BASE_POLL_CAP_MS = 3_000;
+const MAX_POLL_CAP_MS = 30_000;
+const POLL_STEP_PER_WAIT_MS = 1_000;
+
+export function pollCapMs(activeWaits: number, initialIntervalMs: number): number {
+  const concurrencyCap = Math.min(
+    MAX_POLL_CAP_MS,
+    Math.max(BASE_POLL_CAP_MS, Math.max(1, activeWaits) * POLL_STEP_PER_WAIT_MS),
+  );
+  return Math.max(initialIntervalMs, concurrencyCap);
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly retryAfterMs: number | undefined = undefined,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export const ApiHttpError = ApiError;
+export type ApiHttpError = ApiError;
+
 export class VenkatApi {
+  private activeWaits = 0;
+  private rateLimitUntil = 0;
+
   constructor(
     private readonly baseUrl: string,
     private readonly credential: string | ApiAccessTokenProvider,
@@ -63,8 +95,9 @@ export class VenkatApi {
     readonly appOrigin: string = PRODUCTION_AGENT_ENDPOINTS.appOrigin,
   ) {}
 
-  async create(testId: string): Promise<RunReceipt> {
-    return this.call("/v1/runs", "POST", { test_id: testId }, randomUUID()) as Promise<RunReceipt>;
+  async create(testId: string, platform?: ExecutionPlatform): Promise<RunReceipt> {
+    const body = platform ? { test_id: testId, platform } : { test_id: testId };
+    return this.call("/v1/runs", "POST", body, randomUUID()) as Promise<RunReceipt>;
   }
 
   async list(testId: string, before?: string, limit = 20, trigger?: "manual" | "deploy"): Promise<RunListReceipt> {
@@ -91,15 +124,76 @@ export class VenkatApi {
   }
 
   async wait(runId: string, timeoutMs = 15 * 60_000, initialIntervalMs = 1_000): Promise<RunReceipt> {
-    const startedAt = this.commandRuntime.now();
+    return this.pollUntil(
+      () => this.get(runId),
+      (run) => terminalRun(run.status),
+      timeoutMs,
+      initialIntervalMs,
+      `QA.army Run wait timed out after ${timeoutMs}ms`,
+    );
+  }
+
+  async pollUntil<T>(
+    poll: () => Promise<T>,
+    isTerminal: (value: T) => boolean,
+    timeoutMs: number,
+    initialIntervalMs: number,
+    timeoutMessage: string,
+    runtime: CommandRuntime = this.commandRuntime,
+  ): Promise<T> {
+    const startedAt = runtime.now();
     let intervalMs = initialIntervalMs;
-    while (true) {
-      const run = await this.get(runId);
-      if (terminalRun(run.status)) return run;
-      const elapsed = this.commandRuntime.now() - startedAt;
-      if (elapsed >= timeoutMs) throw new Error(`QA.army Run wait timed out after ${timeoutMs}ms`);
-      await this.commandRuntime.sleep(Math.min(intervalMs, timeoutMs - elapsed));
-      intervalMs = Math.min(intervalMs * 2, 30_000);
+    let rateLimitBackoffMs = 0;
+    const shareRateLimit = runtime === this.commandRuntime;
+    this.activeWaits += 1;
+    try {
+      while (true) {
+        while (shareRateLimit && this.rateLimitUntil > 0) {
+          const now = runtime.now();
+          const cooldownMs = this.rateLimitUntil - now;
+          if (cooldownMs <= 0) break;
+          const remaining = timeoutMs - (now - startedAt);
+          if (remaining <= 0 || cooldownMs > remaining) {
+            throw new Error(timeoutMessage);
+          }
+          await runtime.sleep(cooldownMs);
+          if (runtime.now() <= now) break;
+        }
+        let value: T;
+        try {
+          value = await poll();
+        } catch (error) {
+          if (!(error instanceof ApiHttpError) || error.status !== 429) throw error;
+          const now = runtime.now();
+          const remaining = timeoutMs - (now - startedAt);
+          if (remaining <= 0) throw new Error(timeoutMessage);
+          const capMs = pollCapMs(this.activeWaits, initialIntervalMs);
+          let delayMs: number;
+          if (error.retryAfterMs !== undefined) {
+            if (error.retryAfterMs > remaining) throw error;
+            delayMs = error.retryAfterMs > 0 ? error.retryAfterMs : Math.min(initialIntervalMs, remaining);
+          } else {
+            delayMs = rateLimitBackoffMs > 0 ? rateLimitBackoffMs : Math.max(intervalMs, capMs);
+            rateLimitBackoffMs = Math.min(delayMs * 2, MAX_POLL_CAP_MS);
+            delayMs = Math.min(delayMs, remaining);
+          }
+          if (shareRateLimit) {
+            this.rateLimitUntil = Math.max(this.rateLimitUntil, now + delayMs);
+          }
+          await runtime.sleep(delayMs);
+          continue;
+        }
+        rateLimitBackoffMs = 0;
+        if (isTerminal(value)) return value;
+        const elapsed = runtime.now() - startedAt;
+        if (elapsed >= timeoutMs) throw new Error(timeoutMessage);
+        const capMs = pollCapMs(this.activeWaits, initialIntervalMs);
+        const sleepMs = Math.min(intervalMs, capMs, timeoutMs - elapsed);
+        await runtime.sleep(sleepMs);
+        intervalMs = Math.min(intervalMs * 2, capMs);
+      }
+    } finally {
+      this.activeWaits -= 1;
     }
   }
 
@@ -154,6 +248,8 @@ export class VenkatApi {
       ? parseRunList(payload, new URL(url).searchParams.get("trigger"), this.appOrigin)
       : path.includes("/events?")
       ? parseWatch(payload, this.appOrigin)
+      : path.endsWith("/share-links")
+      ? payload
       : path === "/v1/runs" || path.startsWith("/v1/runs/")
       ? parseRun(record(payload).run, this.appOrigin)
       : payload;
@@ -174,19 +270,56 @@ export class VenkatApi {
   }
 }
 
-async function apiFailure(response: Response): Promise<Error> {
-  if (response.status !== 403) {
-    await response.body?.cancel().catch(() => undefined);
-    return new Error(`QA.army API request failed (${response.status})`);
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds)) return Number.MAX_SAFE_INTEGER;
+    const ms = Math.max(0, Math.ceil(seconds * 1_000));
+    return Number.isSafeInteger(ms) ? ms : Number.MAX_SAFE_INTEGER;
   }
+  const parsedDate = Date.parse(trimmed);
+  if (!Number.isNaN(parsedDate)) {
+    return Math.max(0, parsedDate - Date.now());
+  }
+  return undefined;
+}
+
+async function apiFailure(response: Response): Promise<ApiError> {
+  const problem = await readProblem(response);
+  const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+  if (response.status === 403) {
+    return new ApiError(
+      problem
+        ? `QA.army API request forbidden (${problem.code}): ${problem.title}`
+        : "QA.army API request failed (403)",
+      response.status,
+      retryAfterMs,
+      problem?.code,
+    );
+  }
+  if (problem) {
+    return new ApiError(
+      `QA.army API request failed (${response.status} ${problem.code}): ${problem.title}`,
+      response.status,
+      retryAfterMs,
+      problem.code,
+    );
+  }
+  return new ApiError(`QA.army API request failed (${response.status})`, response.status, retryAfterMs);
+}
+
+async function readProblem(response: Response): Promise<{ readonly code: string; readonly title: string } | undefined> {
   try {
     const body = record(await response.json());
     const code = string(body.code);
-    const remediation = string(body.title);
-    if (!/^[a-z][a-z0-9_]{1,63}$/.test(code) || remediation.length < 1 || remediation.length > 500) throw new Error();
-    return new Error(`QA.army API request forbidden (${code}): ${remediation}`);
+    const title = string(body.title);
+    if (!/^[a-z][a-z0-9_]{1,63}$/.test(code) || title.length < 1 || title.length > 500) return undefined;
+    return { code, title };
   } catch {
-    return new Error("QA.army API request failed (403)");
+    return undefined;
   }
 }
 
@@ -202,6 +335,7 @@ function parseRun(value: unknown, appOrigin: string): RunReceipt {
     context_schema_version: run.context_schema_version, context_hash: hash,
     ...(run.test_version !== undefined ? {test_version: frozenTestVersion(run.test_version)} : {}),
     ...(run.journey ? {journey:record(run.journey)} : {}),
+    ...(run.handoff && typeof run.handoff === "object" && !Array.isArray(run.handoff) ? { handoff: record(run.handoff) } : {}),
     ...(run.charge !== undefined ? { charge: parseRunCharge(run.charge) } : {}),
     resolved_at: string(run.resolved_at),
     cancellation_requested_at: nullableString(run.cancellation_requested_at),
@@ -228,15 +362,26 @@ function parseWatch(value: unknown, appOrigin: string): RunWatchBatch {
     next_after: number(payload.next_after), terminal: payload.terminal,
   };
 }
+const VALID_RUN_TRIGGERS = new Set(["manual", "deploy", "schedule"]);
+
 function parseRunList(value: unknown, trigger: string | null, appOrigin: string): RunListReceipt {
   const payload = record(value);
   if (!Array.isArray(payload.runs)) invalid();
-  if (trigger !== null && payload.runs.some((run) => record(run).trigger !== trigger)) {
-    throw new Error("QA.army returned Run evidence that does not match the requested trigger");
-  }
   const nextBefore = payload.next_before;
   if (nextBefore !== null && typeof nextBefore !== "string") invalid();
-  return { runs: payload.runs.map((run) => parseRun(run, appOrigin)), next_before: nextBefore as string | null };
+  const runs: RunReceipt[] = [];
+  for (const item of payload.runs) {
+    const raw = record(item);
+    const parsed = parseRun(raw, appOrigin);
+    if (trigger !== null) {
+      if (typeof raw.trigger !== "string" || !VALID_RUN_TRIGGERS.has(raw.trigger)) {
+        throw new Error("QA.army returned Run evidence that does not match the requested trigger");
+      }
+      if (raw.trigger !== trigger) continue;
+    }
+    runs.push(parsed);
+  }
+  return { runs, next_before: nextBefore as string | null };
 }
 function terminalRun(status: RunStatus) { return ["PASSED", "FAILED", "ERROR", "CANCELLED"].includes(status); }
 function isStatus(value: unknown): value is RunStatus { return typeof value === "string" && ["READY", "QUEUED", "PROVISIONING", "RUNNING", "PASSED", "FAILED", "ERROR", "CANCELLED"].includes(value); }

@@ -51,7 +51,7 @@ describe("ADR-007 unified CLI commands (explore, app-map, personas, hunt, signal
 
     expect(code).toBe(0);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe(`https://api.qa.army/v1/projects/${projectId}/hunts`);
+    expect(calls[0]!.url).toBe(`https://api.qa.army/v1/projects/${projectId}/bug-hunts`);
     expect(calls[0]!.method).toBe("POST");
     expect(calls[0]!.idempotencyKey).toBe("hunt-req-20261205-001");
     expect(calls[0]!.body).toEqual({
@@ -59,6 +59,37 @@ describe("ADR-007 unified CLI commands (explore, app-map, personas, hunt, signal
       persona_ids: [p1, p2, p3, p4],
       verify_repros: true,
     });
+  });
+
+  it("updates a persona at PATCH /v1/personas/{personaId} without a project prefix", async () => {
+    const personaId = "per_11111111111111111111111111111111";
+    const calls: { url: string; method: string; body: unknown }[] = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return new Response(JSON.stringify({ id: personaId, name: "Updated Buyer" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const code = await runCli(
+      ["personas", "update", "--project", projectId, "--persona", personaId, "--input", JSON.stringify({ name: "Updated Buyer" })],
+      env,
+      { out: () => {}, error: () => {} },
+      fakeFetch,
+    );
+    expect(code).toBe(0);
+    expect(calls).toEqual([
+      {
+        url: `https://api.qa.army/v1/personas/${personaId}`,
+        method: "PATCH",
+        body: { name: "Updated Buyer" },
+      },
+    ]);
   });
 
   it("queries AppMap frontier and dispatches read-only explore runs", async () => {

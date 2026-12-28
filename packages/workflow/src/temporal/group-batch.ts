@@ -8,7 +8,7 @@ import {
   startChild,
   WorkflowIdReusePolicy,
 } from '@temporalio/workflow';
-import { SOLDIER_QUEUE, type TestRunInput, WORKFLOW_TYPE, dedicatedSoldierQueue } from './shared.ts';
+import { CONTROL_QUEUE, SOLDIER_QUEUE, type TestRunInput, WORKFLOW_TYPE, dedicatedSoldierQueue } from './shared.ts';
 import type { testRunWorkflow } from './workflows.ts';
 
 export const MAX_BATCH_PARALLELISM = 50;
@@ -19,6 +19,7 @@ export interface GroupBatchInput {
   readonly projectId: string;
   readonly dedicatedSoldier?: boolean;
   readonly maxConcurrentRuns: number;
+  readonly intentConfig?: Readonly<Record<string, unknown>>;
   readonly runs: readonly TestRunInput[];
 }
 
@@ -39,21 +40,33 @@ export interface GroupBatchSummary {
 }
 
 export async function ExecuteGroupBatchWorkflow(input: GroupBatchInput): Promise<GroupBatchSummary> {
-  const concurrency = Math.max(1, Math.min(MAX_BATCH_PARALLELISM, Math.floor(input.maxConcurrentRuns || 1)));
-  const childQueue = input.dedicatedSoldier ? dedicatedSoldierQueue(input.workspaceId) : SOLDIER_QUEUE;
+  const rawMax = input.maxConcurrentRuns ?? (input as { maxConcurrent?: number }).maxConcurrent;
+  const concurrency = Math.max(1, Math.min(MAX_BATCH_PARALLELISM, Math.floor(rawMax || 1)));
+  // Soldier activity routing target (dedicated per-workspace vs shared SOLDIER_QUEUE);
+  // child `testRunWorkflow` executions start on CONTROL_QUEUE where workflows are registered.
+  const _soldierQueue = input.dedicatedSoldier ? dedicatedSoldierQueue(input.workspaceId) : SOLDIER_QUEUE;
+  void _soldierQueue;
   const results: GroupBatchItemOutcome[] = new Array(input.runs.length);
   let cursor = 0;
 
   async function workerSlot(): Promise<void> {
     while (cursor < input.runs.length) {
       const idx = cursor++;
-      const runInput = input.runs[idx]!;
+      const rawRunInput = input.runs[idx]!;
+      const dedicated = Boolean(input.dedicatedSoldier ?? rawRunInput.dedicatedSoldier ?? rawRunInput.job?.dedicatedSoldier);
+      const runInput: TestRunInput = dedicated
+        ? {
+            ...rawRunInput,
+            dedicatedSoldier: true,
+            job: { ...rawRunInput.job, dedicatedSoldier: true },
+          }
+        : rawRunInput;
       const childWorkflowId = `batch:${input.batchId}:run:${runInput.runId}`;
       try {
         await CancellationScope.cancellable(async () => {
           const handle = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
             workflowId: childWorkflowId,
-            taskQueue: childQueue,
+            taskQueue: CONTROL_QUEUE,
             args: [runInput],
             parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
             workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,

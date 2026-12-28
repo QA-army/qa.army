@@ -148,6 +148,8 @@ export interface RunJob {
   stepHandoff?: WebPlanStepHandoff;
   /** Optional video/live-view privacy policy across combined segments (STANDARD, SANITIZED_FULL_CHROME, ENTIRE_ATTEMPT_NO_VIDEO). */
   capturePolicy?: WebPlanCapturePolicy;
+  /** Routes soldier-scoped activities to the workspace's dedicated soldier queue when true. */
+  dedicatedSoldier?: boolean;
 }
 
 /** What an engine adds to its run before the run ends. */

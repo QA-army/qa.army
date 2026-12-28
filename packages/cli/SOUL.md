@@ -1,0 +1,3 @@
+# Soul
+
+Built by Perirun as the command-line control plane for QA.army. Engineers and coding agents use `qa-army` (`qa`) to author plain-language Tests for web, mobile, desktop, and Mac, trigger PR and manual Runs, and verify machine-readable receipts without browser scraping or secret leaks. Web, mobile, desktop, and Mac are on every plan. Keep the package small, deterministic, and faithful to the canonical OpenAPI contract across QA.army Cloud (`api.qa.army`), self-hosted `qa.army` (planned), and Perirun perimeters. Credentials belong in the native keyring or governed runtime injection. Never fabricate capabilities or convert missing evidence into a pass; return `REQUEST_CAPABILITY` or explicit errors.

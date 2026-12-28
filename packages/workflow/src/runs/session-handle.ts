@@ -297,6 +297,15 @@ export interface DiscoveryContinuationState {
   readonly findingsArtifactKey?: string;
   readonly blockedOriginCount?: number;
   readonly startedAtEpochMs: number;
+  readonly observedSteps?: readonly {
+    readonly title: string;
+    readonly instruction: string;
+    readonly status: string;
+    readonly summary?: string;
+    readonly observedUrl?: string;
+    readonly substeps?: readonly Record<string, unknown>[];
+  }[];
+  readonly lastFailureCode?: StepAttemptFailureCode;
 }
 
 const ENDPOINT_REF_PATTERN = /^[a-z0-9][a-z0-9._-]{1,32}:[A-Za-z0-9._-]{1,128}$/;

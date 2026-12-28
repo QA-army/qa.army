@@ -7,11 +7,12 @@ keeps recognized gaps visible as `[request capability]`.
 | --- | --- | --- |
 | Identity | WorkOS agent registration, status, logout | Agent skill auto-install |
 | Projects | Workspace-scoped list/create, star/unstar | Get/update/delete, environments, credentials, files |
-| Tests | List/get/create/update/archive/delete, authored steps, remote run | Enable/disable shortcuts, local/environment/mobile variants |
-| Test Groups | List/get/create/update, explicit versioned selection run | Membership shortcuts, delete |
-| Runs | List/create/get/start/watch/wait/cancel, finalized evidence metadata | Cross-Project aggregate queries |
+| Tests | List/get/create/update/archive/delete, handoff-preview, handoff-mappings, repeating schedules, authored steps, remote single/Group/Project/Regression-Suite run (`--parallel`), `--platform` `web` `ios` `android` `desktop` `mac` on create and a single Run | Enable/disable shortcuts, local/environment variants |
+| Test Groups | List/get/create/update, many-to-many membership (`add-test`/`remove-test`), explicit versioned selection run | Delete |
+| Runs | List/create/get/start/watch/wait/cancel, finalized evidence metadata, optional `--platform` on `runs create` | Cross-Project aggregate queries |
+| Screen graph | `screen-graph crawl`, `get`, and `journeys` (release validation pending) | Local device execution of a crawled graph |
 | Context | — | Memories |
-| Mobile | Mobile Projects and immutable build list/reserve/complete | Native artifact selection and execution |
+| Mobile & Desktop | Mobile/Desktop Projects (`desktop-macos-arm64`, `desktop-linux-1440x900`, iOS, Android), immutable build `list`/`reserve`/`complete`, and Firebase App Distribution / Apple TestFlight `sources`/`releases`/`import` | Interactive local binary selection shortcuts |
 | Automation | Durable cloud Run primitives; live per-PR dynamic + regression via GitHub App; CLI `prs configure` / `prs list` / `prs get` / `prs watch` / `prs watch-update` | `ci`, `pr run-dynamic` (App-owned execution, not a CLI workflow command) |
 
 Run `qa-army capabilities --json` for the exact versioned inventory. A missing
