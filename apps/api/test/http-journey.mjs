@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { once } from "node:events";
+import { request as httpRequest } from "node:http";
+import { gunzipSync } from "node:zlib";
 import { PGlite } from "@electric-sql/pglite";
 import { createApiServer } from "../http.mjs";
 import { openStore } from "../store.mjs";
@@ -38,6 +40,15 @@ test("HTTP journey binds one admission to its scoped evidence, context and cance
       return result;
     }
     request.raw = (path, headers = {}) => fetch(base + path, { headers, signal: AbortSignal.timeout(5000) });
+    request.wire = (method, path, headers = {}) => new Promise((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: server.address().port, method, path, headers, agent: false }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
     return request;
   }
   const request = await serve(workspaceId);
@@ -217,4 +228,47 @@ test("HTTP journey binds one admission to its scoped evidence, context and cance
   }
   assert.equal((await other.raw(media + "video", { range: "bytes=0-10" })).status, 404);
   assert.equal((await request.raw(ws + "/projects/another/runs/" + another.runId + "/evidence/video")).status, 404);
+
+  // Content negotiation: gzip large JSON responses (>= 1024 B), preserve small, disabled, HEAD, and binary responses.
+  const smallHealth = await request.wire("GET", "/health", { "accept-encoding": "gzip" });
+  assert.equal(smallHealth.status, 200);
+  assert.ok(smallHealth.body.length < 1024);
+  assert.equal(smallHealth.headers["content-encoding"], undefined);
+  assert.equal(smallHealth.headers["vary"], "Accept-Encoding");
+  assert.equal(Number(smallHealth.headers["content-length"]), smallHealth.body.length);
+
+  const headResp = await request.wire("HEAD", "/health", { "accept-encoding": "gzip" });
+  assert.equal(headResp.status, 405);
+  assert.equal(headResp.body.length, 0);
+  assert.ok(Number(headResp.headers["content-length"]) > 0);
+  assert.equal(headResp.headers["vary"], "Accept-Encoding");
+
+  const largePlain = await request.wire("GET", checkpointPath);
+  assert.equal(largePlain.status, 200);
+  assert.ok(largePlain.body.length >= 1024, "expected >= 1024 B JSON response");
+  assert.equal(largePlain.headers["content-encoding"], undefined);
+  assert.equal(largePlain.headers["vary"], "Accept-Encoding");
+  assert.equal(Number(largePlain.headers["content-length"]), largePlain.body.length);
+
+  for (const ae of ["gzip", "br, gzip"]) {
+    const compressed = await request.wire("GET", checkpointPath, { "accept-encoding": ae });
+    assert.equal(compressed.status, 200);
+    assert.equal(compressed.headers["content-encoding"], "gzip");
+    assert.equal(compressed.headers["vary"], "Accept-Encoding");
+    assert.equal(Number(compressed.headers["content-length"]), compressed.body.length);
+    assert.ok(compressed.body.length < largePlain.body.length);
+    assert.ok(gunzipSync(compressed.body).equals(largePlain.body));
+  }
+  for (const ae of ["gzip;q=0", "*, gzip;q=0", "identity"]) {
+    const uncompressed = await request.wire("GET", checkpointPath, { "accept-encoding": ae });
+    assert.equal(uncompressed.status, 200);
+    assert.equal(uncompressed.headers["content-encoding"], undefined);
+    assert.equal(uncompressed.headers["vary"], "Accept-Encoding");
+    assert.equal(Number(uncompressed.headers["content-length"]), uncompressed.body.length);
+    assert.ok(uncompressed.body.equals(largePlain.body));
+  }
+  const binaryWithGzip = await request.wire("GET", media + "video", { "accept-encoding": "gzip", range: "bytes=1-12" });
+  assert.equal(binaryWithGzip.status, 206);
+  assert.equal(binaryWithGzip.headers["content-encoding"], undefined);
+  assert.deepEqual(binaryWithGzip.body, video.subarray(1, 13));
 });

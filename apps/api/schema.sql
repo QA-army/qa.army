@@ -221,6 +221,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS qa_project_bugs_active_fp_uidx
   ON qa_project_bugs (project_id, fingerprint)
   WHERE state_group NOT IN ('RESOLVED', 'IGNORED');
 
+CREATE INDEX IF NOT EXISTS qa_project_bugs_proj_fp_state_idx
+  ON qa_project_bugs (project_id, fingerprint, state_group, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS qa_project_bug_occurrences (
   id text PRIMARY KEY,
   bug_id text NOT NULL REFERENCES qa_project_bugs(id) ON DELETE CASCADE,
@@ -231,3 +234,6 @@ CREATE TABLE IF NOT EXISTS qa_project_bug_occurrences (
   observed_at timestamptz NOT NULL DEFAULT now(),
   evidence jsonb NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS qa_project_bug_occurrences_bug_obs_idx
+  ON qa_project_bug_occurrences (bug_id, observed_at DESC);
