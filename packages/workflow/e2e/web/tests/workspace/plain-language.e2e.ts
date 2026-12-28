@@ -264,7 +264,7 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
-async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string, startedAt = Date.now()): Promise<DecidedOn> {
+async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string, startedAt = Date.now(), timeoutMs?: number): Promise<DecidedOn> {
   if (step.type === 'assert' && !step.selector) {
     if (WATCH.test(step.title) || step.evidence?.explore) throw new Error(`"${step.title.slice(0, 80)}" needs a phone-only helper (watch or explore), not on the Web lane`);
     return await checkOnWeb(fixtures.agent, step.title, visionFor(step), startedAt, step.evidence?.links);
@@ -272,14 +272,14 @@ async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent'
   if (NO_TRAIL.has(step.type)) trail.clear();
   else if (step.type === 'act') await trail.start(step.title);
   try {
-    await doStep(step, fixtures, label);
+    await doStep(step, fixtures, label, timeoutMs);
   } finally {
     await trail.stop();
   }
   return {};
 }
 
-async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string): Promise<void> {
+async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string, timeoutMs?: number): Promise<void> {
   switch (step.type) {
     case 'act': {
       const currentUrl = await resolveCurrentPageUrl(browser);
@@ -316,7 +316,10 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
         await browser.locator(step.selector).tap();
         return;
       }
-      await agent.act(step.title, classifyStepComplexity(step) === 'simple' ? { agent: 'fast' } : undefined);
+      await agent.act(step.title, {
+        ...(classifyStepComplexity(step) === 'simple' ? { agent: 'fast' } : {}),
+        ...(timeoutMs ? { timeout: timeoutMs } : {}),
+      });
       return;
     }
     case 'assert':
@@ -919,6 +922,8 @@ if (plan && plan.stepHandoff) {
               stepOrdinal?: number;
               step?: PlainStep;
               isLastStep?: boolean;
+              /** The most this step may take, not counting opening the app. */
+              timeoutMs?: number;
             };
             try {
               msg = JSON.parse(line) as typeof msg;
@@ -938,6 +943,7 @@ if (plan && plan.stepHandoff) {
             }
             const step = msg.step;
             const started = Date.now();
+            let stepStarted = started;
             try {
               if (!openedOnce) {
                 const firstOpensDirectly =
@@ -947,10 +953,11 @@ if (plan && plan.stepHandoff) {
                 }
                 attached = await attachRunCapture(browser, plan?.projectId, { existingSensor: pre.sensor });
                 openedOnce = true;
+                stepStarted = Date.now();
               }
               const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
               const label = `${msg.stepOrdinal ?? 1}-${words}`;
-              let { decidedOn } = await runStep(step, { app, agent, browser }, label, started);
+              let { decidedOn } = await runStep(step, { app, agent, browser }, label, started, msg.timeoutMs);
               if (step.type === 'login' || (msg.isLastStep === true && step.type === 'act' && !step.selector)) {
                 ({ decidedOn } = await checkOnWeb(agent, outcome(step), true, started));
               }
@@ -964,7 +971,9 @@ if (plan && plan.stepHandoff) {
               })}\n`);
             } catch (err) {
               const e = err as { code?: unknown; message?: unknown; name?: unknown } & DecidedOn;
-              const errorCode = typeof e?.code === 'string' && e.code.trim() ? e.code.trim() : undefined;
+              // Whatever the step was doing when its limit passed, the limit is why it ended.
+              const outOfTime = msg.timeoutMs !== undefined && Date.now() - stepStarted >= msg.timeoutMs;
+              const errorCode = outOfTime ? 'STEP_TIMEOUT' : typeof e?.code === 'string' && e.code.trim() ? e.code.trim() : undefined;
               const errorMessage = err instanceof Error ? err.message : String(err);
               const observedUrl = await resolveCurrentPageUrl(browser).catch(() => undefined);
               conn.write(`${JSON.stringify({

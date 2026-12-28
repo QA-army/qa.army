@@ -1,10 +1,11 @@
 // qa-army-platform's e2e agent: the model behind every plain-language step, on in-account Bedrock like
 // QA.army-Soldier's (no API key: the AWS default credential chain, so the laptop's qa-army-sandbox login or the
-// workspace host's instance role). Prompts carry app screens and test-account data, so there is no
-// non-Bedrock fallback on purpose.
+// workspace host's instance role), or on Anthropic or Gemini directly when their keys are set. A call its
+// provider can't serve moves down a fallback chain (provider-fallback.ts).
 //
 //   QAARMY_AGENT_MODEL   a Bedrock inference profile (default us.anthropic.claude-sonnet-5-5)
 //   QAARMY_AGENT_REGION  default AWS_REGION, then us-east-1
+//   QAARMY_AGENT_EFFORT  low, medium, high (default), xhigh or max, on Claude models that take an effort
 //   QAARMY_PLAN_FILE     the plan the worker wrote (api/src/runs/plain-language.ts), for its context
 //   E2E_OUTPUT          where the judge's frames are written (lib/judged.ts), as e2e.config.ts's output
 //
@@ -243,7 +244,7 @@ export function parseWatchStep(title: string): WatchStep | null {
 }
 
 const DEFAULT_BEDROCK_MODEL = 'us.anthropic.claude-sonnet-5-5';
-const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
+const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-6';
 const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';
 export const DEFAULT_BEDROCK_JUDGE_MODEL = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
 export const DEFAULT_ANTHROPIC_JUDGE_MODEL = 'claude-haiku-4-5-20251001';
@@ -414,6 +415,33 @@ export function anthropicPromptCachingMiddleware(): LanguageModelMiddleware {
   };
 }
 
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type AgentEffort = (typeof EFFORTS)[number];
+
+/**
+ * How hard a direct Anthropic model thinks (`output_config.effort`): QAARMY_AGENT_EFFORT, or high. The API's own
+ * default is medium on the newest models, so it is always sent. Null for a model that refuses the setting.
+ * https://platform.claude.com/docs/en/build-with-claude/effort
+ */
+export function resolveAgentEffort(modelId: string, env: Readonly<Record<string, string | undefined>> = process.env): AgentEffort | null {
+  const raw = env.QAARMY_AGENT_EFFORT?.trim().toLowerCase() || 'high';
+  if (!(EFFORTS as readonly string[]).includes(raw)) throw new Error(`Unsupported QAARMY_AGENT_EFFORT: ${raw}`);
+  const effort = raw as AgentEffort;
+  if (/claude-(?:sonnet|opus)-4-6/.test(modelId)) return effort === 'xhigh' ? 'high' : effort;
+  if (/claude-opus-4-[78]/.test(modelId) || /claude-(?:sonnet|opus|haiku|fable)-(?:[5-9]|\d{2,})(?:-|$)/.test(modelId)) return effort;
+  return null;
+}
+
+export function anthropicEffortMiddleware(effort: AgentEffort): LanguageModelMiddleware {
+  return {
+    specificationVersion: 'v3',
+    transformParams: async ({ params }) => ({
+      ...params,
+      providerOptions: { ...params.providerOptions, anthropic: { effort, ...params.providerOptions?.anthropic } },
+    }),
+  };
+}
+
 /** Resolves the model provider (`bedrock`, `anthropic`, `gemini`, or deterministic `rotate`) and credentials. */
 export function resolveAgentSelection(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -574,9 +602,10 @@ function parseFallbackEntry(raw: string, env: Readonly<Record<string, string | u
 
 /**
  * The ordered list of models a call falls back to when its own provider can't serve it (provider-fallback.ts).
- * Default: Bedrock first (the selection's own model as a Bedrock profile, the configured QAARMY_AGENT_MODEL, then
- * models the hosted role can always invoke, on cross-region profiles), then direct Anthropic and Gemini when
- * their keys are present. `QAARMY_AGENT_FALLBACKS=bedrock=<model>,anthropic,gemini` sets the list exactly,
+ * From direct Anthropic: Gemini when its key is present, then Bedrock (models the hosted role can always invoke,
+ * the configured QAARMY_AGENT_MODEL, and last the selection's own model as a Bedrock profile). From Bedrock or
+ * Gemini: Bedrock first (the configured model, then the stable ones), then Anthropic and Gemini when their keys
+ * are present. `QAARMY_AGENT_FALLBACKS=bedrock=<model>,anthropic,gemini` sets the list exactly,
  * `QAARMY_AGENT_FALLBACK_PROVIDER=bedrock|anthropic|gemini` keeps one provider, `off` turns fallback off and
  * `QAARMY_FALLBACK_MODEL` puts one model first.
  */
@@ -598,10 +627,11 @@ export function resolveFallbackChain(
   } else {
     const bedrock: string[] = [];
     if (override && (only === 'bedrock' || (!only && BEDROCKISH.test(override)))) bedrock.push(override);
-    if (fromClaude && selection.provider !== 'bedrock') bedrock.push(toBedrockModelId(selection.modelId));
     const configured = env.QAARMY_AGENT_MODEL?.trim();
-    if (configured && BEDROCKISH.test(configured)) bedrock.push(configured);
-    bedrock.push(...BEDROCK_STABLE_MODELS);
+    const own = configured && BEDROCKISH.test(configured) ? [configured] : [];
+    // The newest Claude models reach Bedrock accounts late, so after Anthropic a model known to answer goes first.
+    if (selection.provider === 'anthropic') bedrock.push(BEDROCK_STABLE_MODELS[0], ...own, ...BEDROCK_STABLE_MODELS, toBedrockModelId(selection.modelId));
+    else bedrock.push(...own, ...BEDROCK_STABLE_MODELS);
     chain.push(...bedrock.map((modelId) => ({ provider: 'bedrock' as const, modelId })));
     if (anthropicKey) {
       const modelId = normalizeAnthropicModelId(override && only === 'anthropic' ? override : fromClaude ? selection.modelId : DEFAULT_ANTHROPIC_MODEL);
@@ -609,7 +639,9 @@ export function resolveFallbackChain(
     }
     if (geminiKey) {
       const modelId = override && (only === 'gemini' || only === 'google') ? override : selection.provider === 'gemini' ? selection.modelId : env.QAARMY_GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-      chain.push({ provider: 'gemini', modelId, apiKey: geminiKey });
+      const gemini: AgentSelection = { provider: 'gemini', modelId, apiKey: geminiKey };
+      if (selection.provider === 'anthropic') chain.unshift(gemini);
+      else chain.push(gemini);
     }
     if (only) chain = chain.filter((e) => e.provider === (only === 'google' ? 'gemini' : only));
   }
@@ -630,6 +662,12 @@ export function resolveFallbackSelection(
   return resolveFallbackChain(selection, env)[0] ?? null;
 }
 
+/** Names the account behind a direct API key by a short hash of it, for the breaker. Bedrock access is per model. */
+function accountOf(selection: AgentSelection): string | undefined {
+  if (!selection.apiKey) return undefined;
+  return `${selection.provider}#${createHash('sha256').update(selection.apiKey).digest('hex').slice(0, 8)}`;
+}
+
 /** A model on its selected provider, wrapped so a call its provider can't serve walks the fallback chain. */
 function buildLanguageModel(
   selection: AgentSelection,
@@ -643,7 +681,8 @@ function buildLanguageModel(
     model: model as unknown as WrappableModel,
     middleware: providerFallbackMiddleware({
       primaryLabel: `${selection.provider}/${selection.modelId}`,
-      fallbacks: chain.map((fallback) => ({ label: `${fallback.provider}/${fallback.modelId}`, model: buildProviderModel(fallback, env) as unknown as Fallback })),
+      primaryAccount: accountOf(selection),
+      fallbacks: chain.map((fallback) => ({ label: `${fallback.provider}/${fallback.modelId}`, account: accountOf(fallback), model: buildProviderModel(fallback, env) as unknown as Fallback })),
       breaker: processBreaker(env),
     }),
   });
@@ -674,11 +713,13 @@ function buildProviderModel(
       middleware,
     });
   }
-  if (selection.provider === 'anthropic' && isPromptCachingEnabled(env)) {
-    return wrapLanguageModel({
-      model: rawModel as unknown as WrappableModel,
-      middleware: [anthropicPromptCachingMiddleware()],
-    });
+  if (selection.provider === 'anthropic') {
+    const effort = resolveAgentEffort(selection.modelId, env);
+    const middleware: LanguageModelMiddleware[] = [
+      ...(effort ? [anthropicEffortMiddleware(effort)] : []),
+      ...(isPromptCachingEnabled(env) ? [anthropicPromptCachingMiddleware()] : []),
+    ];
+    return wrapLanguageModel({ model: rawModel as unknown as WrappableModel, middleware });
   }
   return rawModel as unknown as WrappableModel;
 }
@@ -688,7 +729,7 @@ export function qaArmyAgent(env: Readonly<Record<string, string | undefined>> = 
   const selection = resolveAgentSelection(env, plan);
   const judgeSelection = resolveJudgeSelection(env, plan, selection);
   const chain = resolveFallbackChain(selection, env);
-  console.error(`qa-army e2e agent: tier=${env.QAARMY_MODEL_TIER ?? 'customer'} provider=${selection.provider} model=${selection.modelId} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallbacks=${chain.length ? chain.map((f) => `${f.provider}/${f.modelId}`).join(',') : 'off'} key=${plan?.key ?? 'direct'}`);
+  console.error(`qa-army e2e agent: tier=${env.QAARMY_MODEL_TIER ?? 'customer'} provider=${selection.provider} model=${selection.modelId} effort=${(selection.provider === 'anthropic' && resolveAgentEffort(selection.modelId, env)) || 'default'} judge=${judgeSelection.provider}/${judgeSelection.modelId} fallbacks=${chain.length ? chain.map((f) => `${f.provider}/${f.modelId}`).join(',') : 'off'} key=${plan?.key ?? 'direct'}`);
   const context = plan?.context ? `${QA_ARMY_CONTEXT}\n\nThis project:\n${plan.context}` : QA_ARMY_CONTEXT;
   const model = buildLanguageModel(selection, env);
   const judgeModel = judgeSelection.provider === selection.provider && judgeSelection.modelId === selection.modelId

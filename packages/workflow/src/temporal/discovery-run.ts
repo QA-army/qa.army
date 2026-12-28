@@ -21,8 +21,10 @@ import {
   intentSynthesisWorkflowId,
   type IntentSynthesisTriggerInput,
 } from './intent-synthesis.ts';
+import { ExploreProgress, type ExploreRecentStep } from './explore-progress.ts';
 import {
   CONTROL_QUEUE,
+  DISCOVERY_PROGRESS_PATCH,
   DISCOVERY_TURN_LOOP_PATCH,
   type DiscoveryContinuationState,
   ENGINE_FAILURE,
@@ -39,6 +41,8 @@ import {
 
 /** Number of turns executed per workflow history segment before rolling over with `continueAsNew`. */
 export const DISCOVERY_CONTINUE_AS_NEW_TURNS = 25;
+/** How many observed steps cross that boundary: enough for every compiled Test, small enough for a payload. */
+const MAX_CARRIED_STEPS = 80;
 
 export type ExploreSafetyMode = 'read-only' | 'guarded';
 
@@ -167,6 +171,10 @@ export interface ObservedExploreStep {
   readonly status: string;
   readonly summary?: string;
   readonly observedUrl?: string;
+  /** Where the step began, when that is known. */
+  readonly fromUrl?: string;
+  /** false: the page was the same afterwards, so the step is no part of a journey. */
+  readonly changed?: boolean;
   readonly substeps?: readonly Record<string, unknown>[];
 }
 
@@ -203,7 +211,12 @@ export interface DecideNextExploreStepInput {
   readonly visitedRoutes: readonly string[];
   readonly turnsCompleted: number;
   readonly blockedOriginCount: number;
+  /** Why the last step did not pass, whether it FAILED or was BLOCKED. */
   readonly lastFailureCode?: StepAttemptFailureCode;
+  /** The last few turns, oldest first, and whether each changed the page. */
+  readonly recentSteps?: readonly ExploreRecentStep[];
+  /** Known routes nobody has opened yet. */
+  readonly unvisitedRoutes?: readonly string[];
   readonly findingsArtifactKey?: string;
 }
 
@@ -238,6 +251,8 @@ export interface CompileDiscoveryArtifactsInput {
   readonly blockedOriginCount: number;
   readonly findingsArtifactKey?: string;
   readonly observedSteps: readonly ObservedExploreStep[];
+  /** The site's own links, for Tests when the exploration itself reached nothing. */
+  readonly reconSeed?: ExploreReconSeed | null;
   readonly summary?: string;
 }
 
@@ -425,6 +440,9 @@ async function runWebDiscoveryTurnLoop(
       retry: { maximumAttempts: 1 },
     });
 
+  // Explorations already running when this shipped keep making the choices their history records.
+  const holdsProgress = patched(DISCOVERY_PROGRESS_PATCH);
+
   let session: SessionHandle | undefined = effectiveInput.continuation?.session;
   if (!session) {
     try {
@@ -453,15 +471,29 @@ async function runWebDiscoveryTurnLoop(
   let blockedOriginCount = effectiveInput.continuation?.blockedOriginCount ?? 0;
   const findingsArtifactKey =
     effectiveInput.continuation?.findingsArtifactKey ?? `explore/${effectiveInput.exploreRunId}/findings.json`;
-  let lastFailureCode: StepAttemptFailureCode | undefined;
+  let lastFailureCode: StepAttemptFailureCode | undefined = effectiveInput.continuation?.lastFailureCode;
+  const progress = new ExploreProgress(effectiveInput.continuation?.progress);
   let turnsInThisExecution = 0;
   let ended: DiscoveryExecutionResult['ended'] = 'finished';
   let stopSummary = '';
   let releaseOutcome: 'ok' | 'failed' | 'cancelled' = 'ok';
   let continuingAsNew = false;
-  const observedSteps: ObservedExploreStep[] = [];
+  const observedSteps: ObservedExploreStep[] = [...(effectiveInput.continuation?.observedSteps ?? [])];
+  let lastStepObserved = false;
 
   const sessionQueue = session.stickyTaskQueue ?? runnerQueue;
+  const heldSessionHandle = session;
+  const continuationState = (): DiscoveryContinuationState => ({
+    session: heldSessionHandle,
+    visitedRoutes: [...visitedRoutes],
+    turnsCompleted,
+    ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
+    blockedOriginCount,
+    startedAtEpochMs,
+    ...(lastFailureCode ? { lastFailureCode } : {}),
+    progress: progress.state(),
+    observedSteps: observedSteps.slice(-MAX_CARRIED_STEPS),
+  });
 
   try {
     while (turnsCompleted < maxSteps) {
@@ -485,8 +517,13 @@ async function runWebDiscoveryTurnLoop(
         targetOrigin,
       });
 
+      const onTarget = isSameOriginObservation(obs, targetOrigin);
+      const changed = progress.observe(obs, !onTarget);
+      if (changed !== undefined && lastStepObserved) observedSteps.push({ ...observedSteps.pop()!, changed });
+      lastStepObserved = false;
+
       // 2. Deterministic same-origin guardrail: reject cross-origin drift (e.g. example.com -> app.example.com/confirm).
-      if (!isSameOriginObservation(obs, targetOrigin)) {
+      if (!onTarget) {
         blockedOriginCount += 1;
         const policyReason = `Blocked cross-origin drift to ${obs.observedUrl || obs.observedOrigin} (allowed origin: ${targetOrigin})`;
         log.warn('discovery cross-origin drift blocked', {
@@ -518,20 +555,12 @@ async function runWebDiscoveryTurnLoop(
           (turnsInThisExecution >= DISCOVERY_CONTINUE_AS_NEW_TURNS || workflowInfo().continueAsNewSuggested)
         ) {
           continuingAsNew = true;
-          const continuation: DiscoveryContinuationState = {
-            session,
-            visitedRoutes: [...visitedRoutes],
-            turnsCompleted,
-            ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
-            blockedOriginCount,
-            startedAtEpochMs,
-          };
           return {
             kind: 'completed',
             result: await continueAsNew<typeof DiscoveryRunWorkflow>({
               ...effectiveInput,
               contextEnriched: true,
-              continuation,
+              continuation: continuationState(),
             }),
           };
         }
@@ -543,7 +572,7 @@ async function runWebDiscoveryTurnLoop(
       if (safeObsRoute) visitedRoutes.add(safeObsRoute);
 
       // 3. Decide next exploration step on CONTROL_QUEUE (fast/cost-disciplined planner).
-      const decision = await decideActs.decideNextExploreStepActivity({
+      const planned = await decideActs.decideNextExploreStepActivity({
         run: effectiveInput,
         session,
         observation: obs,
@@ -551,8 +580,14 @@ async function runWebDiscoveryTurnLoop(
         turnsCompleted,
         blockedOriginCount,
         ...(lastFailureCode ? { lastFailureCode } : {}),
+        ...(progress.recentSteps.length > 0 ? { recentSteps: progress.recentSteps } : {}),
+        unvisitedRoutes: progress.unvisitedRoutes(effectiveInput, visitedRoutes).slice(0, 25),
         ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
       });
+      const runnerFor = (d: ExploreStepDecision): StepRunnerKind =>
+        d.runner ?? (obs.hasCanvasOrWebGL || lastFailureCode === 'NOT_ACTIONABLE' ? 'midscene' : 'e2e');
+      const decision = holdsProgress ? progress.redirect(planned, runnerFor(planned), obs, effectiveInput, visitedRoutes) : planned;
+      if (decision !== planned) log.info('exploration step replaced', { turn, planned: planned.instruction, reason: decision.reason });
 
       if (decision.action === 'stop') {
         ended = mapStopReasonToEnded(decision.stopReason);
@@ -561,8 +596,7 @@ async function runWebDiscoveryTurnLoop(
       }
 
       // 4. Execute single exploration step on live SessionHandle (e2e or Midscene specialist).
-      const chosenRunner: StepRunnerKind =
-        decision.runner ?? (obs.hasCanvasOrWebGL || lastFailureCode === 'NOT_ACTIONABLE' ? 'midscene' : 'e2e');
+      const chosenRunner = runnerFor(decision);
       const stepQueue = session.stickyTaskQueue ?? (chosenRunner === 'midscene' ? MIDSCENE_QUEUE : runnerQueue);
       const stepTitle = decision.title?.trim() || `Explore turn ${turn}`;
       const stepInstruction = decision.instruction?.trim() || stepTitle;
@@ -592,12 +626,27 @@ async function runWebDiscoveryTurnLoop(
           status: turnResult.status,
           ...(turnResult.summary ? { summary: turnResult.summary } : {}),
           ...(turnResult.observedUrl ? { observedUrl: turnResult.observedUrl } : {}),
+          ...(obs.observedUrl ? { fromUrl: obs.observedUrl } : {}),
         });
+        lastStepObserved = true;
       } else if (!stepStayedSameOrigin) {
         blockedOriginCount += 1;
       }
 
-      lastFailureCode = turnResult.status === 'BLOCKED' ? turnResult.failureCode : undefined;
+      lastFailureCode = turnResult.status === 'BLOCKED' || turnResult.status === 'FAILED' ? turnResult.failureCode : undefined;
+      progress.record(
+        {
+          turn,
+          instruction: stepInstruction,
+          runner: chosenRunner,
+          status: turnResult.status,
+          ...(turnResult.failureCode ? { failureCode: turnResult.failureCode } : {}),
+          ...(decision.targetRoute ? { targetRoute: decision.targetRoute } : {}),
+          ...(turnResult.routePath ? { endRoute: turnResult.routePath } : {}),
+          ...(turnResult.summary ? { summary: turnResult.summary } : {}),
+        },
+        obs,
+      );
       turnsCompleted += 1;
       turnsInThisExecution += 1;
 
@@ -607,20 +656,12 @@ async function runWebDiscoveryTurnLoop(
         (turnsInThisExecution >= DISCOVERY_CONTINUE_AS_NEW_TURNS || workflowInfo().continueAsNewSuggested)
       ) {
         continuingAsNew = true;
-        const continuation: DiscoveryContinuationState = {
-          session,
-          visitedRoutes: [...visitedRoutes],
-          turnsCompleted,
-          ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
-          blockedOriginCount,
-          startedAtEpochMs,
-        };
         return {
           kind: 'completed',
           result: await continueAsNew<typeof DiscoveryRunWorkflow>({
             ...effectiveInput,
             contextEnriched: true,
-            continuation,
+            continuation: continuationState(),
           }),
         };
       }
@@ -646,6 +687,7 @@ async function runWebDiscoveryTurnLoop(
       blockedOriginCount,
       ...(findingsArtifactKey ? { findingsArtifactKey } : {}),
       observedSteps,
+      ...(effectiveInput.reconSeed ? { reconSeed: effectiveInput.reconSeed } : {}),
       ...(stopSummary ? { summary: stopSummary } : {}),
     });
 
@@ -685,6 +727,10 @@ async function runWebDiscoveryTurnLoop(
             throw releaseErr;
           }
         }
+      }).catch((releaseErr: unknown) => {
+        // The host frees a browser it still holds when it stops. A finished exploration keeps its result.
+        if (!holdsProgress || isCancellation(releaseErr) || releaseOutcome !== 'ok') throw releaseErr;
+        log.warn('discovery session release failed after a finished exploration', { sessionId: heldSession.sessionId, error: String(releaseErr) });
       });
     }
   }

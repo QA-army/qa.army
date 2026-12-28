@@ -16,6 +16,7 @@
 // Workers, queues, bundles: https://docs.temporal.io/develop/typescript/core-application#run-a-dev-worker ,
 // https://docs.temporal.io/develop/typescript/core-application#workflow-bundle (prebuilt bundles for images).
 import type { BugEvidencePacket } from '@qa-army-platform/contracts/posthog';
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -69,6 +70,7 @@ import {
   CONTROL_QUEUE,
   DEVICE_QUEUE,
   ENGINE_FAILURE,
+  EXPLORE_TURN_TIMEOUT_MS,
   MIDSCENE_QUEUE,
   RUNS_QUEUE,
   SOLDIER_QUEUE,
@@ -350,7 +352,7 @@ function deterministicExploreStepDecision(input: DecideNextExploreStepInput): Ex
   }
   const visited = new Set(input.visitedRoutes.map((r) => r.trim().toLowerCase()));
   const avoid = new Set((input.run.avoidRoutes ?? []).map((r) => r.trim().toLowerCase()));
-  const candidates = [...(input.run.focusRoutes ?? []), ...(input.run.reconSeed?.routes ?? [])];
+  const candidates = [...(input.run.focusRoutes ?? []), ...(input.run.reconSeed?.routes ?? []), ...(input.unvisitedRoutes ?? [])];
   for (const raw of candidates) {
     const trimmed = raw.trim();
     if (!trimmed.startsWith('/') || trimmed.startsWith('//')) continue;
@@ -521,17 +523,40 @@ function createTurnLoopDiscoveryActivities(deps: {
                   tagName?: string;
                   textContent?: string | null;
                   getAttribute?: (name: string) => string | null;
+                  checkVisibility?: () => boolean;
+                  href?: unknown;
+                  type?: string;
+                  value?: unknown;
+                  checked?: boolean;
+                  disabled?: boolean;
                 }>;
               };
             }).document;
             const title = typeof doc?.title === 'string' ? doc.title.trim().slice(0, 160) : '';
             let hasCanvasOrWebGL = false;
             const interactive: string[] = [];
+            const links: string[] = [];
+            // What the page offers and says. Running text is left out: a clock or a ticker is not a change.
+            const state: string[] = [title];
             try {
               if (doc?.querySelectorAll) {
                 for (const _canvas of doc.querySelectorAll('canvas')) {
                   hasCanvasOrWebGL = true;
                   break;
+                }
+                for (const el of doc.querySelectorAll(
+                  'a[href], button, input, select, textarea, h1, h2, h3, dialog, [role="button"], [role="dialog"], [role="alert"], [role="status"], [role="tab"], [aria-expanded]',
+                )) {
+                  if (state.length > 400) break;
+                  if (el.checkVisibility?.() === false) continue;
+                  const attrs = ['role', 'aria-label', 'aria-expanded', 'aria-selected', 'aria-pressed', 'aria-current'].map((name) => el.getAttribute?.(name) ?? '');
+                  // Only how much was typed, never what.
+                  const typed = typeof el.value === 'string' && el.tagName !== 'BUTTON' ? el.value.length : '';
+                  state.push([el.tagName, (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), ...attrs, typed, el.checked ?? '', el.disabled ?? ''].join('|'));
+                }
+                for (const el of doc.querySelectorAll('a[href]')) {
+                  if (links.length >= 200) break;
+                  if (typeof el.href === 'string') links.push(el.href);
                 }
                 for (const el of doc.querySelectorAll('a[href], button, [role="button"], input, select, textarea')) {
                   if (interactive.length >= 25) break;
@@ -550,9 +575,14 @@ function createTurnLoopDiscoveryActivities(deps: {
               pageTitle: title || undefined,
               hasCanvasOrWebGL,
               interactiveSummary: interactive.join(' | ').slice(0, 1_500) || undefined,
+              state: state.join('\n'),
+              links,
             };
           })
-          .catch(() => ({ pageTitle: undefined, hasCanvasOrWebGL: false, interactiveSummary: undefined }));
+          .catch(() => ({ pageTitle: undefined, hasCanvasOrWebGL: false, interactiveSummary: undefined, state: undefined, links: [] as string[] }));
+        const linkRoutes = [
+          ...new Set((pageMeta.links ?? []).map((href) => normalizeUrlOriginAndRoute(href, input.targetOrigin)).filter((l) => l.sameOrigin && l.routePath.length <= 200).map((l) => l.routePath)),
+        ].slice(0, 30);
 
         let screenshotKey: string | undefined;
         if (typeof livePage.screenshot === 'function') {
@@ -580,6 +610,8 @@ function createTurnLoopDiscoveryActivities(deps: {
           ...(pageMeta.pageTitle ? { pageTitle: pageMeta.pageTitle } : {}),
           ...(screenshotKey ? { screenshotKey } : {}),
           ...(pageMeta.interactiveSummary ? { interactiveSummary: pageMeta.interactiveSummary } : {}),
+          ...(pageMeta.state !== undefined ? { pageFingerprint: createHash('sha256').update(pageMeta.state).digest('hex').slice(0, 16) } : {}),
+          ...(linkRoutes.length > 0 ? { linkRoutes } : {}),
           hasCanvasOrWebGL: pageMeta.hasCanvasOrWebGL,
           replayOffsetMs: replayOffsetFrom(input.session.recordingStartEpochMs, nowMs),
           capturedAt: new Date(nowMs).toISOString(),
@@ -635,6 +667,9 @@ function createTurnLoopDiscoveryActivities(deps: {
         const runnerPort = input.runner === 'midscene' ? midsceneStepRunner : e2eStepRunner;
         const summary = await runnerPort.runStep(attemptInput, {
           signal: rt.signal,
+          timeoutMs: EXPLORE_TURN_TIMEOUT_MS,
+          // Whether the step changed the page is read from the page itself on the next turn.
+          checkGoal: false,
           onProgress: (line) => rt.heartbeat({ stage: 'execute-explore-step', turn: input.turn, progress: line }),
           ...(onStepEvent
             ? {
@@ -688,7 +723,8 @@ function createTurnLoopDiscoveryActivities(deps: {
           await e2eStepRunner.closeSession?.(input.session.sessionId, { saveCache: false }).catch(() => {});
           const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
           try {
-            await sessionManager.finalizeSession(input.session, { status, signal: rt.signal });
+            // The browser and its slot go now; the recording is saved after, so nobody waits for a transcode.
+            await sessionManager.finalizeSession(input.session, { status, recording: 'after' });
           } catch {
             await sessionManager.sweepSession(input.session.sessionId).catch(() => {});
           }
@@ -786,6 +822,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
               targetUrl: input.targetUrl,
               ...(input.goal ? { goal: input.goal } : {}),
               result: baseResult,
+              ...(input.reconSeed ? { reconSeed: input.reconSeed } : {}),
             });
             const finalResult: DiscoveryExecutionResult = {
               ...baseResult,
