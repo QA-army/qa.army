@@ -46,10 +46,26 @@ const CLEARS = `<!doctype html><title>Search</title><h1>Search</h1><label>Query 
 // The hint of an empty field changes all the time, and so does a field without a name.
 const TICKER = `<!doctype html><title>Ticker</title><h1>Ticker</h1><label>Email <input name="email" value="someone@example.test" placeholder="a"></label><input id="n">
   <script>let n = 0; setInterval(() => { n++; document.querySelector("[name=email]").placeholder = "hint " + n; document.querySelector("#n").placeholder = "try " + n; document.querySelector("#n").value = n; }, 100)</script>`;
-const PAGES = { "/checkout": CHECKOUT, "/clears": CLEARS, "/ticker": TICKER };
+// A card number and a house number in fields that are only called "Number".
+const NUMBERS = `<!doctype html><title>Numbers</title><h1>Numbers</h1><p><label>Number <input name="a1" value="${NEIGHBOURS.card}"></label></p>
+  <p><label>Number <input name="a2" value="house-4417"></label></p><p><label>Phone number <input name="a3"></label></p>`;
+// A one-time code with a box for each character, and codes that are no secret.
+const BOXES = `<!doctype html><title>Code</title><h1>Enter what we sent you</h1>${[..."482913"].map((c, i) => `<input aria-label="Digit ${i + 1}" maxlength="1" value="${c}">`).join("")}`;
+const CODES = `<!doctype html><title>Codes</title><h1>Codes</h1><p><label>Postal code <input name="postalCode" autocomplete="postal-code" value="90210"></label></p>
+  <p><label>Promo code <input name="code" value="SAVE10NOW"></label></p><p><label>Security code <input name="s1" value="${NEIGHBOURS.cvc}"></label></p>`;
+// Its counter never stands still, and its thanks come late in a wait of 45 s, after the last question of that wait.
+const COUNTER = `<!doctype html><title>Contact</title><h1>Contact us</h1><label>Email <input name="email" value="someone@example.test"></label><p id="n"></p><p id="says"></p>
+  <script>let n = 0; setInterval(() => { document.querySelector("#n").textContent = ++n; }, 500); fetch("/asked").then(() => setTimeout(async () => { await fetch("/thanks"); document.querySelector("#says").textContent = "Thanks, sent"; }, 41000))</script>`;
+const PAGES = { "/checkout": CHECKOUT, "/clears": CLEARS, "/ticker": TICKER, "/numbers": NUMBERS, "/boxes": BOXES, "/codes": CODES, "/counter": COUNTER, "/hangs": FORM };
+let thanked = false;
+let counterAsked = 0;
+const counterBegan = Promise.withResolvers();
+let hung = 0;
 let judging = false;
 const site = createServer((req, res) => {
   if (req.url === "/judging") return void res.end(String(judging));
+  if (req.url === "/asked") return void counterBegan.promise.then(() => res.end());
+  if (req.url === "/thanks") { thanked = true; return void res.end(); }
   // On /late the page fills the field itself, but only once the judge has begun to look at it.
   const late = `<script>const t = setInterval(async () => { if (await (await fetch("/judging")).text() === "true") { clearInterval(t); document.querySelector("[name=email]").value = "saved@example.test"; } }, 50)</script>`;
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGES[req.url] ?? FORM + (req.url === "/late" ? late : ""));
@@ -77,6 +93,17 @@ const judge = createServer(async (req, res) => {
   // A judge that reads the card off the screenshot and says so.
   if (text.includes("the Coupon field is filled in")) [verdict, explanation] = ["fails", `Coupon is empty; the card is ${NEIGHBOURS.card}, the PIN ${NEIGHBOURS.pin} and the key ${NEIGHBOURS.key}`];
   if (fields && text.includes("Query field")) [verdict, explanation] = [field("Query")?.empty === true ? "holds" : "fails", "What the Query field holds"];
+  if (text.includes("the Digit 1 field")) [verdict, explanation] = ["fails", "The boxes hold 4 8 2 9 1 3, which is the code 482913"];
+  if (text.includes("the fields were sent")) {
+    counterAsked++;
+    counterBegan.resolve();
+    [verdict, explanation] = [thanked ? "holds" : "fails", "Whether the page says thanks"];
+  }
+  // A judge that does not answer the first time.
+  if (text.includes("Email field stays empty")) {
+    if (hung++ === 0) await new Promise((done) => setTimeout(done, 25_000));
+    [verdict, explanation] = ["holds", "The Email field is empty"];
+  }
   if (text.includes("on the late page") && !judging) {
     judging = true;
     await new Promise((done) => setTimeout(done, 1_000));
@@ -109,6 +136,7 @@ const HEADING = "The 'Create your account' heading is visible";
 
 const quick = runnerWith(live ? 15_000 : 3_000);
 const patient = runnerWith(15_000);
+const slow = runnerWith(45_000);
 
 async function runChecks(path, titles, typed = {}, runner = quick) {
   const job = { runId: `run-fields-${path}${Object.keys(typed).length}`, teamId: "wsp-fields", testId: "tst-fields", platform: "web", targetUrl: `${origin}/${path}`, steps: [{ type: "act", title: `Open /${path}` }, ...titles.map((title) => ({ type: "assert", title }))] };
@@ -150,6 +178,24 @@ try {
     check(!requests.some((r) => r.includes("trap-value") || r.includes("Trap")), "an invisible field is not listed");
     check(requests.some((r) => r.includes("contenteditable")), "the note says which kinds are not listed");
     check(filledCoupon.status !== "PASSED" && !Object.values(NEIGHBOURS).some((value) => (filledCoupon.reason ?? "").includes(value)) && /\(hidden\)/.test(filledCoupon.reason ?? ""), `a reason that quoted private values is saved without them ${got(filledCoupon)}`);
+    const sent = (check, value) => requests.some((r) => r.includes(check) && r.includes(value));
+    const [phone] = await runChecks("numbers", ["The Phone number field is empty"]);
+    check(phone.status !== "ERROR" && sent("The Phone number field", "fieldsOnPage"), `the check about a phone number was judged ${got(phone)}`);
+    check(!sent("The Phone number field", NEIGHBOURS.card), 'a card number in a field called "Number" is not sent');
+    check(!sent("The Phone number field", "house-4417"), '"Phone number" does not name a field called "Number"');
+    await runChecks("numbers", ["The Number field is empty"]);
+    check(!sent("The Number field", NEIGHBOURS.card) && sent("The Number field", "house-4417"), "nor when the check names it; the other value of that name is sent");
+    const [boxes] = await runChecks("boxes", ["the Digit 1 field is filled in"]);
+    check(boxes.status === "FAILED" && !/482913|4 8 2 9 1 3/.test(boxes.reason ?? "") && /\(hidden\)/.test(boxes.reason ?? ""), `a code typed into six boxes is not kept in a reason ${got(boxes)}`);
+    await runChecks("codes", ["The Postal code field is filled in", "The Promo code field is filled in", "The Security code field is filled in"]);
+    check(sent("The Postal code field", "90210") && sent("The Promo code field", "SAVE10NOW"), "postal and promo codes are shown to the judge");
+    check(!sent("The Security code field", NEIGHBOURS.cvc), "a security code next to them is not");
+    const [[counter], [hangs, tookMs]] = await Promise.all([
+      runChecks("counter", ["The page says thanks once the fields were sent"], {}, slow),
+      (async () => { const at = Date.now(); const [result] = await runChecks("hangs", ["The Email field stays empty"]); return [result, Date.now() - at]; })(),
+    ]);
+    check(counter.status === "PASSED" && counterAsked >= 12, `what a page says after the last question of the wait is judged at its end: PASSED after ${counterAsked} questions ${got(counter)}`);
+    check(hangs.status === "PASSED" && tookMs < 15_000, `a judge that does not answer cannot hold a wait of 3 s: ${tookMs} ms ${got(hangs)}`);
     const from = Date.now();
     const [cleared] = await runChecks("clears", ["the Query field is cleared"], {}, patient);
     check(cleared.status === "PASSED" && Date.now() - from < 11_000, `a field cleared during the wait passes soon after, in ${Date.now() - from} ms with the page's own 4 s ${got(cleared)}`);
@@ -163,7 +209,7 @@ try {
     check(!requests.some((r) => r.includes("heading is visible") && r.includes("fieldsOnPage")), "an ordinary check is sent no fields");
   }
 } finally {
-  await Promise.all([quick, patient].map((runner) => runner.closeAll().catch(() => {})));
+  await Promise.all([quick, patient, slow].map((runner) => runner.closeAll().catch(() => {})));
   site.close();
   judge.close();
   if (process.env.QA_ARMY_E2E_ARTIFACT_DIR) {

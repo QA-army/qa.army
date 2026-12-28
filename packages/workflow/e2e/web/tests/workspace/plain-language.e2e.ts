@@ -122,8 +122,8 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
   return (await answer()) ?? {};
 }
 
-/** How often a wait on fields looks at the page, how soon it asks its judge again about a new screen, and how many times it asks. */
-const FIELD_WAIT = { lookMs: 300, screenMs: 3_000, asks: 12 };
+/** How often a wait on fields looks at the page, how soon it asks its judge again about a new screen, how many times it asks, and how long one answer may take. */
+const FIELD_WAIT = { lookMs: 300, screenMs: 3_000, asks: 12, judgeMs: 30_000 };
 
 /**
  * waitFor for a check about form fields. waitFor reads its parameters once, so its judge would go on hearing what the
@@ -145,7 +145,9 @@ async function waitOnFields(agent: Fixtures['agent'], condition: string, vision:
     const askedAt = Date.now();
     let said: unknown = null;
     try {
-      await agent.assert(condition, { vision, ...(facts.params ? { params: facts.params } : {}) });
+      // An answer that is not there when the wait ends is a wait that ran out.
+      const timeout = Math.max(1_000, Math.min(FIELD_WAIT.judgeMs, until - askedAt));
+      await agent.assert(condition, { vision, timeout, ...(facts.params ? { params: facts.params } : {}) });
     } catch (err) {
       if (!isAnswer(err) && !isWaitTimeout(err)) throw err;
       said = err;
@@ -155,7 +157,7 @@ async function waitOnFields(agent: Fixtures['agent'], condition: string, vision:
       if (said === null && sameFacts) return;
       const over = Date.now() >= until;
       // The judge has just said so of the page as it is.
-      if (over && sameFacts && (said as { code?: string } | null)?.code === 'ASSERTION_FAILED') throw said;
+      if (over && sameFacts && (said as { code?: string } | null)?.code === 'ASSERTION_FAILED' && sameScreen(await screenNow(), screen)) throw said;
       if (over) return await finalAssert(agent, condition, vision, links);
       if (asked < FIELD_WAIT.asks) {
         if (!sameFacts) gate?.changed();
