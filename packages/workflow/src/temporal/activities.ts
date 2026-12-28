@@ -144,6 +144,9 @@ export interface ActivityDeps {
 
 const LANES: readonly Lane[] = ['real', 'mock', 'devicefarm'];
 
+/** Bounded concurrency for copying first-failure evidence before a confirmation rerun. */
+export const KEEP_FIRST_FAILURE_CONCURRENCY = 8;
+
 const isDeviceFarmJob = (job: RunJob): boolean => job.farm === 'aws-device-farm';
 
 /** The lanes a job's farm allows: a Device Farm job runs on lane devicefarm only, and any other job never does. */
@@ -633,20 +636,52 @@ export function createActivities(deps: ActivityDeps) {
     async keepFirstFailure(ref: RunRef): Promise<{ kept: number }> {
       let kept = 0;
       if (deps.evidence) {
-        const items = await deps.evidence.list(ref.teamId, ref.runId);
+        const evidence = deps.evidence;
+        const items = await evidence.list(ref.teamId, ref.runId);
         const names = new Set(items.map((item) => item.name));
+        const toCopy: Array<{ name: string; copy: string }> = [];
         for (const item of items) {
           if (item.name.startsWith(FIRST_FAILURE_PREFIX)) continue;
           const copy = firstFailureName(item.name, item.sha256);
           if (names.has(copy)) continue;
-          const stored = await deps.evidence.get(ref.teamId, ref.runId, item.name);
-          if (!stored) throw new Error(`Evidence ${item.name} could not be read back before the rerun`);
-          await deps.evidence.put(ref.teamId, ref.runId, copy, stored.bytes, { mediaType: stored.mediaType, capturedAt: stored.capturedAt });
-          kept += 1;
+          toCopy.push({ name: item.name, copy });
+        }
+        if (toCopy.length > 0) {
+          const limit = Math.min(KEEP_FIRST_FAILURE_CONCURRENCY, toCopy.length);
+          let next = 0;
+          let aborted = false;
+          let firstError: { index: number; error: unknown } | undefined;
+
+          const worker = async (): Promise<void> => {
+            while (!aborted) {
+              const index = next++;
+              if (index >= toCopy.length) return;
+              const entry = toCopy[index]!;
+              try {
+                const stored = await evidence.get(ref.teamId, ref.runId, entry.name);
+                if (!stored) throw new Error(`Evidence ${entry.name} could not be read back before the rerun`);
+                if (aborted) return;
+                await evidence.put(ref.teamId, ref.runId, entry.copy, stored.bytes, {
+                  mediaType: stored.mediaType,
+                  capturedAt: stored.capturedAt,
+                });
+                kept += 1;
+              } catch (error) {
+                aborted = true;
+                if (!firstError || index < firstError.index) {
+                  firstError = { index, error };
+                }
+                return;
+              }
+            }
+          };
+
+          await Promise.all(Array.from({ length: limit }, () => worker()));
+          if (firstError) throw firstError.error;
         }
         if (names.has(STEPS_FILE)) {
           const cleared: StoredSteps = { version: 1, flow: 'rerun', steps: [] };
-          await deps.evidence.put(ref.teamId, ref.runId, STEPS_FILE, new TextEncoder().encode(JSON.stringify(cleared)), { mediaType: 'application/json' });
+          await evidence.put(ref.teamId, ref.runId, STEPS_FILE, new TextEncoder().encode(JSON.stringify(cleared)), { mediaType: 'application/json' });
         }
       }
       await store.patchRun(ref.teamId, ref.runId, { stepResults: [] }, UNLESS_CANCELLED);
