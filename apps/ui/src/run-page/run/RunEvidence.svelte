@@ -1,10 +1,33 @@
+<script module lang="ts">
+  type RunScreengraphModule = typeof import('./RunScreengraph.svelte');
+  type RunScreengraphComponentType = RunScreengraphModule['default'];
+  let cachedRunScreengraph: RunScreengraphComponentType | null = null;
+  let pendingRunScreengraph: Promise<RunScreengraphComponentType> | null = null;
+
+  function loadRunScreengraphComponent(): Promise<RunScreengraphComponentType> {
+    if (cachedRunScreengraph) return Promise.resolve(cachedRunScreengraph);
+    if (!pendingRunScreengraph) {
+      pendingRunScreengraph = import('./RunScreengraph.svelte').then(
+        mod => {
+          cachedRunScreengraph = mod.default;
+          pendingRunScreengraph = null;
+          return mod.default;
+        },
+        error => {
+          pendingRunScreengraph = null;
+          throw error;
+        },
+      );
+    }
+    return pendingRunScreengraph;
+  }
+</script>
 <script lang="ts">
   import ConsolePanel from './ConsolePanel.svelte';
   import NetworkPanel from './NetworkPanel.svelte';
-  import RunScreengraph from './RunScreengraph.svelte';
   import RunScreenshots from './RunScreenshots.svelte';
   import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import type { EvidenceResourceStatus } from '@qa-army-platform/contracts';
   import { projectNetworkRequests } from './network-evidence';
   import { mergeCapturedRecords, mergeMetrics } from './run-activity';
@@ -69,16 +92,49 @@
       if (records !== null) return terminal ? 'ready' : 'live_streaming';
       return !terminal && !activitySupported ? 'live_unsupported' : 'loading';
     }
-    if (screengraphFailure) return 'error';
+    if (screengraphFailure || screengraphComponentError) return 'error';
     if (!terminal) return 'awaiting_finalization';
-    if (screengraph === undefined) return 'loading';
+    if (screengraph === undefined || (runs.loadScreengraph && !RunScreengraphComponent)) return 'loading';
     return screengraph === null ? 'not_captured' : 'ready';
   });
   let screengraph = $state.raw<ScreengraphData | null | undefined>(undefined);
   let screengraphFailure = $state<string | null>(null);
   let appMap = $state.raw<RunAppMapView | null | undefined>(undefined);
   let appMapFailure = $state<string | null>(null);
+  let RunScreengraphComponent = $state.raw<RunScreengraphComponentType | null>(cachedRunScreengraph);
+  let screengraphComponentError = $state<string | null>(null);
   let screengraphView = $state<{ open: () => Promise<void> } | undefined>();
+  let screengraphOpenRequest = 0;
+  let destroyed = false;
+  onDestroy(() => {
+    destroyed = true;
+    screengraphOpenRequest += 1;
+  });
+  async function ensureScreengraphComponent(): Promise<RunScreengraphComponentType | null> {
+    if (RunScreengraphComponent) return RunScreengraphComponent;
+    if (cachedRunScreengraph) {
+      RunScreengraphComponent = cachedRunScreengraph;
+      screengraphComponentError = null;
+      return cachedRunScreengraph;
+    }
+    screengraphComponentError = null;
+    try {
+      const component = await loadRunScreengraphComponent();
+      if (destroyed) return null;
+      RunScreengraphComponent = component;
+      screengraphComponentError = null;
+      return component;
+    } catch (error) {
+      if (destroyed) return null;
+      screengraphComponentError = error instanceof Error ? error.message : 'The screengraph view could not be loaded.';
+      return null;
+    }
+  }
+  $effect(() => {
+    if (visiblePanel === 'screengraph' && runs.loadScreengraph && !RunScreengraphComponent && !screengraphComponentError) {
+      void ensureScreengraphComponent();
+    }
+  });
   let updatesPaused = $state(false);
   let activityUnavailable = $state(false);
   let activitySupported = $derived(Boolean(runs.readActivity) && !activityUnavailable);
@@ -212,15 +268,29 @@
 
   async function openPanel(id: Panel) {
     panel = id;
-    if (id !== 'screengraph') return;
+    const requestId = ++screengraphOpenRequest;
+    if (id !== 'screengraph') {
+      screengraphComponentError = null;
+      return;
+    }
+    if (!runs.loadScreengraph) return;
+    const component = await ensureScreengraphComponent();
+    if (!component || destroyed || requestId !== screengraphOpenRequest || visiblePanel !== 'screengraph' || !runs.loadScreengraph) return;
     await tick();
+    if (destroyed || requestId !== screengraphOpenRequest || visiblePanel !== 'screengraph' || !runs.loadScreengraph) return;
     await screengraphView?.open();
   }
   function keyboard(event: KeyboardEvent, current: Panel) {
     const ids = panels.map(item => item.id);
     const index = ids.indexOf(current);
     const next = event.key === 'Home' ? ids[0] : event.key === 'End' ? ids.at(-1) : event.key === 'ArrowRight' ? ids[(index + 1) % ids.length] : event.key === 'ArrowLeft' ? ids[(index - 1 + ids.length) % ids.length] : undefined;
-    if (next) { event.preventDefault(); panel = next; document.getElementById(`browser-evidence-tab-${next}`)?.focus(); }
+    if (next) {
+      event.preventDefault();
+      screengraphOpenRequest += 1;
+      screengraphComponentError = null;
+      panel = next;
+      document.getElementById(`browser-evidence-tab-${next}`)?.focus();
+    }
   }
 </script>
 <section class="run-evidence" aria-label="Run diagnostic evidence" data-qa-evidence-panel={visiblePanel} data-qa-evidence-state={panelState}>
@@ -246,7 +316,22 @@
         {#if !terminal && updatesPaused && item.id !== 'screengraph'}<p role="status">Updates interrupted. Reconnecting…</p>{/if}
         {#if item.id === 'screengraph'}
           {#if runs.loadScreengraph}
-            {#key runId}<RunScreengraph bind:this={screengraphView} {runs} {runId} {events} {terminal} {viewport} planSteps={planSteps ?? []} {selectedStepId} {onSelect} graph={screengraph} graphFailure={screengraphFailure} {appMap} {appMapFailure} onRetry={() => { evidenceRetry += 1; }} />{/key}
+            {#if RunScreengraphComponent}
+              {#key runId}<RunScreengraphComponent bind:this={screengraphView} {runs} {runId} {events} {terminal} {viewport} planSteps={planSteps ?? []} {selectedStepId} {onSelect} graph={screengraph} graphFailure={screengraphFailure} {appMap} {appMapFailure} onRetry={() => { evidenceRetry += 1; }} />{/key}
+            {:else if screengraphComponentError}
+              <div class="evidence-notice-wrap">
+                <RunDiagnosticNotice
+                  tone="error"
+                  code="SCREENGRAPH_UNAVAILABLE"
+                  title="Could not load Screengraph"
+                  detail={screengraphComponentError}
+                  actionLabel="Retry"
+                  onAction={() => { void ensureScreengraphComponent(); }}
+                />
+              </div>
+            {:else}
+              <p role="status">Loading the screengraph…</p>
+            {/if}
           {:else}
             <RunScreenshots {planSteps} {runs} {runId} {events} {terminal} {viewport} title="Screengraph" graph {selectedStepId} {onSelect} />
           {/if}
