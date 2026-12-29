@@ -37,8 +37,9 @@ import type {
 } from '../../temporal/discovery-run.ts';
 import { EngineError } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
-import { AI_TRACE_FILE, AI_TRACE_MAX_BYTES, BUG_CANDIDATES_FILE, scrubReportJson, STEP_TELEMETRY_FILE } from './evidence.ts';
 import { scrubAiTrace } from './ai-trace.ts';
+import { resolveE2eCommand } from './command.ts';
+import { AI_TRACE_FILE, AI_TRACE_MAX_BYTES, BUG_CANDIDATES_FILE, scrubReportJson, STEP_TELEMETRY_FILE } from './evidence.ts';
 import type { ReportStep } from './report.ts';
 import { emailPatterns, scrubSecrets, scrubText, secretPatterns, substepsOf, toSubstepPayload } from './substeps.ts';
 import { DEFAULT_GRACE_MS, type SpawnRunner, spawnRunner } from './suite-engine.ts';
@@ -889,10 +890,9 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         const cdpEndpoint = farmSession?.env.QAARMY_CDP_ENDPOINT;
         const effectiveBypassSecret = bypassSecret ?? farmSession?.env.QAARMY_VERCEL_BYPASS_SECRET;
 
-        const exit = await spawn(
-          'npx',
+        const resolvedCmd = resolveE2eCommand(
+          mobile,
           [
-            'e2e',
             'explore',
             goal,
             '--target',
@@ -907,18 +907,25 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
             '--ai-trace',
           ],
           {
+            ...baseEnv,
+            ...(farmSession?.env ?? {}),
+            ...(effectiveBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: effectiveBypassSecret } : {}),
+            QAARMY_TARGET_URL: startUrl,
+            E2E_OUTPUT: outDir,
+            QAARMY_VIDEO: 'on',
+            QAARMY_LIVE_SUBSTEPS: '1',
+            E2E_TELEMETRY_DISABLED: '1',
+            DO_NOT_TRACK: '1',
+          },
+          { customSpawner: Boolean(deps.spawn) },
+        );
+
+        const exit = await spawn(
+          resolvedCmd.cmd,
+          resolvedCmd.args,
+          {
             cwd: mobile,
-            env: {
-              ...baseEnv,
-              ...(farmSession?.env ?? {}),
-              ...(effectiveBypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: effectiveBypassSecret } : {}),
-              QAARMY_TARGET_URL: startUrl,
-              E2E_OUTPUT: outDir,
-              QAARMY_VIDEO: 'on',
-              QAARMY_LIVE_SUBSTEPS: '1',
-              E2E_TELEMETRY_DISABLED: '1',
-              DO_NOT_TRACK: '1',
-            },
+            env: resolvedCmd.env,
             signal,
             logFile: join(logDir, 'runner.log'),
             graceMs: deps.graceMs ?? DEFAULT_GRACE_MS,

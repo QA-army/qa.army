@@ -431,12 +431,21 @@ export class MidsceneDeviceEngine implements Engine {
       }
     };
     const nextReqId = () => `req_${createHash('sha256').update(`${runStartMs}:${++reqCounter}`).digest('hex').slice(0, 24)}`;
-    let debuggerUploaded = false;
-    const uploadDebuggerLogs = async () => {
-      if (debuggerUploaded) return;
-      debuggerUploaded = true;
-      await this.#o.evidence.put(job.teamId, job.runId, CONSOLE_NDJSON_FILE, new TextEncoder().encode(consoleLines.length > 0 ? `${consoleLines.join('\n')}\n` : ''), { mediaType: 'application/x-ndjson' }).catch(() => {});
-      await this.#o.evidence.put(job.teamId, job.runId, NETWORK_NDJSON_FILE, new TextEncoder().encode(networkLines.length > 0 ? `${networkLines.join('\n')}\n` : ''), { mediaType: 'application/x-ndjson' }).catch(() => {});
+    let debuggerUploadPromise: Promise<void> | undefined;
+    const uploadDebuggerLogs = (): Promise<void> => {
+      if (!debuggerUploadPromise) {
+        const consoleBytes = new TextEncoder().encode(consoleLines.length > 0 ? `${consoleLines.join('\n')}\n` : '');
+        const networkBytes = new TextEncoder().encode(networkLines.length > 0 ? `${networkLines.join('\n')}\n` : '');
+        debuggerUploadPromise = Promise.all([
+          this.#o.evidence
+            .put(job.teamId, job.runId, CONSOLE_NDJSON_FILE, consoleBytes, { mediaType: 'application/x-ndjson' })
+            .catch(() => {}),
+          this.#o.evidence
+            .put(job.teamId, job.runId, NETWORK_NDJSON_FILE, networkBytes, { mediaType: 'application/x-ndjson' })
+            .catch(() => {}),
+        ]).then(() => undefined);
+      }
+      return debuggerUploadPromise;
     };
 
     try {
@@ -857,10 +866,6 @@ export class MidsceneDeviceEngine implements Engine {
         browser = undefined;
       }
 
-      if (!disableVideo) {
-        await this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context);
-      }
-      await uploadDebuggerLogs();
       const stepsDoc: StoredSteps = {
         version: 1,
         flow: `midscene:${job.testId ?? job.runId}`,
@@ -868,13 +873,17 @@ export class MidsceneDeviceEngine implements Engine {
         ...(context.attempt ? { attempt: context.attempt } : {}),
         verdict: true,
       };
-      await this.#o.evidence.put(
-        job.teamId,
-        job.runId,
-        STEPS_FILE,
-        new TextEncoder().encode(JSON.stringify(stepsDoc)),
-        { mediaType: 'application/json' },
-      );
+      const stepsBytes = new TextEncoder().encode(JSON.stringify(stepsDoc));
+      const teardownResults = await Promise.allSettled([
+        !disableVideo ? this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context) : Promise.resolve(),
+        uploadDebuggerLogs(),
+        this.#o.evidence.put(job.teamId, job.runId, STEPS_FILE, stepsBytes, { mediaType: 'application/json' }),
+      ]);
+      for (const settled of teardownResults) {
+        if (settled.status === 'rejected') {
+          throw settled.reason;
+        }
+      }
 
       await context.record?.({ facts: facts(modelCalls) });
       const verdict = haltedFailure ? haltedVerdict : 'PASS';
@@ -902,9 +911,11 @@ export class MidsceneDeviceEngine implements Engine {
         await browserContext?.close().catch(() => {});
         await browser?.close().catch(() => {});
       }
-      await rm(attemptDir, { recursive: true, force: true }).catch(() => {});
-      await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
-      await this.#o.farm.sweep(job.runId).catch(() => {});
+      await Promise.all([
+        rm(attemptDir, { recursive: true, force: true }).catch(() => {}),
+        this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {}),
+        this.#o.farm.sweep(job.runId).catch(() => {}),
+      ]);
     }
   }
 
@@ -998,11 +1009,14 @@ export class MidsceneDeviceEngine implements Engine {
     }
 
     if (mp4Bytes && mp4Bytes.byteLength > 0) {
-      await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
-      const items = await this.#o.evidence.list(job.teamId, job.runId);
-      const saved = items.find((i) => i.name === VIDEO_FILE);
-      if (saved?.sha256 && context.attempt) {
-        await context.record?.({ externalRef: { recording: { attempt: context.attempt, sha256: saved.sha256 } } });
+      const saved = await this.#o.evidence.put(job.teamId, job.runId, VIDEO_FILE, mp4Bytes, { mediaType: 'video/mp4' });
+      let sha256: string | undefined = saved?.sha256;
+      if (!sha256 && context.attempt) {
+        const items = await this.#o.evidence.list(job.teamId, job.runId);
+        sha256 = items.find((i) => i.name === VIDEO_FILE)?.sha256;
+      }
+      if (sha256 && context.attempt) {
+        await context.record?.({ externalRef: { recording: { attempt: context.attempt, sha256 } } });
       }
     }
   }

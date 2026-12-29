@@ -3,6 +3,7 @@
 // whose Bedrock model can't answer ends in seconds, Grey, with no phone taken); a doctor that broke, or
 // a check that isn't the model's, is logged and the run goes on to the lease, as it did before.
 import { spawn } from 'node:child_process';
+import { resolveE2eCommand } from './command.ts';
 import { classifyModelInfrastructureError, isModelThrottlingMessage } from './model-errors.ts';
 import { DEFAULT_GRACE_MS, interruptGroup } from './suite-engine.ts';
 
@@ -274,9 +275,15 @@ export async function modelPreflight(o: {
 
     const execOnce = async (): Promise<Preflight> => {
       try {
-        const { exit, stdout } = await (o.exec ?? execDoctor)('npx', ['e2e', 'doctor', '--check-model', '--json'], {
+        const resolvedCmd = resolveE2eCommand(
+          o.mobileDir,
+          ['doctor', '--check-model', '--json'],
+          { ...o.env, E2E_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
+          { customSpawner: Boolean(o.exec) },
+        );
+        const { exit, stdout } = await (o.exec ?? execDoctor)(resolvedCmd.cmd, resolvedCmd.args, {
           cwd: o.mobileDir,
-          env: { ...o.env, E2E_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
+          env: resolvedCmd.env,
           signal: stop.signal,
           timeoutMs: o.timeoutMs,
           ...(o.graceMs !== undefined ? { graceMs: o.graceMs } : {}),
