@@ -23,7 +23,7 @@ import { recordJudgedFrames } from './judged.ts';
 import { processBreaker, providerFallbackMiddleware } from './provider-fallback.ts';
 import { sameSiteLanding } from '../../../src/runs/target-origin.ts';
 
-export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
+export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link' | 'files';
 
 export interface PlainStep {
   type: PlainStepType;

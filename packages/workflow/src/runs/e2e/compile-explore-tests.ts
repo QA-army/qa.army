@@ -125,13 +125,20 @@ function stripSnapshotNodeRefs(text: string): string {
     .trim();
 }
 
+function normalizeActInstruction(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 function assertionTextFor(step: ObservedExploreStep, route: string): string {
   const summary = stripSnapshotNodeRefs(step.summary?.replace(/\s+/g, ' ').trim() ?? '');
   if (summary && !INCONCLUSIVE_SUMMARY.test(summary)) {
     return trimAssertionCleanly(summary, 220);
   }
-  const safeTitle = stripSnapshotNodeRefs(step.title);
-  return trimAssertionCleanly(`Verify ${route} renders and completes "${safeTitle}" cleanly`, 220);
+  const routeName = routeDisplayName(route);
+  return trimAssertionCleanly(
+    `Verify ${route} displays its ${routeName} heading, primary content, and navigation with no error banner`,
+    220,
+  );
 }
 
 function extractRedirects(
@@ -199,6 +206,8 @@ function compileReproCandidate(
   for (const rawAction of finding.reproduction) {
     const action = stripSnapshotNodeRefs(rawAction.trim());
     if (!action) continue;
+    const prev = steps.at(-1);
+    if (prev?.type === 'act' && normalizeActInstruction(prev.instruction) === normalizeActInstruction(action)) continue;
     steps.push({
       type: 'act',
       title: trimAssertionCleanly(action, 200),
@@ -321,6 +330,12 @@ function compileJourney(journey: Journey, base: URL): CompiledOnboardingTestCand
   const steps: CompiledExploreTestStep[] = [];
   const urls = new Set<string>([new URL(journey.startRoute, base).href]);
   const add = (type: 'act' | 'assert', text: string, route: string, observedUrl: string, stepIndex: number) => {
+    if (type === 'act') {
+      const prev = steps.at(-1);
+      if (prev?.type === 'act' && normalizeActInstruction(prev.instruction) === normalizeActInstruction(text)) {
+        return;
+      }
+    }
     urls.add(observedUrl);
     steps.push({ type, title: trimAssertionCleanly(text, 200), instruction: text, replayHint: { observedUrl, stepIndex, cacheHint: cacheHintFor(route, stepIndex, text) } });
   };
@@ -441,6 +456,10 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
       observedUrls.add(item.observedUrl);
       const actTitle = stripSnapshotNodeRefs(item.step.title) || `Exercise ${routeDisplayName(route)}`;
       const actInstruction = stripSnapshotNodeRefs(item.step.instruction || actTitle) || actTitle;
+      const prev = steps.at(-1);
+      if (prev?.type === 'act' && normalizeActInstruction(prev.instruction) === normalizeActInstruction(actInstruction)) {
+        continue;
+      }
       steps.push({
         type: 'act',
         title: trimAssertionCleanly(actTitle, 200),

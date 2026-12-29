@@ -445,7 +445,66 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
       await agent.act(step.title);
       return;
     }
+    case 'files': {
+      if (step.selector) {
+        await browser.locator(step.selector).setInputFiles(buildSandboxedUploadPayload(step.title));
+        return;
+      }
+      const sample = resolveUploadSampleName(step.title);
+      await agent.act(
+        `Upload a file to complete this step: "${step.title}". Use the upload tool on the matching file input or upload button (use ${sample} when no project file is named).`,
+        { ...(timeoutMs ? { timeout: timeoutMs } : {}) },
+      );
+      return;
+    }
   }
+}
+
+const SAMPLE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAOklEQVR42mO45+NAEnLruUMSYhi1YNSCUQtGLRi1YEhYELAlhST04YQNSWjUglELRi0YtWDUgiFhAQCR4HRb8WkrnwAAAABJRU5ErkJggg==';
+const SAMPLE_JPEG_BYTES = Uint8Array.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+  0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08,
+  0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0a, 0x0c, 0x14, 0x0d, 0x0c, 0x0b, 0x0b, 0x0c, 0x19, 0x12,
+  0x13, 0x0f, 0x14, 0x1d, 0x1a, 0x1f, 0x1e, 0x1d, 0x1a, 0x1c, 0x1c, 0x20, 0x24, 0x2e, 0x27, 0x20,
+  0x22, 0x2c, 0x23, 0x1c, 0x1c, 0x28, 0x37, 0x29, 0x2c, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1f, 0x27,
+  0x39, 0x3d, 0x38, 0x32, 0x3c, 0x2e, 0x33, 0x34, 0x32, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01,
+  0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xff, 0xc4, 0x00, 0x14,
+  0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x7f, 0x00, 0xff, 0xd9,
+]);
+const SAMPLE_PDF_TEXT =
+  '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer << /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n';
+
+function resolveUploadSampleName(instruction: string): string {
+  const lower = instruction.toLowerCase();
+  if (/\bempty\b/.test(lower)) return 'sample:empty.txt';
+  if (/\.csv\b|\bcsv\b|\bspreadsheet\b/.test(lower)) return 'sample:table.csv';
+  if (/\.pdf\b|\bpdf\b|\bdocument\b|\breceipt\b|\binvoice\b/.test(lower)) return 'sample:document.pdf';
+  if (/\.jpe?g\b|\bjpe?g\b/.test(lower)) return 'sample:photo.jpg';
+  if (/\.png\b|\bpng\b|\bimage\b|\bphoto\b|\bpicture\b|\bavatar\b|\blogo\b/.test(lower)) return 'sample:photo.png';
+  return 'sample:notes.txt';
+}
+
+function buildSandboxedUploadPayload(instruction: string): { name: string; mimeType: string; buffer: Buffer } {
+  const lower = instruction.toLowerCase();
+  if (/\.csv\b|\bcsv\b|\bspreadsheet\b/.test(lower)) {
+    return { name: 'sample.csv', mimeType: 'text/csv', buffer: Buffer.from('name,value\nsample,1\n', 'utf8') };
+  }
+  if (/\.json\b|\bjson\b/.test(lower)) {
+    return { name: 'sample.json', mimeType: 'application/json', buffer: Buffer.from('{"sample":true}\n', 'utf8') };
+  }
+  if (/\.pdf\b|\bpdf\b|\bdocument\b|\breceipt\b|\binvoice\b/.test(lower)) {
+    return { name: 'sample.pdf', mimeType: 'application/pdf', buffer: Buffer.from(SAMPLE_PDF_TEXT, 'utf8') };
+  }
+  if (/\.jpe?g\b|\bjpe?g\b/.test(lower)) {
+    return { name: 'sample.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(SAMPLE_JPEG_BYTES) };
+  }
+  if (/\.png\b|\bpng\b|\bimage\b|\bphoto\b|\bpicture\b|\bavatar\b|\blogo\b/.test(lower)) {
+    return { name: 'sample.png', mimeType: 'image/png', buffer: Buffer.from(SAMPLE_PNG_BASE64, 'base64') };
+  }
+  return { name: 'sample.txt', mimeType: 'text/plain', buffer: Buffer.from('QA.army sample upload fixture\n', 'utf8') };
 }
 
 function maybePlaywrightContext(browser: unknown): Parameters<typeof createE2ePerfMemorySensor>[0] {
