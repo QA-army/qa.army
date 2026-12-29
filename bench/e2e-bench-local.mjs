@@ -43,8 +43,20 @@ export const CHAOS = {
   slowAnimations: true,
 };
 
-const E2E_BENCH_CONTEXT =
-  "e2e systems is a company's internal operations dashboard. Today is November 23, 2026. Unless a step says otherwise, you are signed in as Morgan Manager, a finance manager.";
+const E2E_BENCH_CONTEXT = [
+  "e2e systems is a company's internal operations dashboard. Today is November 23, 2026. Unless a step says otherwise, you are signed in as Morgan Manager, a finance manager.",
+  "",
+  '- Cookie notices, promotional banners, "What\'s new" dialogs, rating prompts and onboarding overlays can appear at any time. They are not what a step is about unless it says so.',
+  "- A placeholder is a hint inside a field, not its value. A field that shows only its placeholder is empty.",
+].join("\n");
+
+const E2E_BENCH_SYSTEM = [
+  "You are a QA engineer executing one step of a test on a website in a real browser.",
+  "- Do what the step asks and nothing more. Dismiss or close transient banners, cookie dialogs, and survey modals that block the step, then carry on. Never report TEST_SETUP_FAILED for transient banners, modals, or toasts.",
+  "- Lists and pages are often longer than the screen. Before concluding that something isn't there, scroll the whole list or page, down and back up.",
+  '- When a step asks to make sure a change is saved, persisted, or kept, do not rely solely on optimistic UI updates or toast notifications: wait for any saving indicator to finish, reload the current page ONCE (by calling navigate with the current page URL), and verify whether the updated state is still present after reload. If the change reverted after reload, do NOT redo the edit or move — conclude immediately with status "failed" and errorCode "ASSERTION_FAILED".',
+  '- If you performed the user action in the UI (such as submitting, editing, saving, or reordering) but the application failed to persist or reflect the expected behavior (for example, the change reverted after reload, a policy was violated, or an expected record is missing), conclude with status "failed" and errorCode "ASSERTION_FAILED" (not ACTION_FAILED or TEST_SETUP_FAILED).',
+].join("\n");
 
 const MODEL_TIMEOUT_RE = /MODEL_PROVIDER_FAILED: the model provider failed: the model sent no response within/;
 const BEDROCK_THROTTLE_RE = /too many tokens.*please wait|too many tokens per (?:day|minute)/i;
@@ -184,7 +196,9 @@ export default {
   agents: {
     default: {
       model: wrappedModel,
+      system: ${JSON.stringify(E2E_BENCH_SYSTEM)},
       maxSteps: 40,
+      maxModelCalls: 40,
       judgmentTimeout: 600_000,
       context: ${JSON.stringify(E2E_BENCH_CONTEXT)},
     },
@@ -301,10 +315,12 @@ export default {
   agents: {
     default: {
       model: wrappedModel,
+      system: ${JSON.stringify(E2E_BENCH_SYSTEM)},
       ...(adaptiveReasoning
         ? { providerOptions: { bedrock: { reasoningConfig: { type: "adaptive", display: "summarized" } } } }
         : {}),
       maxSteps: 40,
+      maxModelCalls: 40,
       judgmentTimeout: 600_000,
       context: ${JSON.stringify(E2E_BENCH_CONTEXT)},
     },
@@ -363,6 +379,7 @@ async function startDashboardSlot(upstreamDir, slotId) {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
+      TZ: "UTC",
       NODE_ENV: "production",
       NEXT_TELEMETRY_DISABLED: "1",
       E2E_SYSTEMS_DB_PATH: dbPath,
@@ -589,6 +606,7 @@ async function runAttemptOnSlot(slot, upstreamDir, plan, options, evaluateMod, c
       outDir,
       env: {
         ...process.env,
+        TZ: "UTC",
         CI: "1",
         E2E_TELEMETRY_DISABLED: "1",
         E2E_BENCH_PROVIDER: provider,
@@ -602,6 +620,10 @@ async function runAttemptOnSlot(slot, upstreamDir, plan, options, evaluateMod, c
     });
 
     const reportPath = join(outDir, "report.json");
+    if (options.saveReportsDir && existsSync(reportPath)) {
+      mkdirSync(options.saveReportsDir, { recursive: true });
+      cpSync(reportPath, join(options.saveReportsDir, `${plan.caseSpec.id}.${plan.variant}.r${plan.repeat}.report.json`));
+    }
     if (!existsSync(reportPath)) {
       return {
         model: canonicalModel,
@@ -711,6 +733,8 @@ async function runAttemptOnSlot(slot, upstreamDir, plan, options, evaluateMod, c
       outputTokens,
       reasoningTokens,
       cachedTokens,
+      cacheReadTokens: usage ? usage.cacheRead : (metrics.cacheReadTokens ?? 0),
+      cacheWriteTokens: usage ? usage.cacheWrite : (metrics.cacheWriteTokens ?? 0),
     };
   } catch (err) {
     return {
@@ -878,6 +902,8 @@ async function main() {
       "bedrock-endpoints": { type: "string" },
       repeats: { type: "string", default: "3" },
       cases: { type: "string" },
+      variants: { type: "string" },
+      "save-reports": { type: "string" },
       concurrency: { type: "string", default: "3" },
       "max-reruns": { type: "string", default: "2" },
       "attempts-log": { type: "string" },
@@ -933,10 +959,19 @@ async function main() {
       if (missing.length > 0) throw new Error(`Unknown or non-admitted case(s): ${missing.join(", ")}`);
     }
 
+    const selectedVariants = values.variants
+      ? values.variants.split(",").map((s) => s.trim()).filter(Boolean)
+      : [...evaluateMod.VARIANTS];
+    for (const v of selectedVariants) {
+      if (!evaluateMod.VARIANTS.includes(v)) {
+        throw new Error(`Unknown variant: ${v} (expected clean, buggy, decoy)`);
+      }
+    }
+
     const planned = [];
     for (let repeat = 0; repeat < repeats; repeat++) {
       for (const caseSpec of selectedCases) {
-        for (const variant of evaluateMod.VARIANTS) {
+        for (const variant of selectedVariants) {
           planned.push({ caseSpec, variant, repeat });
         }
       }
@@ -1021,6 +1056,7 @@ async function main() {
                 region: endpoint.region,
                 endpoint,
                 adaptiveReasoning: !values["no-adaptive-reasoning"],
+                saveReportsDir: values["save-reports"] ? resolve(values["save-reports"]) : null,
               },
               evaluateMod,
               chaosMod,
@@ -1058,6 +1094,11 @@ async function main() {
       };
 
       await Promise.all(slots.map((slot) => worker(slot)));
+    }
+
+    if (selectedVariants.length < evaluateMod.VARIANTS.length) {
+      console.log(`Diagnostic subset run finished (${selectedVariants.join(", ")}). Skipping full 3-variant summary.`);
+      return;
     }
 
     const allRecords = readExistingLedger(attemptsLogPath);

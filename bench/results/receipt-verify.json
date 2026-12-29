@@ -1,30 +1,30 @@
 {
   "schema": "qa.receipt-verify-bench.v1",
-  "recordedAt": "2026-12-18T12:31:27.377Z",
+  "recordedAt": "2026-12-29T15:59:18.758Z",
   "environment": {
     "platform": "darwin",
     "arch": "arm64",
     "nodeVersion": "v26.8.1"
   },
   "bytesRounds": 250,
-  "bytesTotalMs": 2.15,
-  "bytesOpsPerSec": 116279.07,
+  "bytesTotalMs": 2.17,
+  "bytesOpsPerSec": 115207.37,
   "bytesSummary": {
     "samples": 250,
     "minMs": 0.01,
     "medianMs": 0.01,
     "p95Ms": 0.02,
-    "maxMs": 0.14
+    "maxMs": 0.1
   },
   "dirRounds": 60,
-  "dirTotalMs": 18,
-  "dirOpsPerSec": 3333.33,
+  "dirTotalMs": 9.13,
+  "dirOpsPerSec": 6571.74,
   "dirSummary": {
     "samples": 60,
-    "minMs": 0.12,
-    "medianMs": 0.19,
-    "p95Ms": 0.56,
-    "maxMs": 3.2
+    "minMs": 0.1,
+    "medianMs": 0.14,
+    "p95Ms": 0.22,
+    "maxMs": 0.26
   },
   "tamperVectorsBlocked": 6,
   "tamperVectorsTotal": 6,

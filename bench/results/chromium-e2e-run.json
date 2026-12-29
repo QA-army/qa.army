@@ -1,27 +1,27 @@
 {
   "schema": "qa.chromium-e2e-run-bench.v1",
-  "recordedAt": "2026-12-18T12:31:15.245Z",
+  "recordedAt": "2026-12-29T15:59:06.644Z",
   "environment": {
     "platform": "darwin",
     "arch": "arm64",
     "nodeVersion": "v26.8.1"
   },
-  "coldMs": 735.57,
+  "coldMs": 516.34,
   "warmSamplesMs": [
-    308.08,
-    304.74,
-    308.13
+    319.69,
+    306.88,
+    321.81
   ],
   "warmSummary": {
     "samples": 3,
-    "minMs": 304.74,
-    "medianMs": 308.08,
-    "p95Ms": 308.13,
-    "maxMs": 308.13
+    "minMs": 306.88,
+    "medianMs": 319.69,
+    "p95Ms": 321.81,
+    "maxMs": 321.81
   },
-  "replayDecodeMs": 170.82,
+  "replayDecodeMs": 171.07,
   "decodedResolution": "800x450",
-  "replayBytes": 14031,
+  "replayBytes": 13998,
   "screenshotBytes": 9171,
   "originIsolationVerified": true,
   "cleanupComplete": true
