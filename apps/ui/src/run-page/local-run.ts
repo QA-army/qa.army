@@ -45,9 +45,25 @@ export function projectLocalRun(run: LocalRun, events: readonly LocalEvent[], no
     push({ eventId: `${run.runId}:live`, elapsedMs: 0, replayOffsetMs: null, kind: "browser.state", type: "LIVE_VIEW_READY", phase: null, state: null, outcome: null, correlation: correlation(null), safePayload: {} });
   }
 
+  const stepEventsByStep = new Map<string, LocalEvent[]>();
+  for (const event of ordered) {
+    if (event.type === "step" && event.stepId) {
+      let list = stepEventsByStep.get(event.stepId);
+      if (!list) {
+        list = [];
+        stepEventsByStep.set(event.stepId, list);
+      }
+      list.push(event);
+    }
+  }
+  const evidenceById = new Map<string, Evidence>();
+  for (const item of run.evidence) {
+    if (!evidenceById.has(item.id)) evidenceById.set(item.id, item);
+  }
+
   const steps = [...run.steps].sort((a, b) => a.sequence - b.sequence);
   for (const step of steps) {
-    const stepEvents = ordered.filter(event => event.type === "step" && event.stepId === step.id);
+    const stepEvents = stepEventsByStep.get(step.id) ?? [];
     const outcome = STEP_OUTCOME[step.status] ?? null;
     if (step.status === "pending" || (step.status === "unknown" && stepEvents.length === 0)) continue;
     const snapshot = { step: { position: step.sequence, title: step.label, type: "VERIFY", enabled: true } };
@@ -96,7 +112,7 @@ export function projectLocalRun(run: LocalRun, events: readonly LocalEvent[], no
       }
     }
     for (const id of step.evidenceIds) {
-      const item = run.evidence.find(candidate => candidate.id === id);
+      const item = evidenceById.get(id);
       if (item?.kind !== "screenshot") continue;
       push({ eventId: `${step.id}:evidence:${id}`, elapsedMs: elapsed(stepEvents.at(-1)?.at ?? startAt), replayOffsetMs: offset, kind: "evidence.ready", type: "CAPTURED", phase: null, state: null, outcome: null, correlation: correlation(step.id), safePayload: { evidence_kind: "SCREENSHOT", evidence_id: id } });
     }
@@ -108,8 +124,15 @@ export function projectLocalRun(run: LocalRun, events: readonly LocalEvent[], no
   const status = STATUS[run.state];
   const terminalEvent = ordered.find(event => event.type === "terminal");
   if (["PASSED", "FAILED", "ERROR", "CANCELLED"].includes(status)) {
-    const count = (value: string) => steps.filter(step => step.status === value).length;
-    push({ eventId: `${run.runId}:final`, elapsedMs: elapsed(terminalEvent?.at ?? run.updatedAt), replayOffsetMs: null, kind: "result.final", type: status, phase: null, state: null, outcome: null, correlation: correlation(null), safePayload: { passed_steps: count("passed"), failed_steps: count("failed"), error_steps: count("error") } });
+    let passedSteps = 0;
+    let failedSteps = 0;
+    let errorSteps = 0;
+    for (const step of steps) {
+      if (step.status === "passed") passedSteps += 1;
+      else if (step.status === "failed") failedSteps += 1;
+      else if (step.status === "error") errorSteps += 1;
+    }
+    push({ eventId: `${run.runId}:final`, elapsedMs: elapsed(terminalEvent?.at ?? run.updatedAt), replayOffsetMs: null, kind: "result.final", type: status, phase: null, state: null, outcome: null, correlation: correlation(null), safePayload: { passed_steps: passedSteps, failed_steps: failedSteps, error_steps: errorSteps } });
   } else if (status === "RUNNING") {
     // The header clock: wall time since the Run started, until the record settles.
     push({ eventId: `${run.runId}:clock`, elapsedMs: Math.max(0, now - origin), replayOffsetMs: null, kind: "run.state", type: "RUNNING", phase: null, state: null, outcome: null, correlation: correlation(null), safePayload: {} });

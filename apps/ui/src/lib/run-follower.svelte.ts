@@ -41,17 +41,15 @@ export class RunFollower {
     this.#controller = controller;
     this.failure = null;
     this.connection = "connecting";
+    if (typeof window !== "undefined") window.addEventListener("online", this.#nudge);
     void this.#loop(controller.signal);
-    window.addEventListener("online", this.#nudge);
-    document.addEventListener("visibilitychange", this.#nudge);
   }
 
   stop() {
     this.#controller?.abort();
     this.#controller = null;
     this.#wake?.();
-    window.removeEventListener("online", this.#nudge);
-    document.removeEventListener("visibilitychange", this.#nudge);
+    if (typeof window !== "undefined") window.removeEventListener("online", this.#nudge);
   }
 
   /** Read everything again now (a manual refresh or after cancellation). */
@@ -60,13 +58,41 @@ export class RunFollower {
     this.#nudge();
   }
 
-  #nudge = () => { if (document.visibilityState !== "hidden") this.#wake?.(); };
+  #nudge = () => { if (typeof document === "undefined" || document.visibilityState !== "hidden") this.#wake?.(); };
 
   #sleep(ms: number, signal: AbortSignal) {
+    if (signal.aborted) return Promise.resolve();
     return new Promise<void>((resolve) => {
-      const timer = setTimeout(done, ms);
-      function done() { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const hasDocument = typeof document !== "undefined";
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "hidden") {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+        } else {
+          done();
+        }
+      };
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (hasDocument) document.removeEventListener("visibilitychange", onVisibilityChange);
+        signal.removeEventListener("abort", done);
+        if (this.#wake === done) this.#wake = null;
+        resolve();
+      };
       this.#wake = done;
+      if (!hasDocument || document.visibilityState !== "hidden") {
+        timer = setTimeout(done, ms);
+      }
+      if (hasDocument) document.addEventListener("visibilitychange", onVisibilityChange);
       signal.addEventListener("abort", done, { once: true });
     });
   }
@@ -80,55 +106,67 @@ export class RunFollower {
   }
 
   async #loop(signal: AbortSignal) {
-    let location: RunLocation;
     try {
-      location = this.location ?? await api.resolveRun(this.runId, signal);
-      if (signal.aborted) return;
-      if (location.runId !== this.runId) throw new ApiError("invalid", null, null, "The Run location does not match the requested Run.");
-      this.location = location;
-      await this.#snapshot(location, signal);
-    } catch (error) {
-      if (signal.aborted) return;
-      this.failure = describeFailure(error, "this Run");
-      this.connection = "stopped";
-      return;
-    }
-
-    let backoff = ACTIVE_DELAY;
-    let needsSnapshot = false;
-    while (!signal.aborted) {
+      let location: RunLocation;
       try {
-        if (needsSnapshot) await this.#snapshot(location, signal);
-        const page = await api.getRunEvents(location, eventCursor(this.events), signal);
+        location = this.location ?? await api.resolveRun(this.runId, signal);
         if (signal.aborted) return;
-        const before = this.events.length;
-        this.events = mergeEvents(this.events, page, this.runId);
-        const fresh = this.events.slice(before);
-        needsSnapshot = fresh.some((event) => SNAPSHOT_EVENTS.has(event.type))
-          || (this.run !== null && eventCursor(this.events) > this.run.lastSequence);
-        if (needsSnapshot) { await this.#snapshot(location, signal); needsSnapshot = false; }
-        this.warning = null;
-        backoff = ACTIVE_DELAY;
-        const run = this.run;
-        if (run && isSettled(run) && eventCursor(this.events) >= run.lastSequence) {
-          this.connection = "settled";
-          return;
-        }
-        this.connection = "live";
-        await this.#sleep(run?.state === "running" ? ACTIVE_DELAY : IDLE_DELAY, signal);
+        if (location.runId !== this.runId) throw new ApiError("invalid", null, null, "The Run location does not match the requested Run.");
+        this.location = location;
+        await this.#snapshot(location, signal);
       } catch (error) {
         if (signal.aborted) return;
-        if (error instanceof ApiError && (error.kind === "denied" || error.kind === "missing")) {
-          // Authorization changed while following. Show it; do not keep the stale Run as current.
-          this.failure = describeFailure(error, "this Run");
-          this.connection = "stopped";
-          return;
+        this.failure = describeFailure(error, "this Run");
+        this.connection = "stopped";
+        return;
+      }
+
+      let backoff = ACTIVE_DELAY;
+      let needsSnapshot = false;
+      while (!signal.aborted) {
+        try {
+          if (needsSnapshot) await this.#snapshot(location, signal);
+          const page = await api.getRunEvents(location, eventCursor(this.events), signal);
+          if (signal.aborted) return;
+          const before = this.events.length;
+          let fresh: RunEvent[] = [];
+          if (page.length > 0) {
+            const merged = mergeEvents(this.events, page, this.runId);
+            if (merged.length !== before) {
+              this.events = merged;
+              fresh = merged.slice(before);
+            }
+          }
+          needsSnapshot = fresh.some((event) => SNAPSHOT_EVENTS.has(event.type))
+            || (this.run !== null && eventCursor(this.events) > this.run.lastSequence);
+          if (needsSnapshot) { await this.#snapshot(location, signal); needsSnapshot = false; }
+          this.warning = null;
+          backoff = ACTIVE_DELAY;
+          const run = this.run;
+          if (run && isSettled(run) && eventCursor(this.events) >= run.lastSequence) {
+            this.connection = "settled";
+            return;
+          }
+          this.connection = "live";
+          await this.#sleep(run?.state === "running" ? ACTIVE_DELAY : IDLE_DELAY, signal);
+        } catch (error) {
+          if (signal.aborted) return;
+          if (error instanceof ApiError && (error.kind === "denied" || error.kind === "missing")) {
+            // Authorization changed while following. Show it; do not keep the stale Run as current.
+            this.failure = describeFailure(error, "this Run");
+            this.connection = "stopped";
+            return;
+          }
+          this.connection = "reconnecting";
+          this.warning = describeFailure(error, "the Run update stream").title + " Showing the last snapshot; retrying.";
+          needsSnapshot = true;
+          await this.#sleep(backoff, signal);
+          backoff = Math.min(backoff * 2, MAX_BACKOFF);
         }
-        this.connection = "reconnecting";
-        this.warning = describeFailure(error, "the Run update stream").title + " Showing the last snapshot; retrying.";
-        needsSnapshot = true;
-        await this.#sleep(backoff, signal);
-        backoff = Math.min(backoff * 2, MAX_BACKOFF);
+      }
+    } finally {
+      if (this.#controller?.signal === signal && typeof window !== "undefined") {
+        window.removeEventListener("online", this.#nudge);
       }
     }
   }

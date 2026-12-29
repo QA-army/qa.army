@@ -45,6 +45,37 @@
   let alive = true;
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let pausedForHidden = false;
+
+  function schedulePoll() {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      pausedForHidden = true;
+      return;
+    }
+    pausedForHidden = false;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void load();
+    }, POLL_MS);
+  }
+
+  function onVisibilityChange() {
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState === 'hidden') {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+        pausedForHidden = true;
+      }
+    } else if (pausedForHidden && alive) {
+      pausedForHidden = false;
+      void load();
+    }
+  }
 
   let infoButton = $state<HTMLButtonElement>();
   let infoPanel = $state<HTMLDivElement>();
@@ -91,7 +122,11 @@
   }
 
   async function load() {
-    clearTimeout(timer);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    pausedForHidden = false;
     const mine = ++generation;
     try {
       const payload = await getRunPage(runId);
@@ -105,7 +140,7 @@
       review = payload.review ?? null;
       hasRecording = payload.hasRecording !== false;
       testId = payload.run.testId || null;
-      if (!terminal) timer = setTimeout(load, POLL_MS);
+      if (!terminal) schedulePoll();
     } catch (error) {
       if (!alive || mine !== generation) return;
       const gone = error instanceof ApiError && (error.status === 403 || error.status === 404);
@@ -114,7 +149,7 @@
         const message = error instanceof Error ? error.message : 'The run page could not be refreshed.';
         const terminal = isTerminalStatus(page.run.status);
         page = { ...page, connection: terminal ? 'connected' : 'reconnecting', warning: `Could not refresh this run: ${message}${terminal ? '' : ' Retrying…'}` };
-        if (!terminal) timer = setTimeout(load, POLL_MS);
+        if (!terminal) schedulePoll();
         return;
       }
       page = errorState(error);
@@ -127,10 +162,18 @@
     void load();
   }
 
-  onMount(() => { void load(); });
+  onMount(() => {
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
+    void load();
+  });
   onDestroy(() => {
     alive = false;
-    clearTimeout(timer);
+    pausedForHidden = false;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange);
   });
 </script>
 

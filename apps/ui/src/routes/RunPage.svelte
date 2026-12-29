@@ -16,16 +16,50 @@
   // App keys this page by runId, so a different Run always mounts a fresh follower.
   // svelte-ignore state_referenced_locally
   const follower = new RunFollower(runId);
-  let now = $state(Date.now());
+  let liveNow = $state(Date.now());
   let context = $state<{ view: WorkspaceView | null; test: TestVersion | null; groupId: string | null }>({ view: null, test: null, groupId: null });
   let contextController: AbortController | null = null;
-  const clock = setInterval(() => { now = Date.now(); }, 1_000);
   onMount(() => { follower.start(); });
-  onDestroy(() => { follower.stop(); contextController?.abort(); clearInterval(clock); });
+  onDestroy(() => { follower.stop(); contextController?.abort(); });
 
   const run = $derived(follower.run);
   const location = $derived(follower.location);
   const client = createLocalRunClient(() => follower.run);
+  const isLiveClockActive = $derived(Boolean(run && (run.state === 'running' || run.state === 'unknown')));
+  const runStartMs = $derived.by(() => {
+    if (!run) return null;
+    const started = follower.events.find((event) => event.runId === run.runId && event.type === 'started')?.at ?? run.createdAt;
+    const parsed = Date.parse(started);
+    return Number.isFinite(parsed) ? parsed : null;
+  });
+  const liveElapsedMs = $derived(isLiveClockActive && runStartMs !== null ? Math.max(0, liveNow - runStartMs) : undefined);
+
+  // Tick elapsed wall time only while a Run is active and the tab is visible, without re-projecting the transcript.
+  $effect(() => {
+    if (!isLiveClockActive) return;
+    let clock: ReturnType<typeof setInterval> | undefined;
+    const stopClock = () => {
+      if (clock === undefined) return;
+      clearInterval(clock);
+      clock = undefined;
+    };
+    const syncClock = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        stopClock();
+        return;
+      }
+      liveNow = Date.now();
+      if (clock === undefined) {
+        clock = setInterval(() => { liveNow = Date.now(); }, 1_000);
+      }
+    };
+    syncClock();
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncClock);
+    return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', syncClock);
+      stopClock();
+    };
+  });
 
   // The Test name and Project names are context. Their failure never hides the Run.
   let contextFor = '';
@@ -56,8 +90,8 @@
   });
 
   const connection = $derived(({ connecting: 'refreshing', live: 'connected', reconnecting: 'reconnecting', settled: 'connected', stopped: 'connected' } as Record<Connection, RunConnection>)[follower.connection]);
-  // The local follower re-reads the Run each poll; the clock only advances the live header.
-  const projected = $derived(localPageState(run, follower.events, run && !isTerminal(run.state) ? now : 0, connection, follower.warning));
+  // Re-project only when the Run snapshot, events, connection, or warning actually change.
+  const projected = $derived(localPageState(run, follower.events, run && !isTerminal(run.state) ? Date.now() : 0, connection, follower.warning));
   const page = $derived(follower.failure
     ? { kind: 'error' as const, forbidden: follower.failure.kind === 'denied', message: `${follower.failure.title} ${follower.failure.detail}`, connection, warning: null, run: null, events: [] }
     : projected.page);
@@ -82,7 +116,7 @@
   }
 </script>
 
-<RunDetail {page} {test} {client} {shareUrl} productName="QA.army" themeStorageKey="qa-army-ui-theme"
+<RunDetail {page} {test} {client} {shareUrl} {liveElapsedMs} productName="QA.army" themeStorageKey="qa-army-ui-theme"
   hasRecording={run ? run.admission.engine.adapter.capabilities.includes('replay') || run.replayState === 'ready' : true}
   panels={[{ id: 'console', label: 'Console' }, { id: 'network', label: 'Network' }, { id: 'metrics', label: 'Run facts' }]} {metrics}
   onClose={close} onRefresh={() => follower.refresh()} onCancel={location ? cancel : undefined} onRerun={run ? rerun : undefined}>
