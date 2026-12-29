@@ -214,31 +214,19 @@ export async function runMacosDesktopRun({
 
   try {
     signal?.throwIfAborted();
-    if (runner === "e2e") {
-      if (typeof e2eExecutor !== "function") {
-        throw new RunnerError("e2eExecutor is required for macOS e2e runs.");
-      }
-      const res = await e2eExecutor({ runId, target: resolvedTarget, steps, signal });
-      verdict = readExecutorVerdict(res);
-      stepResults = Array.isArray(res?.stepResults) ? res.stepResults : [];
-      telemetry = res?.telemetry ?? {};
-    } else if (runner === "midscene") {
-      if (typeof midsceneExecutor !== "function") {
-        throw new RunnerError("midsceneExecutor is required for macOS Midscene runs.");
-      }
-      const res = await midsceneExecutor({ runId, target: resolvedTarget, steps, signal });
-      verdict = readExecutorVerdict(res);
-      stepResults = Array.isArray(res?.stepResults) ? res.stepResults : [];
-      telemetry = res?.telemetry ?? {};
-    } else {
-      if (typeof hermesExecutor !== "function") {
-        throw new RunnerError("hermesExecutor is required for macOS Hermes runs.");
-      }
-      const res = await hermesExecutor({ runId, target: resolvedTarget, steps, signal });
-      verdict = readExecutorVerdict(res);
-      stepResults = Array.isArray(res?.stepResults) ? res.stepResults : [];
-      telemetry = res?.telemetry ?? {};
+    const executors = {
+      e2e: ["e2e", e2eExecutor],
+      midscene: ["Midscene", midsceneExecutor],
+      hermes: ["Hermes", hermesExecutor],
+    };
+    const [label, executor] = executors[runner];
+    if (typeof executor !== "function") {
+      throw new RunnerError(`${runner}Executor is required for macOS ${label} runs.`);
     }
+    const res = await executor({ runId, target: resolvedTarget, steps, signal });
+    verdict = readExecutorVerdict(res);
+    stepResults = Array.isArray(res?.stepResults) ? res.stepResults : [];
+    telemetry = res?.telemetry ?? {};
   } catch (error) {
     executionError = error;
     verdict = signal?.aborted ? "CANCELLED" : "ERROR";

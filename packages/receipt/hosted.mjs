@@ -113,8 +113,7 @@ export async function verifyHostedReceipt(envelope, key, expected, directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const names = new Set(entries.map((entry) => entry.name));
   check(
-    Array.isArray(receipt.evidence) &&
-      receipt.evidence.length > 0 &&
+    receipt.evidence.length > 0 &&
       entries.length === receipt.evidence.length &&
       entries.every((entry) => entry.isFile()),
     "Evidence inventory mismatch",

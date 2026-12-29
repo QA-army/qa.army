@@ -115,8 +115,6 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .button--primary { background: var(--primary); color: var(--on-primary); }
 .button--primary:hover:not(:disabled), .button--primary:active { background: var(--primary-pressed); color: var(--on-primary); }
 .button--primary:focus-visible { outline-color: var(--ink); }
-.button--quiet { background: transparent; color: var(--text); }
-.button--danger { background: var(--error-surface); color: var(--error); }
 
 .overline { color: var(--muted); font: 500 11px / 1.4 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .mono { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }

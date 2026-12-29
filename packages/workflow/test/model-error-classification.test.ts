@@ -198,7 +198,6 @@ test('E2eStepRunner throws retryable EngineError on MODEL_THROTTLED and MODEL_PR
       () =>
         runner.runStep({
           session: {
-            schemaVersion: 'session-handle.v1',
             sessionId: 'ses_1',
             provider: 'local',
             endpointRef: 'local:ses_1',
@@ -290,7 +289,6 @@ srv.listen(sock, () => {
 
     const baseInput = {
       session: {
-        schemaVersion: 'session-handle.v1' as const,
         sessionId: 'ses_persist_1',
         provider: 'local' as const,
         endpointRef: 'local:ses_persist_1',

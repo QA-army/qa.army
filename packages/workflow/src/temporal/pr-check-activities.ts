@@ -10,6 +10,7 @@ import type { TestStep, VerifyEvidence } from '@qa-army-platform/contracts';
 import type { RunJob } from '../runs/engine.ts';
 import type { EvidenceStore } from '../runs/evidence.ts';
 import { readStoredSteps, STEPS_FILE } from '../runs/steps.ts';
+import { WEB_RECORDING_FILE } from '../devices/local-chromium/farm.ts';
 import { VIDEO_FILE } from '../runs/e2e/evidence.ts';
 import { asEvidenceFacts, asStatusStamp, statusOfRun, statusReason } from '../status/run-status.ts';
 import type { ProjectRecord, RunRecord, Store } from '../store/store.ts';
@@ -28,9 +29,6 @@ import {
   type PrSelectionDynamicPlan,
   type PrSelectionRegressionPlan,
 } from './pr-check-selection.ts';
-
-/** The e2e Web lane's original recording (devices/local-chromium/farm.ts WEB_RECORDING_FILE). */
-const ORIGINAL_RECORDING = 'recording.webm';
 
 /** The release owner's ports. Unset: the stubs below, which bind the start input and publish nothing. */
 export interface PrCheckPorts {
@@ -292,7 +290,7 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
 
       const items = await evidence.list(input.teamId, input.runId);
       const video = items.find((i) => i.name === VIDEO_FILE) ?? null;
-      const original = items.find((i) => i.name === ORIGINAL_RECORDING) ?? null;
+      const original = items.find((i) => i.name === WEB_RECORDING_FILE) ?? null;
       return {
         status,
         verdict: output?.result ?? null,

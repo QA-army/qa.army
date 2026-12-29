@@ -11,7 +11,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ApplicationFailure } from '@temporalio/activity';
 import { Connection, WorkflowClient } from '@temporalio/client';
-import { bundleWorkflowCode } from '@temporalio/worker';
+import { bundleWorkflowCode, NativeConnection, Worker } from '@temporalio/worker';
 import {
   CONTROL_QUEUE,
   LocalEvidenceStore,
@@ -240,10 +240,7 @@ test('2-queue Temporal split executes TestGenerationWorkflow and OnboardingProje
       env: process.env,
     });
 
-    // Build a minimal SOLDIER_QUEUE explore stub by using runnerWorker? Instead, runnerWorker uses real e2e explore,
-    // so let's also test with a Temporal Worker on SOLDIER_QUEUE or verify control worker registered workflows.
-    // Let's spin a lightweight SOLDIER_QUEUE Worker with stubbed explore activities so the full child workflow runs!
-    const { NativeConnection, Worker } = await import('@temporalio/worker');
+    // Use a lightweight stubbed Worker on qa-army-soldier instead of runnerWorker, which runs real e2e explore.
     soldierConn = await NativeConnection.connect({ address });
     soldierWorker = await Worker.create({
       connection: soldierConn,

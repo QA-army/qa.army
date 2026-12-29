@@ -5,11 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { executeRun, getAdapter } from "./index.js";
-
-async function listen(server) {
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return "http://127.0.0.1:" + server.address().port;
-}
+import { listen } from "./verify-perf-memory-bugs.mjs";
 
 export async function verifyTestAccount(exampleRun, exampleTest, exampleProject) {
   const run = structuredClone(exampleRun), test = structuredClone(exampleTest), project = structuredClone(exampleProject);

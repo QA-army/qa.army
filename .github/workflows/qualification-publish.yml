@@ -146,7 +146,6 @@ jobs:
           PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           BUNDLE_SHA256: ${{ steps.verify.outputs.bundle_sha256 }}
-          RECEIVER_DOMAIN: ${{ vars.RECEIVER_DOMAIN }}
           RECEIVER_PROFILE_SHA256: ${{ vars.RECEIVER_PROFILE_SHA256 }}
         run: bash .github/qualification/receiver-command.sh Publish
 

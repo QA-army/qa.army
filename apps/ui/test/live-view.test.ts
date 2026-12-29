@@ -9,7 +9,6 @@ import { createServer } from "vite";
 
 const uiRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = "/@live-view-test-entry.ts";
-const shots = process.env.LIVE_VIEW_SHOTS;
 
 type Reply = { frame: { sequence: number; color: string } } | { fail: string };
 type Harness = { reply: Reply; reads: number; mount(): void };
@@ -46,7 +45,6 @@ test("Live View keeps the last picture through failures and follows a restarted 
               mount(RunMedia, { target: document.getElementById("app"), props: {
                 runs: {
                   getLiveView: async () => fail("not_found"),
-                  loadScreenshots: async () => ({ items: [] }),
                   nativeFrames: { getFrame: async () => { live.reads += 1; return live.reply.fail ? fail(live.reply.fail) : paint(live.reply.frame); } },
                 },
                 runId: "run_live", mediaKind: "browser", attempt: 1, terminal: false, liveViewReady: true,
@@ -86,13 +84,11 @@ test("Live View keeps the last picture through failures and follows a restarted 
       await page.getByText("Reconnecting to Live View").waitFor({ timeout: 10_000 });
       assert.equal(await page.locator(image).getAttribute("src"), first, "a failed read must not blank the picture");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-      if (shots) await page.screenshot({ path: join(shots, `reconnecting-${size.width}.png`) });
 
       // The runner restarted the browser, so its frames count from 1 again.
       await reply(page, { frame: { sequence: 1, color: "#262" } });
       await page.waitForFunction(([selector, old]) => document.querySelector(selector!)?.getAttribute("src") !== old, [image, first], { timeout: 10_000 });
       await page.getByText("Reconnecting").waitFor({ state: "detached" });
-      if (shots) await page.screenshot({ path: join(shots, `live-${size.width}.png`) });
 
       // The server has no picture for this viewer any more (Run gone, or access lost): the old one must not linger.
       await reply(page, { fail: "not_found" });

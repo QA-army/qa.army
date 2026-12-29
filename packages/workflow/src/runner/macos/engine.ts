@@ -9,31 +9,21 @@ import { type Engine, type EngineContext, EngineError, type EngineResult, type R
 import { farmFacts } from '../../runs/e2e/device-engine.ts';
 import { toOutputSteps, toStepResults, type StoredStep } from '../../runs/steps.ts';
 
+export type DesktopRunnerExecutor = (ctx: {
+  runId: string;
+  job: RunJob;
+  session: FarmSession;
+  target: DesktopTargetInput;
+  signal?: AbortSignal;
+}) => Promise<{ verdict?: 'PASS' | 'FAILED' | 'BLOCKED' | 'PASSED'; stepResults?: StepResult[]; modelCalls?: number; telemetry?: Record<string, unknown> }>;
+
 export interface MacosHermesEngineOptions {
   readonly farm: DeviceFarm;
   readonly workDir: string;
   readonly env?: NodeJS.ProcessEnv;
-  readonly e2eExecutor?: (ctx: {
-    runId: string;
-    job: RunJob;
-    session: FarmSession;
-    target: DesktopTargetInput;
-    signal?: AbortSignal;
-  }) => Promise<{ verdict?: 'PASS' | 'FAILED' | 'BLOCKED' | 'PASSED'; stepResults?: StepResult[]; modelCalls?: number; telemetry?: Record<string, unknown> }>;
-  readonly midsceneExecutor?: (ctx: {
-    runId: string;
-    job: RunJob;
-    session: FarmSession;
-    target: DesktopTargetInput;
-    signal?: AbortSignal;
-  }) => Promise<{ verdict?: 'PASS' | 'FAILED' | 'BLOCKED' | 'PASSED'; stepResults?: StepResult[]; modelCalls?: number; telemetry?: Record<string, unknown> }>;
-  readonly hermesExecutor?: (ctx: {
-    runId: string;
-    job: RunJob;
-    session: FarmSession;
-    target: DesktopTargetInput;
-    signal?: AbortSignal;
-  }) => Promise<{ verdict?: 'PASS' | 'FAILED' | 'BLOCKED' | 'PASSED'; stepResults?: StepResult[]; modelCalls?: number; telemetry?: Record<string, unknown> }>;
+  readonly e2eExecutor?: DesktopRunnerExecutor;
+  readonly midsceneExecutor?: DesktopRunnerExecutor;
+  readonly hermesExecutor?: DesktopRunnerExecutor;
 }
 
 function defaultDesktopStoredSteps(job: RunJob, status: 'PASSED' | 'FAILED' | 'ERROR' = 'PASSED'): StoredStep[] {
@@ -99,39 +89,21 @@ export class MacosHermesEngine implements Engine {
         });
       }
 
+      const wrapExecutor = (exec: DesktopRunnerExecutor) => async ({ target, signal }: { target: DesktopTargetInput; signal?: AbortSignal }) => {
+        const res = await exec({ runId: job.runId, job, session, target, signal });
+        modelCalls += res.modelCalls ?? 0;
+        return res;
+      };
+
       const outcome = await runMacosDesktopRun({
         runId: job.runId,
         target: job.desktopTarget ?? { profileId: 'desktop-macos-arm64' },
         runner,
         steps: job.steps,
         signal: context.signal,
-        ...(e2eExec
-          ? {
-              e2eExecutor: async ({ target, signal }) => {
-                const res = await e2eExec({ runId: job.runId, job, session, target, signal });
-                modelCalls += res.modelCalls ?? 0;
-                return res;
-              },
-            }
-          : {}),
-        ...(midsceneExec
-          ? {
-              midsceneExecutor: async ({ target, signal }) => {
-                const res = await midsceneExec({ runId: job.runId, job, session, target, signal });
-                modelCalls += res.modelCalls ?? 0;
-                return res;
-              },
-            }
-          : {}),
-        ...(hermesExec
-          ? {
-              hermesExecutor: async ({ target, signal }) => {
-                const res = await hermesExec({ runId: job.runId, job, session, target, signal });
-                modelCalls += res.modelCalls ?? 0;
-                return res;
-              },
-            }
-          : {}),
+        ...(e2eExec ? { e2eExecutor: wrapExecutor(e2eExec) } : {}),
+        ...(midsceneExec ? { midsceneExecutor: wrapExecutor(midsceneExec) } : {}),
+        ...(hermesExec ? { hermesExecutor: wrapExecutor(hermesExec) } : {}),
         sweepFn: async ({ runId }) => {
           await this.#o.farm.sweep(runId);
           return { closureStatus: 'verified', swept: 0, unverified: 0 };

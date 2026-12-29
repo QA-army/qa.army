@@ -7,7 +7,6 @@ export function viewportFromJobEnv(raw: string | undefined): { readonly width: n
   if (!match) return undefined;
   const width = Number(match[1]);
   const height = Number(match[2]);
-  if (!Number.isInteger(width) || !Number.isInteger(height)) return undefined;
   if (width < 320 || width > 3840 || height < 320 || height > 2160) return undefined;
   return { width, height };
 }
