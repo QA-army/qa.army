@@ -43,14 +43,24 @@ test('a customer Run upgrades bedrock default to rotate across Anthropic + Gemin
   assert.equal(out.QAARMY_AGENT_FALLBACKS, 'anthropic=claude-sonnet-5-6,gemini=gemini-3-flash-preview');
 });
 
-test('a Run with no Workspace, or no internal list, is a customer Run unless explicitTier or targetUrl is internal', () => {
+test('a Run with no Workspace, or no internal list, is a customer Run unless explicitTier or hosted QA.army targetUrl is internal', () => {
   assert.equal(modelTierFor(undefined, env), 'customer');
   assert.equal(modelTierFor('wsp_ours', {}), 'customer');
   assert.equal(modelTierFor('wsp_our', env), 'customer');
   assert.equal(modelTierFor('wsp_ephemeral', env, { explicitTier: 'internal' }), 'internal');
-  assert.equal(modelTierFor('wsp_ephemeral', env, { targetUrl: 'https://example.com/' }), 'internal');
+  assert.equal(modelTierFor('wsp_ephemeral', {}, { explicitTier: 'internal' }), 'internal');
   assert.equal(modelTierFor('wsp_ephemeral', env, { targetUrl: 'https://app.qa.army/login' }), 'internal');
   assert.equal(modelTierFor('wsp_ephemeral', env, { targetUrl: 'https://opendevicerouter.com/' }), 'internal');
+  assert.equal(modelTierFor('wsp_ephemeral', {}, { targetUrl: 'https://app.qa.army/login' }), 'customer');
+  assert.equal(modelTierFor('wsp_ephemeral', env, { targetUrl: 'https://example.com/' }), 'customer');
+
+  const selfHosted = withModelTier(
+    { QAARMY_AGENT_PROVIDER: 'bedrock', ANTHROPIC_API_KEY: 'sk-self-hosted' },
+    'wsp_local',
+    { targetUrl: 'https://example.com/' },
+  );
+  assert.equal(selfHosted.QAARMY_AGENT_PROVIDER, 'bedrock');
+  assert.equal(selfHosted.ANTHROPIC_API_KEY, 'sk-self-hosted');
 });
 
 test('every internal Workspace forces AWS Bedrock and strips Anthropic/Gemini API keys', () => {

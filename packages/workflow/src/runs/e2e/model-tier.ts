@@ -37,12 +37,6 @@ const INTERNAL_HOSTS = new Set([
   'staging.qa.army',
   'opendevicerouter.com',
   'www.opendevicerouter.com',
-  'example.com',
-  'www.example.com',
-  'example.org',
-  'www.example.org',
-  'example.net',
-  'www.example.net',
 ]);
 
 export function isInternalTargetUrl(rawUrl: string | undefined): boolean {
@@ -50,13 +44,7 @@ export function isInternalTargetUrl(rawUrl: string | undefined): boolean {
   try {
     const host = new URL(rawUrl).hostname.toLowerCase();
     if (INTERNAL_HOSTS.has(host)) return true;
-    return (
-      host.endsWith('.qa.army') ||
-      host.endsWith('.opendevicerouter.com') ||
-      host.endsWith('.example.com') ||
-      host.endsWith('.example.org') ||
-      host.endsWith('.example.net')
-    );
+    return host.endsWith('.qa.army') || host.endsWith('.opendevicerouter.com');
   } catch {
     return false;
   }
@@ -73,11 +61,12 @@ export function modelTierFor(
   options?: Pick<WithModelTierOptions, 'explicitTier' | 'targetUrl'>,
 ): ModelTier {
   if (options?.explicitTier === 'internal') return 'internal';
+  const internalIds = internalWorkspaceIds(env);
   if (options?.explicitTier === 'customer') {
-    return workspaceId && internalWorkspaceIds(env).has(workspaceId) ? 'internal' : 'customer';
+    return workspaceId && internalIds.has(workspaceId) ? 'internal' : 'customer';
   }
-  if (workspaceId && internalWorkspaceIds(env).has(workspaceId)) return 'internal';
-  if (isInternalTargetUrl(options?.targetUrl)) return 'internal';
+  if (workspaceId && internalIds.has(workspaceId)) return 'internal';
+  if (internalIds.size > 0 && isInternalTargetUrl(options?.targetUrl)) return 'internal';
   return 'customer';
 }
 
@@ -123,12 +112,14 @@ export function withModelTier<T extends Record<string, string | undefined>>(
     return next as T;
   }
 
-  // Customer tier: prefer Anthropic & Gemini API keys when configured, plus per-Run overrides (e.g. Opus 5.6 + medium thinking).
+  // Hosted customer tier (when multi-tier routing is active or explicitTier === 'customer'):
+  // ensure customer Runs execute on Anthropic + Gemini API keys rather than AWS Bedrock.
+  const isHostedTiered = internalWorkspaceIds(env).size > 0 || options?.explicitTier === 'customer';
   const hasAnthropicKey = Boolean(next.ANTHROPIC_API_KEY?.trim());
   const hasGeminiKey = Boolean(
     next.GEMINI_API_KEY?.trim() || next.GOOGLE_API_KEY?.trim() || next.GOOGLE_GENERATIVE_AI_API_KEY?.trim(),
   );
-  if (hasAnthropicKey || hasGeminiKey) {
+  if (isHostedTiered && (hasAnthropicKey || hasGeminiKey)) {
     if (!next.QAARMY_AGENT_PROVIDER?.trim() || next.QAARMY_AGENT_PROVIDER.trim().toLowerCase() === 'bedrock') {
       next.QAARMY_AGENT_PROVIDER = hasAnthropicKey && hasGeminiKey ? 'rotate' : hasAnthropicKey ? 'anthropic' : 'gemini';
     }
