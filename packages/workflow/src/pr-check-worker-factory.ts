@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import type { DeviceFarm } from './devices/farm.ts';
+import { isPublicAddress, runGuardedStep, RunAddressGuards, startRunAddressGuard, type RunAddressGuard } from './devices/local-chromium/run-address-guard.ts';
 import {
   HybridBrowserFarm,
   resolveLocalBrowserSlots,
@@ -43,6 +44,7 @@ import {
   type StepAttemptInput,
   type StepAttemptSummary,
   type StepRunEventV2,
+  type StepRunnerContext,
   type StepRunnerKind,
   type StepRunnerPort,
 } from './runs/session-handle.ts';
@@ -109,6 +111,11 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   users: PrCheckUserPool | null;
   /** Optional origin-scoped preview bypass header resolver for protected Vercel previews. */
   resolvePreviewHeaders?: PreviewHeaderResolver;
+  /**
+   * Which IP addresses a hosted Run's local browser may connect to: the public internet when unset. A worker that is
+   * not hosted checks nothing.
+   */
+  allowRunAddress?: (address: string) => boolean;
   /** Optional control-queue activities for StepCombinationWorkflow. */
   stepCombinationActivities?: Partial<StepCombinationActivities>;
   /** Optional control-queue activities for IntentScreengraphSynthesisWorkflow. */
@@ -837,6 +844,8 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
 
   if (role === 'runner' || role === 'all') {
     const e2eRoot = await webE2eRoot(workDir);
+    const allowRunAddress = options.hosted ? (ports.allowRunAddress ?? isPublicAddress) : undefined;
+    const runGuards = allowRunAddress ? new RunAddressGuards(allowRunAddress) : undefined;
     const farm = options.farm ?? new HybridBrowserFarm({
       projectDir: join(e2eRoot, 'e2e', 'mobile'),
       evidence,
@@ -846,6 +855,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...(options.localSlots !== undefined ? { localSlots: options.localSlots } : {}),
       ...(options.odrRemoteSlots !== undefined ? { odrRemoteSlots: options.odrRemoteSlots } : {}),
       ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
+      ...(runGuards ? { proxyServer: (runId: string) => runGuards.proxyServer(runId) } : {}),
       log,
     });
     const e2eCache = ports.e2eCache ?? (!options.hosted ? createFileE2eCachePort(join(workDir, 'e2e-cache-bundles')) : undefined);
@@ -953,6 +963,13 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       const activeE2eRunner = e2eStepRunner;
       const activeMidsceneRunner = midsceneStepRunner;
 
+      const sessionGuards = new Map<string, RunAddressGuard>();
+      const closeGuard = async (sessionId: string) => {
+        const guard = sessionGuards.get(sessionId);
+        sessionGuards.delete(sessionId);
+        await guard?.close().catch(() => {});
+      };
+
       stepSessions = {
         async acquire(input, ctx) {
           const releaseOpening = tryReserveLocalSlot();
@@ -965,11 +982,24 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           }
           try {
             ctx.heartbeat(`opening local Chromium session (${stickyQueue})`);
-            return await activeSessionManager.openSession({
-              job: input.job,
-              lane: input.lane === 'mock' ? 'mock' : 'real',
-              attemptId: `step-session-${input.attempt}`,
-            });
+            const guard = allowRunAddress ? await startRunAddressGuard(input.runId, allowRunAddress) : undefined;
+            try {
+              const session = await activeSessionManager.openSession({
+                job: input.job,
+                lane: input.lane === 'mock' ? 'mock' : 'real',
+                attemptId: `step-session-${input.attempt}`,
+                ...(guard ? { proxyServer: guard.proxyServer } : {}),
+              });
+              if (guard) {
+                const browserContext = activeSessionManager.getLiveContext(session.sessionId);
+                if (browserContext) guard.watch(browserContext);
+                sessionGuards.set(session.sessionId, guard);
+              }
+              return session;
+            } catch (error) {
+              await guard?.close().catch(() => {});
+              throw error;
+            }
           } finally {
             releaseOpening();
           }
@@ -977,7 +1007,8 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
         async runStep(input, ctx) {
           const runnerPort = input.runner === 'midscene' ? activeMidsceneRunner : activeE2eRunner;
           const onStepEvent = ports.onStepEvent;
-          return runnerPort.runStep(input, {
+          const guard = sessionGuards.get(input.session.sessionId);
+          const stepContext: StepRunnerContext = {
             signal: ctx.signal,
             onProgress: (line) => ctx.heartbeat(line),
             ...(onStepEvent
@@ -999,19 +1030,25 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
                   },
                 }
               : {}),
-          });
+          };
+          return guard ? runGuardedStep(runnerPort, input, stepContext, guard) : runnerPort.runStep(input, stepContext);
         },
         async finalize(input, ctx) {
           ctx.heartbeat(`finalizing local Chromium session ${input.session.sessionId}`);
           const saveCache = isPassingFinalizedRun(input);
           await activeE2eRunner.closeSession?.(input.session.sessionId, { saveCache }).catch(() => {});
           const status = input.outcome === 'cancelled' ? 'cancelled' : input.outcome === 'ok' ? 'ok' : 'error';
-          return activeSessionManager.finalizeSession(input.session, { status, signal: ctx.signal });
+          try {
+            return await activeSessionManager.finalizeSession(input.session, { status, signal: ctx.signal });
+          } finally {
+            await closeGuard(input.session.sessionId);
+          }
         },
         async sweepSession(session) {
           await activeE2eRunner.closeSession?.(session.sessionId, { saveCache: false }).catch(() => {});
           await activeSessionManager.sweepSession(session.sessionId);
           await activeSessionManager.sweepSession(session.runId);
+          await closeGuard(session.sessionId);
         },
       };
     }
@@ -1025,7 +1062,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...control
     } = createActivities({
       store,
-      engines: { real: engine },
+      engines: { real: runGuards ? runGuards.wrap(engine) : engine },
       preflight: { real: () => engine.preflight() },
       sweepDevice: (runId) => engine.sweep(runId),
       evidence,
@@ -1037,12 +1074,12 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     });
     const { runFlow: midsceneRunFlow } = createActivities({
       store,
-      engines: { real: midsceneEngine },
+      engines: { real: runGuards ? runGuards.wrap(midsceneEngine) : midsceneEngine },
       evidence,
       ...(ports.stepHandoff ? { stepHandoff: ports.stepHandoff } : {}),
       ...(users ? { users } : {}),
     });
-    const explore = createExploreActivities({
+    const exploreActivities = createExploreActivities({
       e2eRoot,
       workDir,
       evidence,
@@ -1050,6 +1087,18 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       env: options.env,
       ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
     });
+    const explore: typeof exploreActivities = runGuards
+      ? {
+          ...exploreActivities,
+          releaseExploreSession: async (input) => {
+            try {
+              await exploreActivities.releaseExploreSession(input);
+            } finally {
+              await runGuards.close(input.exploreRunId);
+            }
+          },
+        }
+      : exploreActivities;
 
     const turnLoopDiscovery =
       stepLevelEnabled && sessionManager && e2eStepRunner && midsceneStepRunner

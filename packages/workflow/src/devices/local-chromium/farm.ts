@@ -154,6 +154,8 @@ export interface LocalChromiumFarmOptions {
   workDir?: string;
   /** Optional origin-scoped preview bypass header resolver for protected Vercel previews. */
   resolvePreviewHeaders?: PreviewHeaderResolver;
+  /** The proxy a Run's browser must use. Unset: the browser connects by itself. */
+  proxyServer?: (runId: string) => Promise<string>;
 }
 
 /** The web "build": the PR preview the run targets. Nothing is installed; the URL is the artifact. */
@@ -184,12 +186,14 @@ export class LocalChromiumFarm implements DeviceFarm {
     });
     const device: FarmDevice = { provider: 'e2e web (Playwright Chromium)', name: 'Chromium', os: `${platform()} ${arch()}`, kind: 'real' };
     const viewport = viewportFromRunJob(job);
+    const proxyServer = await this.#o.proxyServer?.(job.runId);
     return {
       target: WEB_TARGET,
       env: {
         QAARMY_TARGET_URL: job.targetUrl,
         ...(viewport ? { QAARMY_VIEWPORT: webViewportEnv(viewport) } : {}),
         ...(bypassSecret ? { QAARMY_VERCEL_BYPASS_SECRET: bypassSecret } : {}),
+        ...(proxyServer ? { QAARMY_PROXY_SERVER: proxyServer } : {}),
       },
       device,
       appRef: job.targetUrl,

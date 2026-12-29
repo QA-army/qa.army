@@ -362,7 +362,11 @@ export class MidsceneDeviceEngine implements Engine {
         browserContext = attachedCdp.browserContext;
         page = attachedCdp.page;
       } else {
-        browser = await launcher.launch({ headless: true });
+        const proxyServer = session.env.QAARMY_PROXY_SERVER;
+        browser = await launcher.launch({
+          headless: true,
+          ...(proxyServer ? { proxy: { server: proxyServer, bypass: '<-loopback>' }, args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] } : {}),
+        });
         browserContext = await browser.newContext({
           viewport: job.viewport ?? { width: 1440, height: 900 },
           ...(!disableVideo ? { recordVideo: { dir: videoDir, size: { width: 800, height: 450 } } } : {}),

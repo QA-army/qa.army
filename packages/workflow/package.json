@@ -91,6 +91,7 @@
     "verify:hybrid-pool": "node verify-hybrid-pool-and-cost.mjs",
     "verify:sim-ledger": "node --test verify-sim-ledger.mjs",
     "verify:link-target-checks": "node verify-link-target-checks.mjs",
+    "verify:run-address-guard": "node verify-run-address-guard.mjs",
     "verify:unsettled-checks": "node verify-unsettled-checks.mjs",
     "start:pr-check-worker": "node src/pr-check-worker.ts"
   },

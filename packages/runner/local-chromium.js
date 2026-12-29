@@ -113,7 +113,10 @@ function host(root, ref, launchOptions = {}) {
           ...(launchOptions.viewport ? { viewport: launchOptions.viewport } : {}),
           ...(launchOptions.recordVideo ? { recordVideo: launchOptions.recordVideo } : {}),
           ...(launchOptions.extraHTTPHeaders ? { extraHTTPHeaders: launchOptions.extraHTTPHeaders } : {}),
-          args: ["--enable-automation", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", ownerFlag(id)],
+          // Every connection goes through the proxy, loopback and WebRTC included: nothing may go around it.
+          ...(launchOptions.proxyServer ? { proxy: { server: launchOptions.proxyServer, bypass: "<-loopback>" } } : {}),
+          args: ["--enable-automation", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", ownerFlag(id),
+            ...(launchOptions.proxyServer ? ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] : [])],
           handleSIGINT: false, handleSIGTERM: false,
         });
         stage = "identity";

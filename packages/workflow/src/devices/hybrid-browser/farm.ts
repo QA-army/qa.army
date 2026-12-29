@@ -55,6 +55,8 @@ export interface HybridBrowserFarmOptions {
   readonly ffmpeg?: string;
   readonly workDir: string;
   readonly resolvePreviewHeaders?: PreviewHeaderResolver;
+  /** The proxy a Run's local browser must use. Remote browsers run in their provider's network and take none. */
+  readonly proxyServer?: (runId: string) => Promise<string>;
   readonly env?: NodeJS.ProcessEnv;
   /** Per-host local Chromium semaphore capacity (defaults to LOCAL_CHROMIUM_CONCURRENCY or QA_ARMY_LOCAL_BROWSER_SLOTS). */
   readonly localSlots?: number;
@@ -315,6 +317,7 @@ export class HybridBrowserFarm implements DeviceFarm {
       workDir: options.workDir,
       ...(options.ffmpeg ? { ffmpeg: options.ffmpeg } : {}),
       ...(options.resolvePreviewHeaders ? { resolvePreviewHeaders: options.resolvePreviewHeaders } : {}),
+      ...(options.proxyServer ? { proxyServer: options.proxyServer } : {}),
     });
     this.#poolsConfig = options.providerPools ?? resolveOdrPoolsFromEnv(this.#env, this.#log);
     const envSpillover = this.#env.QA_ARMY_ODR_SPILLOVER_ENABLED?.trim().toLowerCase();
