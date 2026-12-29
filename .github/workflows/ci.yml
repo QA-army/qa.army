@@ -237,12 +237,15 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: candidate/package-lock.json
+          cache-dependency-path: |
+            candidate/package-lock.json
+            candidate/packages/workflow/e2e/web/package-lock.json
       - name: Install dependencies and build packages
         working-directory: candidate
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --prefix packages/workflow/e2e/web
           npm run build:packages
       - name: Restore Playwright Chromium cache
         id: pw-cache
@@ -250,7 +253,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json') }}
-      - name: Install Playwright Chromium
+      - name: Install Playwright Chromium and ffmpeg
         working-directory: candidate
         run: |
           set -euo pipefail
@@ -259,6 +262,7 @@ jobs:
           else
             npm exec -- playwright install --with-deps --only-shell chromium
           fi
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
       - name: Restore Temporal CLI cache
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -285,6 +289,7 @@ jobs:
           "$RUNNER_TEMP/tools/temporal" operator cluster health
           QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof" node apps/worker/verify-restart.mjs
           QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof/flake-primitive" npm run verify:flake-primitive --workspace @qa-army/workflow
+          QA_ARMY_E2E_ARTIFACT_DIR="$GITHUB_WORKSPACE/proof/run-address-guard" npm run verify:run-address-guard --workspace @qa-army/workflow
           git diff --exit-code HEAD
       - name: Retain Run and cleanup records
         if: always()

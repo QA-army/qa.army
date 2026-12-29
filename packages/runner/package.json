@@ -13,6 +13,7 @@
     "./perf-memory-sensor": "./perf-memory-sensor.js",
     "./midscene": "./midscene.js",
     "./local-chromium": "./local-chromium.js",
+    "./egress-guard": "./egress-guard.js",
     "./macos": "./macos/index.js"
   },
   "scripts": { "verify:runner": "node verify.mjs && node --test macos/test/*.test.mjs && node --test test/*.test.mjs" },

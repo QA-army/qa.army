@@ -12,6 +12,8 @@ export interface LocalChromiumLaunchOptions {
   readonly viewport?: { readonly width: number; readonly height: number };
   readonly recordVideo?: { readonly dir: string; readonly size?: { readonly width: number; readonly height: number } };
   readonly extraHTTPHeaders?: Readonly<Record<string, string>>;
+  /** Sends all of the browser's traffic through this proxy, with no exceptions. */
+  readonly proxyServer?: string;
   readonly onContext?: (context: BrowserContext) => void;
 }
 

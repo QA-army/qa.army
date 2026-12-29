@@ -68,6 +68,8 @@ export interface OpenLocalChromiumSessionInput {
   readonly attemptId?: string;
   readonly disableVideo?: boolean;
   readonly hideLiveView?: boolean;
+  /** Sends all of this browser's traffic through this proxy. */
+  readonly proxyServer?: string;
   readonly secrets?: readonly (string | undefined)[];
   readonly user?: Pick<TestUser, 'email' | 'password' | 'otp'>;
 }
@@ -252,6 +254,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
           viewport,
           ...(!disableVideo ? { recordVideo: { dir: videoDir, size: viewport } } : {}),
           ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
+          ...(input.proxyServer ? { proxyServer: input.proxyServer } : {}),
           onContext: (ctx) => {
             hostContext = ctx;
           },

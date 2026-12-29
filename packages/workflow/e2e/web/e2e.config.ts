@@ -8,6 +8,7 @@
 import type { E2EConfig } from 'e2e';
 import { surfaceOf, web } from '@e2e-dev/web';
 import { qaArmyAgent, qaArmyArbiterAgent, qaArmyFastAgent } from './lib/agent.ts';
+import { guardedChromium } from './lib/guarded-chromium.ts';
 import { setActiveWebSurface } from './lib/live-frame-capture.ts';
 import { qaArmyLiveSubstepReporter } from './lib/live-substeps-reporter.ts';
 import { viewportFromJobEnv } from './lib/run-job-viewport.ts';
@@ -28,7 +29,11 @@ const cdpEndpoint = rawCdpEndpoint && /^(?:wss?|https?):\/\//.test(rawCdpEndpoin
 // `LocalChromiumSessionManager` already applies preview bypass headers on the persistent context).
 const stepSliceMode = process.env.QAARMY_STEP_SLICE === '1' && Boolean(cdpEndpoint);
 
+// A hosted worker sends its local browser through a proxy that lets it reach public addresses only.
+const proxyServer = cdpEndpoint ? undefined : process.env.QAARMY_PROXY_SERVER;
+
 const webOptions = {
+  ...(proxyServer ? { browser: guardedChromium(proxyServer) } : {}),
   ...(cdpEndpoint
     ? {
         connect: {
