@@ -77,6 +77,55 @@ test('compileExploreTests strips snapshot node refs and ignores unverified prose
   }
 });
 
+test('compileExploreTests deduplicates consecutive identical ACT steps and avoids generic renders-cleanly fallback', () => {
+  const artifacts = compileExploreTests({
+    targetUrl: 'https://acme.example.test/',
+    result: {
+      ended: 'finished',
+      summary: 'Explored pricing and docs',
+      stepsCompleted: 4,
+      screensPlaced: 2,
+      newScreens: 2,
+      observedSteps: [
+        {
+          title: 'Open /pricing',
+          instruction: 'Open /pricing',
+          status: 'PASSED',
+          fromUrl: 'https://acme.example.test/',
+          observedUrl: 'https://acme.example.test/pricing',
+          changed: true,
+        },
+        {
+          title: 'Click annual billing',
+          instruction: 'Click  Annual Billing',
+          status: 'PASSED',
+          fromUrl: 'https://acme.example.test/pricing',
+          observedUrl: 'https://acme.example.test/pricing',
+          changed: true,
+        },
+        {
+          title: 'Click annual billing again',
+          instruction: '  click annual   billing ',
+          status: 'PASSED',
+          fromUrl: 'https://acme.example.test/pricing',
+          observedUrl: 'https://acme.example.test/pricing',
+          changed: true,
+        },
+      ],
+      findings: [],
+    },
+  });
+
+  assert.equal(artifacts.tests.length, 1);
+  const compiled = artifacts.tests[0]!;
+  const actInstructions = compiled.steps.filter((s) => s.type === 'act').map((s) => s.instruction);
+  assert.deepEqual(actInstructions, ['Open /pricing', 'Click Annual Billing']);
+  const assertStep = compiled.steps.find((s) => s.type === 'assert');
+  assert.ok(assertStep);
+  assert.doesNotMatch(assertStep.instruction, /renders and completes/i);
+  assert.match(assertStep.instruction, /^Verify \/pricing displays /);
+});
+
 test('canEscalateBlockedWebRunToMidscene allows only non-mutating BLOCKED e2e web runs', () => {
   assert.equal(canEscalateBlockedWebRunToMidscene(baseWebJob(), 'real', verdict('BLOCKED')), true);
   assert.equal(canEscalateBlockedWebRunToMidscene(baseWebJob(), 'real', verdict('FAILED')), false);
