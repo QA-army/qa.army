@@ -53,6 +53,62 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/** Max in-flight per-step PNG uploads for one MidsceneDeviceEngine run. */
+export const MIDSCENE_STEP_PNG_PUT_CONCURRENCY = 4;
+
+/**
+ * Starts evidence puts without waiting for each one, capped so a long Test cannot open
+ * unbounded uploads. Rejections are retained for `flush()`; the settlement handler keeps a
+ * late failure from becoming an unhandled rejection before `steps.json` is written.
+ */
+class BoundedEvidencePutQueue {
+  readonly #limit: number;
+  #active = 0;
+  readonly #waiters: Array<() => void> = [];
+  readonly #pending: Promise<void>[] = [];
+  #failure: unknown;
+
+  constructor(limit: number) {
+    this.#limit = Math.max(1, Math.floor(limit));
+  }
+
+  enqueue(task: () => Promise<unknown>): void {
+    const started = this.#run(task);
+    this.#pending.push(
+      started.then(
+        () => undefined,
+        (err: unknown) => {
+          this.#failure ??= err;
+        },
+      ),
+    );
+  }
+
+  async #run(task: () => Promise<unknown>): Promise<void> {
+    while (this.#active >= this.#limit) {
+      await new Promise<void>((resolve) => {
+        this.#waiters.push(resolve);
+      });
+    }
+    this.#active += 1;
+    try {
+      await task();
+    } finally {
+      this.#active -= 1;
+      this.#waiters.shift()?.();
+    }
+  }
+
+  throwIfFailed(): void {
+    if (this.#failure !== undefined) throw this.#failure;
+  }
+
+  async flush(): Promise<void> {
+    await Promise.all(this.#pending);
+    this.throwIfFailed();
+  }
+}
+
 export interface MidsceneAgentLike {
   aiAct(prompt: string, opt?: { abortSignal?: AbortSignal }): Promise<unknown>;
   aiAssert(assertion: string, msg?: string, opt?: unknown): Promise<unknown>;
@@ -411,6 +467,10 @@ export class MidsceneDeviceEngine implements Engine {
     let activityPublisher: { stop(): Promise<void> } | undefined;
     let modelCalls = 0;
     const stepPngBuffers: Buffer[] = [];
+    const stepPngPuts = new BoundedEvidencePutQueue(MIDSCENE_STEP_PNG_PUT_CONCURRENCY);
+    const queueStepPngPut = (name: string, bytes: Buffer) => {
+      stepPngPuts.enqueue(() => this.#o.evidence.put(job.teamId, job.runId, name, bytes, { mediaType: 'image/png' }));
+    };
     const storedSteps: StoredStep[] = [];
     let haltedFailure: string | null = null;
     let haltedVerdict: 'FAILED' | 'BLOCKED' = 'FAILED';
@@ -653,6 +713,7 @@ export class MidsceneDeviceEngine implements Engine {
         }
 
         context.signal.throwIfAborted();
+        stepPngPuts.throwIfFailed();
         context.onProgress?.(`Midscene step ${position}/${plannedSteps.length}: ${title.slice(0, 80)}`);
         const startedAtMs = Date.now();
         let status: StepStatus = 'PASSED';
@@ -678,7 +739,7 @@ export class MidsceneDeviceEngine implements Engine {
             const rawShot = await page.screenshot({ type: 'png' });
             stepPngBuffers.push(rawShot);
             screenshotName = `step-${position}-1.png`;
-            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            queueStepPngPut(screenshotName, rawShot);
             evidenceNames.push(screenshotName);
             summary = 'Signed in with managed Test Account.';
           } else if (step.type === 'screenshot') {
@@ -689,7 +750,7 @@ export class MidsceneDeviceEngine implements Engine {
             const rawShot = await page.screenshot({ type: 'png' });
             stepPngBuffers.push(rawShot);
             screenshotName = `step-${position}-1.png`;
-            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            queueStepPngPut(screenshotName, rawShot);
             evidenceNames.push(screenshotName);
             summary = title || 'Captured screenshot.';
           } else if (step.type === 'files') {
@@ -711,7 +772,7 @@ export class MidsceneDeviceEngine implements Engine {
             const rawShot = await page.screenshot({ type: 'png' });
             stepPngBuffers.push(rawShot);
             screenshotName = `step-${position}-1.png`;
-            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            queueStepPngPut(screenshotName, rawShot);
             evidenceNames.push(screenshotName);
             activities.push({
               kind: 'action',
@@ -730,7 +791,7 @@ export class MidsceneDeviceEngine implements Engine {
             const rawShot = await page.screenshot({ type: 'png' });
             stepPngBuffers.push(rawShot);
             screenshotName = `step-${position}-judged.png`;
-            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            queueStepPngPut(screenshotName, rawShot);
             evidenceNames.push(screenshotName);
 
             modelCalls++;
@@ -788,7 +849,7 @@ export class MidsceneDeviceEngine implements Engine {
             const rawShot = await page.screenshot({ type: 'png' });
             stepPngBuffers.push(rawShot);
             screenshotName = `step-${position}-1.png`;
-            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            queueStepPngPut(screenshotName, rawShot);
             evidenceNames.push(screenshotName);
             activities.push({
               kind: 'action',
@@ -809,7 +870,7 @@ export class MidsceneDeviceEngine implements Engine {
           if (failShot) {
             stepPngBuffers.push(failShot);
             failureScreenshotName = `step-${position}-error-1.png`;
-            await this.#o.evidence.put(job.teamId, job.runId, failureScreenshotName, failShot, { mediaType: 'image/png' });
+            queueStepPngPut(failureScreenshotName, failShot);
             evidenceNames.push(failureScreenshotName);
             screenshotName ??= failureScreenshotName;
           }
@@ -874,6 +935,8 @@ export class MidsceneDeviceEngine implements Engine {
         verdict: true,
       };
       const stepsBytes = new TextEncoder().encode(JSON.stringify(stepsDoc));
+      // Step PNGs named in steps.json must already be stored; a failed put still fails the Run.
+      await stepPngPuts.flush();
       const teardownResults = await Promise.allSettled([
         !disableVideo ? this.#persistReplay(job, attemptDir, videoDir, stepPngBuffers, context) : Promise.resolve(),
         uploadDebuggerLogs(),
@@ -901,6 +964,7 @@ export class MidsceneDeviceEngine implements Engine {
       };
       return { output, stepResults };
     } finally {
+      await stepPngPuts.flush().catch(() => {});
       await Promise.all([livePublisher?.stop().catch(() => {}), activityPublisher?.stop()]);
       await uploadDebuggerLogs().catch(() => {});
       await Promise.resolve(agent?.destroy()).catch(() => {});
@@ -1468,7 +1532,30 @@ export class MidsceneStepRunner implements StepRunnerPort {
             liveActivity: 'observe',
             extra: { expectation: scrubText(title, secrets) },
           });
-          screenshotKey = await captureEvidence('judged');
+          const judgedShot = await page.screenshot({ type: 'png' }).catch(() => null);
+          const judgedKey = judgedShot ? `step-${stepOrdinal}-a${attempt}-judged.png` : undefined;
+          if (judgedShot) this.#o.recordFallbackFrame?.(session.sessionId, judgedShot);
+          const judgedUpload = (async (): Promise<string | undefined> => {
+            if (!judgedShot || !judgedKey) return undefined;
+            try {
+              await this.#o.evidence.put(job.teamId, job.runId, judgedKey, judgedShot, { mediaType: 'image/png' });
+              return judgedKey;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              // Synthetic DiscoveryRunWorkflow explore turns may run without a prcheck_run_records owner row.
+              if (/PR check evidence owner not found/i.test(msg)) return undefined;
+              throw err;
+            }
+          })();
+          const judgedUploadSettled = judgedUpload.then(
+            (key) => ({ ok: true as const, key }),
+            (err: unknown) => ({ ok: false as const, err }),
+          );
+          const settleJudgedUpload = async (): Promise<void> => {
+            const uploaded = await judgedUploadSettled;
+            if (!uploaded.ok) throw uploaded.err;
+            screenshotKey = uploaded.key;
+          };
           const callStart = this.#now();
           modelCalls += 1;
           let matched = false;
@@ -1486,12 +1573,14 @@ export class MidsceneStepRunner implements StepRunnerPort {
               judgeReason = meta.reasoning ?? 'Assertion verified visually by Midscene.';
             }
           } catch (assertErr) {
+            await settleJudgedUpload();
             if (signal?.aborted) throw assertErr;
             const rawMsg = assertErr instanceof Error ? assertErr.message : String(assertErr);
             if (isMidsceneInfraError(rawMsg)) throw assertErr;
             matched = false;
             judgeReason = scrubText(rawMsg, secrets);
           }
+          await settleJudgedUpload();
 
           status = matched ? 'PASSED' : 'FAILED';
           if (!matched) {

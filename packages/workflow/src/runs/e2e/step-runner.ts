@@ -1051,29 +1051,37 @@ export class E2eStepRunner implements StepRunnerPort {
     await eventChain;
 
     let screenshotKey: string | undefined;
-    if (livePage && typeof livePage.screenshot === 'function') {
+    const liveScreenshotPut = (async (): Promise<string | undefined> => {
+      if (!livePage || typeof livePage.screenshot !== 'function') return undefined;
       const shotBytes = await livePage.screenshot({ type: 'png' }).catch(() => null);
-      if (shotBytes && shotBytes.byteLength > 0) {
-        this.#o.recordFallbackFrame?.(session.sessionId, shotBytes);
-        const key = `step-${stepOrdinal}-a${attempt}.png`;
-        await this.#o.evidence.put(job.teamId, job.runId, key, shotBytes, { mediaType: 'image/png' }).then(() => {
-          screenshotKey = key;
-        }).catch(() => {
-          screenshotKey = undefined;
-        });
+      if (!shotBytes || shotBytes.byteLength === 0) return undefined;
+      this.#o.recordFallbackFrame?.(session.sessionId, shotBytes);
+      const key = `step-${stepOrdinal}-a${attempt}.png`;
+      try {
+        await this.#o.evidence.put(job.teamId, job.runId, key, shotBytes, { mediaType: 'image/png' });
+        return key;
+      } catch {
+        return undefined;
       }
-    }
-
+    })();
     // A check decided on a screen from earlier in the Run, or further down the page, shows that screen.
-    if (response.decidedOn && JUDGED_FRAME_RE.test(response.decidedOn)) {
+    const judgedFramePut = (async (): Promise<string | undefined> => {
+      if (!(response.decidedOn && JUDGED_FRAME_RE.test(response.decidedOn))) return undefined;
       const frame = await jpegToPng(join(entry.outDir, response.decidedOn));
+      if (!frame) return undefined;
       const key = `step-${stepOrdinal}-a${attempt}-judged.png`;
-      if (frame) {
-        await this.#o.evidence.put(job.teamId, job.runId, key, frame, { mediaType: 'image/png' }).then(() => {
-          screenshotKey = key;
-        }).catch(() => {});
+      try {
+        await this.#o.evidence.put(job.teamId, job.runId, key, frame, { mediaType: 'image/png' });
+        return key;
+      } catch {
+        return undefined;
       }
-    }
+    })();
+    const [liveSettled, judgedSettled] = await Promise.allSettled([liveScreenshotPut, judgedFramePut]);
+    if (liveSettled.status === 'rejected') throw liveSettled.reason;
+    if (judgedSettled.status === 'rejected') throw judgedSettled.reason;
+    screenshotKey = liveSettled.value;
+    if (judgedSettled.value) screenshotKey = judgedSettled.value;
 
     const observedUrl = (response.observedUrl ?? (typeof livePage?.url === 'function' ? livePage.url() : undefined)) || undefined;
     let status: StepAttemptStatus = 'PASSED';
