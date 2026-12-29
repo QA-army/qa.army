@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Which hosts the page that a browser shows now could not reach. The address guard's proxy sees hosts only. The browser
 // knows which page asked, and whether it asked for the page itself or for something on it.
-import { renameSync, writeFileSync } from 'node:fs';
+import { renameSync, truncateSync, writeFileSync } from 'node:fs';
 import type { BrowserContext, Page } from '@qa-army/runner/midscene';
 
 type Request = Parameters<Parameters<BrowserContext['route']>[1]>[1];
@@ -109,12 +109,22 @@ export function watchPageRequests(context: BrowserContext, onChange: () => void 
   };
 }
 
-/** Keeps a file up to date with what the browser's page could not reach, for a worker that does not hold the browser. */
+/**
+ * Keeps a file up to date with what the browser's page could not reach, for a worker that does not hold the browser.
+ * It never throws: browser events call it, and an error there would stop the whole process.
+ */
 export function notePageRequests(context: BrowserContext, file: string): void {
   const note = () => {
-    // Renamed into place: the browser's process can be stopped at any moment.
-    writeFileSync(`${file}.part`, JSON.stringify(requests.current()));
-    renameSync(`${file}.part`, file);
+    try {
+      // Renamed into place: the browser's process can be stopped at any moment.
+      writeFileSync(`${file}.part`, JSON.stringify(requests.current()));
+      renameSync(`${file}.part`, file);
+    } catch {
+      // An older note would be wrong now. An empty one reads as "not known", the same as none.
+      try {
+        truncateSync(file);
+      } catch {}
+    }
   };
   const requests = watchPageRequests(context, note);
   note();

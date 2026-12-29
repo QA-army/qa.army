@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { connect, createServer as createTcpServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { acquireBrowser } from "@qa-army/runner/local-chromium";
 import { startEgressGuard } from "@qa-army/runner/egress-guard";
 import { Connection, WorkflowClient } from "@temporalio/client";
@@ -84,6 +84,7 @@ const pages = {
   "/held": () => cart("$42.00"),
   // A bug of the site on a page that also calls the visitor's own machine.
   "/calls-loopback": () => cart("$0.00", `<p id="clock"></p><script>fetch("http://${loopback}/agent").catch(() => {}); fetch("http://localhost:${internal.port}/agent").catch(() => {}); new WebSocket("ws://${loopback}/live"); setInterval(() => { clock.textContent = Date.now() }, 50)</script>`),
+  "/calls-unspecified": () => cart("$0.00", `<p id="clock"></p><script>for (const host of ["0.0.0.0", "[::]"]) { fetch("http://" + host + ":${internal.port}/agent").catch(() => {}); new WebSocket("ws://" + host + ":${internal.port}/live") } setInterval(() => { clock.textContent = Date.now() }, 50)</script>`),
   "/needs": () => cart("$0.00", `<script>fetch("http://${inside}/total").then(() => { total.textContent = "Total $42.00" })</script>`),
 };
 const site = createServer(async (req, res) => {
@@ -204,6 +205,7 @@ try {
     check(broken.status === "FAILED", `a bug of the site is still a bug (got ${broken.status}: ${broken.why})`);
     isBug(await run("/broken", { shows: "$0.00", before: ["/parts"] }), "a refused call on one page does not hide a bug on the next page");
     isBug(await run("/calls-loopback", { shows: "$0.00" }), "a page that calls loopback, which fails for every visitor, does not hide its own bug");
+    isBug(await run("/calls-unspecified", { shows: "$0.00" }), "nor does a page that calls 0.0.0.0 and [::], which reach the same machine");
     await attaches(run, "a file that a Test attaches");
     const [odd, beside] = await Promise.all([run("/malformed"), run("/held")]);
     check(asked.size === Object.keys(replies).length && odd.status === "PASSED" && beside.status === "PASSED", `replies that are not proper HTTP leave their Run and the one beside it alone (${asked.size} replies, got ${odd.status} and ${beside.status}: ${odd.why} ${beside.why})`);
@@ -242,10 +244,15 @@ try {
   });
 
   // The Midscene runner, which starts its own Chromium. Its agent is a stand-in that only opens the page.
-  for (const [path, passes] of [["/cart", true], ["/moved", false]]) {
+  // Its browser's note of what the page could not reach fails to write in two ways: with no note left, and with an old one.
+  const noteFails = {
+    "with the note's folder gone": (file) => rm(dirname(file), { recursive: true }),
+    "with an old note that cannot be replaced": (file) => mkdir(`${file}.part`),
+  };
+  for (const [path, passes, note = ""] of [["/cart", true], ["/moved", false], ...Object.keys(noteFails).map((one) => ["/moved", false, one])]) {
     const guards = new RunAddressGuards(sitePublic.allowRunAddress);
     const evidence = new MemoryEvidenceStore();
-    const runId = `midscene-${path.slice(1)}`;
+    const runId = `midscene-${path.slice(1)}${note.replace(/\W/g, "-")}`;
     const engine = guards.wrap(new MidsceneDeviceEngine({
       farm: {
         name: "local", async preflight() {}, async collect() {}, async sweep() {}, scrubEnv: (env) => env,
@@ -253,7 +260,7 @@ try {
       },
       evidence, workDir: join(state, runId), env: { ANTHROPIC_API_KEY: "loopback", GEMINI_API_KEY: "loopback" },
       createAgent: (page) => ({
-        aiAct: async () => { const response = await page.goto(`${origin}${path}`); if (!response.ok()) throw new Error("The cart did not open"); },
+        aiAct: async () => { await noteFails[note]?.((await guards.env(runId)).QAARMY_UNREACHED_FILE); const response = await page.goto(`${origin}${path}`); if (!response.ok()) throw new Error("The cart did not open"); },
         aiAssert: async () => {}, aiBoolean: async () => true, destroy: async () => {},
       }),
     }));
@@ -264,7 +271,7 @@ try {
       { signal: new AbortController().signal, attempt: 1, onProgress() {}, heartbeat() {}, async onStepResult() {}, async record() {} },
     );
     check(passes ? output.result === "PASS" : output.result === "BLOCKED" && output.issues.length === 0 && output.description.includes(insideHost) && reached === before,
-      `Midscene runner: ${passes ? "an ordinary page passes" : "a redirect to a private address is blocked by name and never connects"} (got ${output.result}, ${reached - before} connection(s): ${output.description})`);
+      `Midscene runner: ${passes ? "an ordinary page passes" : "a redirect to a private address is blocked by name and never connects"}${note && `, ${note}`} (got ${output.result}, ${reached - before} connection(s): ${output.description})`);
   }
 
   // A name that is public when first asked and private from then on.

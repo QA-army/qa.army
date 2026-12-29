@@ -37,6 +37,10 @@ const loopback = new BlockList();
 loopback.addSubnet('127.0.0.0', 8, 'ipv4');
 loopback.addAddress('::1', 'ipv6');
 loopback.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
+// The unspecified address: a connection to it reaches the same machine.
+loopback.addAddress('0.0.0.0', 'ipv4');
+loopback.addAddress('::', 'ipv6');
+loopback.addAddress('::ffff:0.0.0.0', 'ipv6');
 const isLoopback = (address: string) => loopback.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4');
 
 /** Why a step was stopped: its page itself was sent to these refused hosts. */
@@ -52,8 +56,8 @@ class PageRefused extends Error {
 export interface RunAddressGuard {
   /** The proxy the browser must be launched with. */
   readonly proxyServer: string;
-  /** Refused hosts that can explain why the page does not work, out of those it could not reach. */
-  explains(unreached: readonly UnreachedHost[]): string[];
+  /** Refused hosts that can explain why the page does not work, out of those it could not reach. All of them when that is not known. */
+  explains(unreached?: readonly UnreachedHost[]): string[];
   /** The same for the page that a watched browser shows now. */
   refusedNow(): string[];
   watch(context: BrowserContext): void;
@@ -80,7 +84,7 @@ export async function startRunAddressGuard(runId: string, allowAddress: AllowAdd
   });
   // Something on a page that calls the visitor's own machine fails for every visitor, so it excuses nothing.
   const counts = ({ host, page }: UnreachedHost) => refused.has(host) && (page || !refused.get(host)!.loopback);
-  const explains = (unreached: readonly UnreachedHost[]) => [...new Set(unreached.filter(counts).map(({ host }) => host))];
+  const explains = (unreached?: readonly UnreachedHost[]) => (unreached ? [...new Set(unreached.filter(counts).map(({ host }) => host))] : [...refused.keys()]);
   return {
     proxyServer: proxy.url,
     explains,
@@ -193,7 +197,7 @@ export class RunAddressGuards {
     const run = await this.#open.get(runId);
     this.#open.delete(runId);
     if (!run) return [];
-    const unreached = JSON.parse(await readFile(run.env.QAARMY_UNREACHED_FILE!, 'utf8').catch(() => '[]')) as UnreachedHost[];
+    const unreached = await readFile(run.env.QAARMY_UNREACHED_FILE!, 'utf8').then((note) => JSON.parse(note) as UnreachedHost[]).catch(() => undefined);
     await run.guard.close();
     await rm(run.dir, { recursive: true, force: true });
     return run.guard.explains(unreached);
