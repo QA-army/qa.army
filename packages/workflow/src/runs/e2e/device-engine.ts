@@ -571,7 +571,15 @@ export class E2eDeviceEngine implements Engine {
         modelPreflight({
           mobileDir: mobile,
           // No session env yet: nothing is prepared, and doctor skips the device check for a device provider.
-          env: { ...withModelTier(this.#o.farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId), E2E_OUTPUT: outDir },
+          env: {
+            ...withModelTier(this.#o.farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId, {
+              ...(job.modelTier ? { explicitTier: job.modelTier } : {}),
+              ...(job.targetUrl ? { targetUrl: job.targetUrl } : {}),
+              ...(job.agentModel ? { agentModel: job.agentModel } : {}),
+              ...(job.agentEffort ? { agentEffort: job.agentEffort } : {}),
+            }),
+            E2E_OUTPUT: outDir,
+          },
           signal: context.signal,
           timeoutMs: this.#o.preflightMs ?? 60_000,
           graceMs: this.#o.graceMs ?? DEFAULT_GRACE_MS,
@@ -841,7 +849,12 @@ export class E2eDeviceEngine implements Engine {
         exit = await (this.#o.spawn ?? spawnRunner)('npx', args, {
           cwd: mobile,
           env: {
-            ...withModelTier(farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId),
+            ...withModelTier(farm.scrubEnv({ ...process.env, ...this.#o.env }), job.teamId, {
+              ...(job.modelTier ? { explicitTier: job.modelTier } : {}),
+              ...(job.targetUrl ? { targetUrl: job.targetUrl } : {}),
+              ...(job.agentModel ? { agentModel: job.agentModel } : {}),
+              ...(job.agentEffort ? { agentEffort: job.agentEffort } : {}),
+            }),
             // e2e records each attempt, unless the farm's phones record themselves and its session env says 'off', or ENTIRE_ATTEMPT_NO_VIDEO applies.
             QAARMY_VIDEO: disableVideo ? 'off' : 'on',
             ...session.env,
