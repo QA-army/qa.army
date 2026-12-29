@@ -747,7 +747,7 @@ test('e2e.config.ts wires connect.cdpEndpoint alongside Vercel bypass headers an
   const remote = loadCfg({ QAARMY_CDP_ENDPOINT: 'wss://hb.example/cdp/123?token=secret_cdp_tok', QAARMY_APP_IDENTITY: 'ws/prj' });
   assert.equal(remote.appIdentity, 'ws/prj');
   assert.equal(remote.targetEngineName, 'web');
-  assert.deepEqual(remote.agents, ['default', 'fast']);
+  assert.deepEqual(remote.agents, ['default', 'fast', 'arbiter']);
   assert.equal(remote.secrets['qaarmy-cdp-endpoint'], 'wss://hb.example/cdp/123?token=secret_cdp_tok');
   assert.equal(remote.secrets['qaarmy-vercel-bypass'], VALID_BYPASS);
   assert.equal(remote.video, null, 'Remote CDP sessions must skip Playwright recordVideo to avoid CLEANUP_TIMEOUT');
@@ -970,9 +970,15 @@ writeFileSync(out, ftyp);
     assert.deepEqual(recorded.args.slice(0, concatIdx), ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0']);
     assert.deepEqual(recorded.args.slice(concatIdx + 2, -1), [
       '-vf',
-      'pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=2',
+      'fps=2,format=yuv420p',
       '-c:v',
       'libx264',
+      '-preset',
+      'ultrafast',
+      '-crf',
+      '28',
+      '-threads',
+      '2',
       '-pix_fmt',
       'yuv420p',
       '-movflags',
