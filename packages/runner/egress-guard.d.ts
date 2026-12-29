@@ -8,5 +8,5 @@ export interface EgressGuard {
 export function startEgressGuard(options: {
   readonly allowAddress: (address: string) => boolean;
   readonly resolve?: (host: string) => Promise<readonly string[]>;
-  readonly onRefused?: (host: string) => void;
+  readonly onRefused?: (host: string, addresses: readonly string[]) => void;
 }): Promise<EgressGuard>;
