@@ -39,6 +39,7 @@ import {
 import { webViewportEnv } from '../web-viewport.ts';
 import type { E2eCachePort, TestUser } from './device-engine.ts';
 import { LIVE_SUBSTEP_PREFIX, parseLiveSubstepLine, type ExploreSubstepEvent } from './explore-engine.ts';
+import { SIGN_IN_ORIGINS_ENV } from '../sign-in-scope.ts';
 import { classifyModelInfrastructureError } from './model-errors.ts';
 import { classify, isRunnerTimeout, parseReport, type Report, type ReportError, type ReportStep } from './report.ts';
 import { emailPatterns, scrubText, secretPatterns } from './substeps.ts';
@@ -789,6 +790,7 @@ export class E2eStepRunner implements StepRunnerPort {
             ? {
                 QAARMY_USER_EMAIL: params.user.email,
                 QAARMY_USER_PASSWORD: params.user.password,
+                [SIGN_IN_ORIGINS_ENV]: JSON.stringify(params.user.origins ?? []),
                 ...(params.user.otp ? { QAARMY_USER_OTP: params.user.otp } : {}),
               }
             : {}),
@@ -1391,6 +1393,7 @@ export class E2eStepRunner implements StepRunnerPort {
             ? {
                 QAARMY_USER_EMAIL: user.email,
                 QAARMY_USER_PASSWORD: user.password,
+                [SIGN_IN_ORIGINS_ENV]: JSON.stringify(user.origins ?? []),
                 ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}),
               }
             : {}),

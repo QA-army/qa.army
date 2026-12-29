@@ -14,6 +14,7 @@ import { previewBuild } from '../../devices/local-chromium/farm.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunJob } from '../engine.ts';
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
+import { SignInSiteError, signInSites, withSavedPassword } from '../sign-in-scope.ts';
 import { liveViewHiddenFor, resolveEffectiveCapturePolicy } from '../e2e/device-engine.ts';
 import { pushNewest, startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startPageLiveFramePublisher } from '../live-frame.ts';
@@ -65,7 +66,7 @@ export interface MidsceneDeviceEngineOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly backend?: string;
   readonly ffmpeg?: string;
-  readonly user?: (ref: string) => { email: string; password: string; otp?: string } | undefined | Promise<{ email: string; password: string; otp?: string } | undefined>;
+  readonly user?: (ref: string) => { email: string; password: string; otp?: string; origins?: readonly string[] } | undefined | Promise<{ email: string; password: string; otp?: string; origins?: readonly string[] } | undefined>;
   readonly needsUser?: ((job: RunJob) => boolean) | boolean;
   readonly createAgent?: (page: Page, modelConfig: Record<string, string>) => MidsceneAgentLike;
   readonly launcher?: Pick<typeof chromium, 'launch' | 'connectOverCDP'>;
@@ -653,10 +654,10 @@ export class MidsceneDeviceEngine implements Engine {
             }
             if (!user) throw new EngineError('TEST_USER_UNAVAILABLE', 'Missing credentials for login step', { stage: 'execute' });
             modelCalls++;
-            await agent.aiAct(
-              `Sign in using email "${user.email}" and password "${user.password}". Click Sign in / Log in / Continue when filled.`,
+            await withSavedPassword(page, user.password, signInSites(job.targetUrl, user.origins), (password) => agent!.aiAct(
+              `Sign in using email "${user.email}" and password "${password}". Click Sign in / Log in / Continue when filled.`,
               { abortSignal: context.signal },
-            );
+          ));
             await waitAfterNav(page);
             const rawShot = await page.screenshot({ type: 'png' });
             stepPngBuffers.push(rawShot);
@@ -1363,10 +1364,10 @@ export class MidsceneStepRunner implements StepRunnerPort {
           });
           const callStart = this.#now();
           modelCalls += 1;
-          const callRes = await agent.aiAct(
-            `Sign in using email "${user.email}" and password "${user.password}". Click Sign in / Log in / Continue when filled.`,
+          const callRes = await withSavedPassword(page, user.password, signInSites(job.targetUrl, user.origins), (password) => agent!.aiAct(
+            `Sign in using email "${user.email}" and password "${password}". Click Sign in / Log in / Continue when filled.`,
             { abortSignal: signal },
-          );
+          ));
           await waitAfterNav(page);
           const meta = extractMidsceneCallMeta(callRes, secrets);
           screenshotKey = await captureEvidence('ok');
@@ -1547,7 +1548,7 @@ export class MidsceneStepRunner implements StepRunnerPort {
             retryable: true,
           });
         }
-        failureCode = classifyMidsceneFailureCode(step, scrubbedReason);
+        failureCode = stepErr instanceof SignInSiteError ? stepErr.code : classifyMidsceneFailureCode(step, scrubbedReason);
         status = failureCode === 'ASSERTION_FAILED' ? 'FAILED' : 'BLOCKED';
         reason = scrubbedReason;
         await emitSubstep({

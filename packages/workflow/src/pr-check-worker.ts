@@ -5,13 +5,15 @@
 //   TEMPORAL_ADDRESS         default 127.0.0.1:7233; TEMPORAL_NAMESPACE default "default"
 //   QA_ARMY_DB               the reference SQLite store (default .qaarmy/runs.db)
 //   QA_ARMY_EVIDENCE_DIR     local evidence (default .qaarmy/evidence)
-//   QA_ARMY_TEST_USERS       the Test Account pool, {"users":[{"email","password","otp"?,"label"?}]}, or
+//   QA_ARMY_TEST_USERS       the Test Account pool, {"users":[{"email","password","otp"?,"label"?,"origins"?}]}, or
 //   QA_ARMY_USER_EMAIL, QA_ARMY_USER_PASSWORD (QA_ARMY_USER_OTP) one shared Test Account: the reference
 //                            TestUserPool (qa-army/users.ts). Each run leases one account exclusively for the
 //                            whole run and the workflow's finally releases it (success, failure, cancel).
 //                            The credentials stay in this process: the lease is a reference, and only the
 //                            e2e child gets the values, as env (QAARMY_USER_*) and an e2e secret. Unset: no
-//                            pool, and a login step is refused.
+//                            pool, and a login step is refused. The password and the code are entered only on
+//                            the Run's own site, the account's login sites (origins, a list, or QA_ARMY_USER_ORIGINS,
+//                            comma-separated) and https sites on the Run's own registered domain. List every other address where people sign in, exactly.
 //
 // Hosted (HOSTED=1): no local default at all. Every port comes from the module QA_ARMY_PORTS_MODULE
 // names, whose `createPorts(env)` returns { store, evidence, admitPrCheckRun, resolvePrTarget,
