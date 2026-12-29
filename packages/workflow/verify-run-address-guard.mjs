@@ -37,7 +37,8 @@ const seen = { bypass: false, uploaded: 0 };
 const cart = (total, extra = "") => `<!doctype html><title>Cart</title><h1>Cart</h1><p id="total">Total ${total}</p>${extra}`;
 const pages = {
   "/cart": () => cart("$42.00", `<script>fetch("/upload", { method: "POST", body: new Uint8Array(3000000) })</script>`),
-  "/broken": () => cart("$0.00"),
+  // The clock keeps the recordings of a failure and its rerun apart.
+  "/broken": () => cart("$0.00", `<p id="clock"></p><script>setInterval(() => { clock.textContent = Date.now() }, 50)</script>`),
   // A frame, an image, a script, a request and a WebSocket, none of which the check needs.
   "/parts": () => cart("$42.00", `<iframe src="http://${inside}/frame"></iframe><img src="http://${inside}/pixel"><script src="http://${inside}/tag.js"></script>
     <script>fetch("http://${inside}/data").catch(() => {}); new WebSocket("ws://${inside}/live")</script>`),

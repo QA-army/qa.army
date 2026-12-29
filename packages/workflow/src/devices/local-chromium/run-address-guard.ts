@@ -8,23 +8,25 @@ import type { BrowserContext } from '@qa-army/runner/midscene';
 import { EngineError, type Engine, type EngineContext, type EngineResult, type RunJob } from '../../runs/engine.ts';
 import type { StepAttemptInput, StepAttemptSummary, StepRunEventV2, StepRunnerContext, StepRunnerPort } from '../../runs/session-handle.ts';
 
-const notPublic = new BlockList();
+// Two lists: one BlockList matches an IPv4 address against its IPv6 subnets as well.
+const notPublicV4 = new BlockList();
+const notPublicV6 = new BlockList();
 for (const [network, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
   ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
   ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
-] as const) notPublic.addSubnet(network, prefix, 'ipv4');
+] as const) notPublicV4.addSubnet(network, prefix, 'ipv4');
 // Public IPv6 is 2000::/3 without its special blocks. The rest holds loopback, link-local, unique local, multicast
 // and the forms that wrap an IPv4 address.
 for (const [network, prefix] of [
   ['::', 3], ['4000::', 2], ['8000::', 1], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20],
-] as const) notPublic.addSubnet(network, prefix, 'ipv6');
+] as const) notPublicV6.addSubnet(network, prefix, 'ipv6');
 
 /** Whether an IP address is on the public internet. */
 export function isPublicAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 0 || address.includes('%')) return false;
-  return !notPublic.check(address, family === 4 ? 'ipv4' : 'ipv6');
+  return family === 4 ? !notPublicV4.check(address, 'ipv4') : !notPublicV6.check(address, 'ipv6');
 }
 
 type Request = Parameters<Parameters<BrowserContext['route']>[1]>[1];
