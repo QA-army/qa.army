@@ -8,6 +8,7 @@
 // including mid-run `e2e -> Midscene` handoffs — so `ReplayBar.svelte` keeps one unbroken `replayOffsetMs` timeline.
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, hostname, platform } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +74,8 @@ export interface OpenLocalChromiumSessionInput {
 
 export interface FinalizeSessionOptions {
   readonly status?: 'ok' | 'error' | 'cancelled';
+  /** 'after': return once the browser is closed and its slot is free, and save the recording in the background. `disposeAll` waits for it. */
+  readonly recording?: 'before' | 'after';
   readonly signal?: AbortSignal;
 }
 
@@ -150,6 +153,8 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
   readonly #byEndpointRef = new Map<string, ActiveLocalSession>();
   readonly #bySessionId = new Map<string, ActiveLocalSession>();
   readonly #finalizedBySessionId = new Map<string, FinalizedSessionArtifacts>();
+  /** Recordings of closed sessions still being saved, one after the other. */
+  #recordings: Promise<void> = Promise.resolve();
   readonly #now: () => number;
 
   constructor(options: LocalChromiumSessionManagerOptions) {
@@ -453,6 +458,8 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
 
     // Also recover any orphaned on-disk session folders for this runId left behind by a crashed worker.
     const runSessionsDir = join(this.#o.workDir, 'sessions', sessionOrRunId);
+    // A closed session whose recording is still being saved is not an orphan.
+    if (existsSync(runSessionsDir)) await this.recordingsSaved();
     const dirs = await readdir(runSessionsDir).catch(() => [] as string[]);
     const recoverFn = this.#o.recoverBrowser ?? defaultRecoverBrowser;
     const sweepOdrFn = this.#o.sweepAttemptOdr ?? defaultSweepAttemptOdr;
@@ -473,6 +480,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     await Promise.all(
       active.map((entry) => this.finalizeSession(entry.handle, { status: 'cancelled' }).catch(() => {})),
     );
+    await this.recordingsSaved();
   }
 
   /**
@@ -680,6 +688,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     let webmKey: string | undefined;
     let consoleKey: string | undefined;
     let networkKey: string | undefined;
+    let savingLater = false;
     let logsReport: FinalizedSessionArtifacts['logs'];
 
     try {
@@ -704,7 +713,10 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       const receipt = await entry.odrSession.release(options.status ?? 'ok').catch(() => null);
       closureVerified = receipt?.closure?.status === 'verified' && !receipt.error && !receipt.health?.dropped;
 
-      if (!entry.disableVideo) {
+      if (!entry.disableVideo && options.recording === 'after') {
+        this.#saveRecordingLater(entry);
+        savingLater = true;
+      } else if (!entry.disableVideo) {
         const persisted = await this.#persistContinuousVideo(entry, options.signal);
         videoKey = persisted.videoKey;
         webmKey = persisted.webmKey;
@@ -715,7 +727,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       this.#byEndpointRef.delete(handle.endpointRef);
       this.#bySessionId.delete(handle.sessionId);
       await this.#o.evidence.clearLiveView?.(job.teamId, job.runId).catch(() => {});
-      await rm(entry.sessionRoot, { recursive: true, force: true }).catch(() => {});
+      if (!savingLater) await rm(entry.sessionRoot, { recursive: true, force: true }).catch(() => {});
     }
 
     const durationMs = Math.max(0, this.#now() - handle.recordingStartEpochMs);
@@ -734,6 +746,23 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     entry.finalized = finalized;
     this.#finalizedBySessionId.set(handle.sessionId, finalized);
     return finalized;
+  }
+
+  /** Queues the recording of a closed session. One transcode at a time, so it doesn't starve the browsers still running. */
+  #saveRecordingLater(entry: ActiveLocalSession): void {
+    const saving = this.#recordings
+      .then(() => this.#persistContinuousVideo(entry))
+      .then(() => {})
+      .catch((error: unknown) => {
+        console.warn(`qa-army-platform worker: recording of session ${entry.handle.sessionId} was not saved: ${String(error).slice(0, 200)}`);
+      })
+      .then(() => rm(entry.sessionRoot, { recursive: true, force: true }).catch(() => {}));
+    this.#recordings = saving;
+  }
+
+  /** Resolves when every recording queued so far is saved. */
+  async recordingsSaved(): Promise<void> {
+    await this.#recordings;
   }
 
   async #persistContinuousVideo(

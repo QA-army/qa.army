@@ -9,6 +9,8 @@ import type {
   WebPlanStepHandoff,
 } from '../runs/engine.ts';
 import type { RunError } from '../runs/lifecycle.ts';
+import type { ObservedExploreStep } from './discovery-run.ts';
+import type { ExploreProgressState } from './explore-progress.ts';
 
 /** Canonical ADR-005 / ADR-007 two-queue topology (control vs elastic stateless soldier fleet). */
 export const CONTROL_QUEUE = 'qa-army-control';
@@ -207,6 +209,12 @@ export const FIRST_FAILURE_PREFIX = 'first-failure-';
  * `executeExploreStepActivity` with `continueAsNew` every 25 turns).
  */
 export const DISCOVERY_TURN_LOOP_PATCH = 'discovery-turn-loop-v1';
+
+/** The workflow's patch id for refusing an exploration step that already changed nothing (explore-progress.ts). */
+export const DISCOVERY_PROGRESS_PATCH = 'discovery-progress-v1';
+
+/** What one exploration turn may take in the browser, once its runner is up. */
+export const EXPLORE_TURN_TIMEOUT_MS = 18_000;
 
 /** Worker-local sticky task queue for host-owned local Chromium sessions. */
 export function sessionStickyQueue(workerId: string): string {
@@ -417,6 +425,10 @@ export interface ExploreObservationRef {
   readonly screenshotKey?: string;
   readonly domSummaryKey?: string;
   readonly interactiveSummary?: string;
+  /** A hash of what the page offers and says (title, headings, notices, visible controls and their state). Equal before and after an action: it changed nothing. */
+  readonly pageFingerprint?: string;
+  /** Same-origin routes the page links to. */
+  readonly linkRoutes?: readonly string[];
   readonly hasCanvasOrWebGL?: boolean;
   readonly consoleErrorCount?: number;
   readonly networkErrorCount?: number;
@@ -465,4 +477,10 @@ export interface DiscoveryContinuationState {
   readonly findingsArtifactKey?: string;
   readonly blockedOriginCount?: number;
   readonly startedAtEpochMs: number;
+  /** Absent in an exploration that rolled over before these were carried. */
+  readonly lastFailureCode?: StepAttemptFailureCode;
+  readonly progress?: ExploreProgressState;
+  readonly observedSteps?: readonly ObservedExploreStep[];
+  /** The address explored, when the site redirected the given one to its own other form. */
+  readonly settledTargetUrl?: string;
 }

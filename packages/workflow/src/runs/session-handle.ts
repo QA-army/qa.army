@@ -198,6 +198,10 @@ export interface StepRunEventV2 {
 
 export interface StepRunnerContext {
   readonly signal?: AbortSignal;
+  /** The most this step may take once the runner is up. Past it the step is BLOCKED with STEP_TIMEOUT and the session goes on. */
+  readonly timeoutMs?: number;
+  /** false: don't also judge a last act's goal on screen (an exploration turn is not the end of a Test). */
+  readonly checkGoal?: boolean;
   readonly onProgress?: (line: string) => void;
   readonly onEvent?: (event: StepRunEventV2) => void | Promise<void>;
 }

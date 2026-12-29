@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { writeFrame } from './judged.ts';
 import { shownAddress } from './link-targets.ts';
 import { getActiveWebSurface } from './live-frame-capture.ts';
+import { withoutPrivateValues } from './page-fields.ts';
 import type { WaitGate } from './wait-gate.ts';
 
 /** One screen of this Run, as the second look is shown it. */
@@ -62,7 +63,7 @@ export const MAX_EARLIER = 9;
 export const MAX_CURRENT = 9;
 
 /** The page the Run is on, once one is open. */
-function livePage(): Page | undefined {
+export function livePage(): Page | undefined {
   try {
     return getActiveWebSurface()?.page();
   } catch {
@@ -80,7 +81,7 @@ async function hasMoreBelow(): Promise<boolean> {
 }
 
 /** The page's answer, or `otherwise` when it fails or takes too long: a page can hang. */
-async function ask<T>(answer: Promise<T>, otherwise: T): Promise<T> {
+export async function ask<T>(answer: Promise<T>, otherwise: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<T>((resolve) => {
     timer = setTimeout(() => resolve(otherwise), ASK_MS);
@@ -191,7 +192,7 @@ function inWords(notes: readonly Reached[]): string {
 }
 
 /** The Test Account's password and passcode, when the Run has one. */
-const runSecrets = (): string[] => [process.env.QAARMY_USER_PASSWORD, process.env.QAARMY_USER_OTP].filter((s): s is string => !!s && s.length >= 4);
+export const runSecrets = (): string[] => [process.env.QAARMY_USER_PASSWORD, process.env.QAARMY_USER_OTP].filter((s): s is string => !!s && s.length >= 4);
 
 /** Whether the page, or a frame in it, shows one of the Run's secrets in the clear, as after "Show password". */
 async function showsSecret(page: Page): Promise<boolean> {
@@ -547,6 +548,8 @@ export interface Look {
   waitedMs: number;
   /** Where the page's links go (lib/link-targets.ts), for a check about that. */
   links?: unknown;
+  /** What the page's form fields hold (lib/field-values.ts), for a check about them. */
+  fields?: unknown;
 }
 
 /** What the first judge answered. */
@@ -555,12 +558,12 @@ export interface FirstAnswer {
   reason: string;
 }
 
-export function secondLookMessages({ check, first, screens, whole, leftOut, waitedMs, links }: Look): ModelMessage[] {
+export function secondLookMessages({ check, first, screens, whole, leftOut, waitedMs, links, fields }: Look): ModelMessage[] {
   return [
     {
       role: 'user',
       content: [
-        { type: 'text', text: `<check>\n${check}\n</check>\n\nThe first judge, from the first "now" screen alone, ${first.failed ? 'said it fails' : 'could not decide'}: ${first.reason}\n\nThe run waited ${Math.round(waitedMs / 1_000)} seconds for this check to hold before the "now" screens were taken.${waitedMs >= LOADED_MS ? ' A page that is blank after that long is blank, and one that still shows only a loading sign is stuck: neither is loading, so what had to be there is "missing".' : ''}\n\n${screens.length} screens, in order.${leftOut > 0 ? ` ${leftOut} more earlier ${leftOut === 1 ? 'screen is' : 'screens are'} not shown: a claim they could decide is "unknown".` : ''}${whole ? ' The "now" screens cover the whole page.' : ' The page is longer than the "now" screens show.'}${links ? `\n\nWhere the links on the page go now; a claim this list settles names the first "now" screen: ${JSON.stringify(links)}` : ''}` },
+        { type: 'text', text: `<check>\n${check}\n</check>\n\nThe first judge, from the first "now" screen alone, ${first.failed ? 'said it fails' : 'could not decide'}: ${first.reason}\n\nThe run waited ${Math.round(waitedMs / 1_000)} seconds for this check to hold before the "now" screens were taken.${waitedMs >= LOADED_MS ? ' A page that is blank after that long is blank, and one that still shows only a loading sign is stuck: neither is loading, so what had to be there is "missing".' : ''}\n\n${screens.length} screens, in order.${leftOut > 0 ? ` ${leftOut} more earlier ${leftOut === 1 ? 'screen is' : 'screens are'} not shown: a claim they could decide is "unknown".` : ''}${whole ? ' The "now" screens cover the whole page.' : ' The page is longer than the "now" screens show.'}${links ? `\n\nWhere the links on the page go now; a claim this list settles names the first "now" screen: ${JSON.stringify(links)}` : ''}${fields ? `\n\nWhat the form fields on the page hold now; a claim this list settles names the first "now" screen: ${JSON.stringify(fields)}` : ''}` },
         ...screens.flatMap((s, k) => [
           { type: 'text' as const, text: `Screen ${k + 1}, ${s.current ? 'now' : 'earlier'}: ${s.since ? `${s.since.slice(-2_000)}, and unchanged ` : ''}${s.when.slice(0, 1_000)}. Address: ${s.url === null ? 'not known' : shownAddress(s.url, check)}` },
           { type: 'file' as const, data: s.jpeg, mediaType: 'image/jpeg' },
@@ -585,7 +588,8 @@ export async function lookAgain(
     abortSignal: signal,
     maxRetries: 1,
   });
-  return settle(ANSWER.parse(output), look.screens, look.first.failed);
+  const settled = settle(ANSWER.parse(output), look.screens, look.first.failed);
+  return { ...settled, reason: await withoutPrivateValues(settled.reason) };
 }
 
 /** On the verdict: the frame that decided it, relative to E2E_OUTPUT. */
@@ -627,7 +631,7 @@ async function isOnPage(page: Page, o: { model: LanguageModel; check: string; si
  * the wait: null says nothing about it. Every claim has to be shown by the page as it is now, so it counts only while
  * the page still says what it said when it was photographed. What an earlier screen showed is left to the second look.
  */
-export async function earlyLook(o: { model: LanguageModel; context: string; check: string; outDir: string; checkedAt: number; until: number; gate: WaitGate; signal: AbortSignal }): Promise<DecidedOn | null> {
+export async function earlyLook(o: { model: LanguageModel; context: string; check: string; outDir: string; checkedAt: number; until: number; gate: WaitGate; signal: AbortSignal; fields?: () => Promise<{ params: unknown; key: string } | undefined> }): Promise<DecidedOn | null> {
   const { gate, signal } = o;
   const over = new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }));
   const said = await Promise.race([gate.first, over]);
@@ -636,6 +640,7 @@ export async function earlyLook(o: { model: LanguageModel; context: string; chec
   if (!said || said.verdict === 'holds' || !page || !inTime() || !(await hasMoreBelow())) return null;
   if (!(await isOnPage(page, o).catch(() => false)) || !inTime() || !(await hasMoreBelow())) return null;
   const before = await pageSays(page);
+  const fields = await o.fields?.();
   let pictured: PageSays | null = null;
   const { screens, whole } = await gate.whileScrolled((seen) => scanPage(Date.now() + 8_000, { signal, seen: async () => {
     pictured = await pageSays(page);
@@ -645,12 +650,12 @@ export async function earlyLook(o: { model: LanguageModel; context: string; chec
   const says = pictured as PageSays | null;
   if (!says || says.page !== before?.page || signal.aborted) return null;
   const first = { failed: said.verdict === 'fails', reason: said.explanation.slice(0, 1_000) };
-  const settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole, leftOut: 0, waitedMs: Date.now() - o.checkedAt }, { signal });
+  const settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole, leftOut: 0, waitedMs: Date.now() - o.checkedAt, fields: fields?.params }, { signal });
   if (settled.verdict !== 'holds' || signal.aborted) return null;
   const decidedOn = keepDecider(o.outDir, screens, settled);
   await gate.pass(settled.reason, async () => {
     const now = await pageSays(page);
-    return now?.page === says.page && now.text === says.text;
+    return now?.page === says.page && now.text === says.text && (await o.fields?.())?.key === fields?.key;
   }, (told) => stir(page, Promise.race([told, over])));
   return decidedOn ? { decidedOn } : {};
 }
@@ -658,7 +663,7 @@ export async function earlyLook(o: { model: LanguageModel; context: string; chec
 interface PageSays { page: string; text: string }
 
 /** Which page it is, whatever its scrolling adds to the address, and all that it says. Null when it does not answer. */
-const pageSays = (page: Page): Promise<PageSays | null> => ask(page.evaluate(() => ({ page: `${performance.timeOrigin} ${location.pathname}${location.search}`, text: document.body?.innerText ?? '' })), null);
+export const pageSays = (page: Page): Promise<PageSays | null> => ask(page.evaluate(() => ({ page: `${performance.timeOrigin} ${location.pathname}${location.search}`, text: document.body?.innerText ?? '' })), null);
 
 /** Moves a long page by a screen until the wait has noticed: it asks its judge again only when the screen changes. */
 async function stir(page: Page, noticed: Promise<unknown>): Promise<void> {
@@ -685,6 +690,7 @@ export async function secondLook(o: {
   check: string;
   answer: unknown;
   links?: unknown;
+  fields?: unknown;
   trail: ScreenTrail;
   outDir: string;
   waitedMs: number;
@@ -703,7 +709,7 @@ export async function secondLook(o: {
     if (now.screens.length === 0) throw o.answer;
     const earlier = pickScreens(o.trail.screens, MAX_EARLIER);
     screens = [...earlier.screens, ...now.screens];
-    settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole: now.whole, leftOut: o.trail.leftOut + earlier.leftOut, waitedMs: o.waitedMs, links: o.links }, { signal: deadline });
+    settled = await lookAgain(o.model, o.context, { check: o.check, first, screens, whole: now.whole, leftOut: o.trail.leftOut + earlier.leftOut, waitedMs: o.waitedMs, links: o.links, fields: o.fields }, { signal: deadline });
   } catch (err) {
     if (err !== o.answer) console.error(`qaarmy: the second look at this check did not finish (${String((err as Error).message).slice(0, 160)})`);
     throw o.answer;

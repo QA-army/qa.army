@@ -997,6 +997,9 @@ export class MidsceneStepRunner implements StepRunnerPort {
     const stepType = stepTypeOfPlan(step);
     const title = step.title?.trim() || `Step ${stepOrdinal}`;
     const startedEpochMs = this.#now();
+    // The step's own time limit ends its model calls the way a cancel does, but it is the step that is over, not the Run.
+    const deadline = context.timeoutMs ? AbortSignal.timeout(context.timeoutMs) : undefined;
+    const signal = deadline ? AbortSignal.any([deadline, ...(context.signal ? [context.signal] : [])]) : context.signal;
     const replayStartOffsetMs = replayOffsetFrom(session.recordingStartEpochMs, startedEpochMs);
     const stepSnapshot = {
       step: {
@@ -1247,7 +1250,7 @@ export class MidsceneStepRunner implements StepRunnerPort {
           modelCalls += 1;
           const callRes = await agent.aiAct(
             `Sign in using email "${user.email}" and password "${user.password}". Click Sign in / Log in / Continue when filled.`,
-            { abortSignal: context.signal },
+            { abortSignal: signal },
           );
           await waitAfterNav(page);
           const meta = extractMidsceneCallMeta(callRes, secrets);
@@ -1301,17 +1304,17 @@ export class MidsceneStepRunner implements StepRunnerPort {
           let meta: ExtractedMidsceneMeta = {};
           try {
             if (agent.aiBoolean) {
-              const boolRes = await agent.aiBoolean(title, { abortSignal: context.signal });
+              const boolRes = await agent.aiBoolean(title, { abortSignal: signal });
               matched = Boolean(boolRes);
               judgeReason = matched ? 'Assertion verified visually by Midscene.' : `Assertion failed visually: ${title}`;
             } else {
-              const assertRes = await agent.aiAssert(title, undefined, { abortSignal: context.signal });
+              const assertRes = await agent.aiAssert(title, undefined, { abortSignal: signal });
               meta = extractMidsceneCallMeta(assertRes, secrets);
               matched = true;
               judgeReason = meta.reasoning ?? 'Assertion verified visually by Midscene.';
             }
           } catch (assertErr) {
-            if (context.signal?.aborted) throw assertErr;
+            if (signal?.aborted) throw assertErr;
             const rawMsg = assertErr instanceof Error ? assertErr.message : String(assertErr);
             if (isMidsceneInfraError(rawMsg)) throw assertErr;
             matched = false;
@@ -1362,7 +1365,7 @@ export class MidsceneStepRunner implements StepRunnerPort {
           } else {
             await ensureLoadedIfBlank();
             modelCalls += 1;
-            const actRes = await agent.aiAct(title, { abortSignal: context.signal });
+            const actRes = await agent.aiAct(title, { abortSignal: signal });
             await waitAfterNav(page);
             meta = extractMidsceneCallMeta(actRes, secrets);
           }
@@ -1384,7 +1387,9 @@ export class MidsceneStepRunner implements StepRunnerPort {
         if (context.signal?.aborted) {
           throw new EngineError('CANCELLED', 'The step was cancelled', { stage: 'execute' });
         }
-        const scrubbedReason = scrubText(stepErr instanceof Error ? stepErr.message : String(stepErr), secrets);
+        const scrubbedReason = deadline?.aborted
+          ? `Step timed out after ${context.timeoutMs}ms`
+          : scrubText(stepErr instanceof Error ? stepErr.message : String(stepErr), secrets);
         screenshotKey ??= await captureEvidence('error');
         if (isMidsceneInfraError(scrubbedReason)) {
           throw new EngineError('MIDSCENE_INFRA_ERROR', `Step ${stepOrdinal} infra error: ${scrubbedReason}`, {
