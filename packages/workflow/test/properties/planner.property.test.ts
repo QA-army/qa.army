@@ -143,4 +143,4 @@ const surviving = (which: keyof typeof harness) =>
 
 test('84732b8: a plan survives a model that is busy once, and gives up on one that stays busy', () => surviving('plan'));
 
-test('84732b8: so does a fix', { todo: 'hermes-fix.py still sets api_max_retries to 0, which the agent package reads as no retry at all' }, () => surviving('fix'));
+test('84732b8: so does a fix', () => surviving('fix'));

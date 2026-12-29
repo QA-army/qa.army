@@ -51,9 +51,6 @@ test('1cfd19d: scrubPostHogExcerpt redacts sk- vendor keys to [redacted-token], 
 
 test(
   '1cfd19d: scrubPostHogExcerpt also redacts base64url sk- and PostHog tokens ending in a hyphen',
-  {
-    todo: 'DASH_KEY_PATTERN and POSTHOG_TOKEN_PATTERN (packages/platform-contracts/src/posthog.ts:93-95) end with \\b, which never matches after a trailing hyphen because "-" is non-word',
-  },
   () => {
     const skPrefix = fc.constantFrom('sk-ant-api03-', 'sk-proj-', 'sk-');
     const trailingHyphenTail = fc.stringMatching(/^[A-Za-z0-9_-]{11,31}-$/);

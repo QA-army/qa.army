@@ -45,7 +45,7 @@ const neverChecked = (said: readonly string[]) =>
 
 test('ef557a3: what an exploration was unsure of never becomes a check', () => neverChecked(doubts));
 
-test('ef557a3: what an exploration found missing never becomes a check', { todo: 'INCONCLUSIVE_SUMMARY knows "missing from page", not "missing from the page"' }, () =>
+test('ef557a3: what an exploration found missing never becomes a check', () =>
   neverChecked(['is missing from the page', 'is missing from the screen']));
 
 test('ef557a3: a long check is cut between words and never inside a quotation', () => {
