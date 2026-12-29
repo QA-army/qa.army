@@ -726,7 +726,12 @@ export class E2eStepRunner implements StepRunnerPort {
     await writeFile(planFile, JSON.stringify(planDoc, null, 2), 'utf8');
 
     const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
-    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), params.job.teamId);
+    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), params.job.teamId, {
+      ...(params.job.modelTier ? { explicitTier: params.job.modelTier } : {}),
+      ...(params.job.targetUrl ? { targetUrl: params.job.targetUrl } : {}),
+      ...(params.job.agentModel ? { agentModel: params.job.agentModel } : {}),
+      ...(params.job.agentEffort ? { agentEffort: params.job.agentEffort } : {}),
+    });
     const args = [
       'e2e',
       'run',
@@ -767,8 +772,10 @@ export class E2eStepRunner implements StepRunnerPort {
         cwd: params.projectDir,
         env: {
           ...baseEnv,
-          // One small action against the clock. What to do next is the planner's call, not this model's.
-          ...(params.shortSteps ? { QAARMY_AGENT_EFFORT: baseEnv.QAARMY_EXPLORE_EFFORT?.trim() || 'low' } : {}),
+          // One small action against the clock. What to do next is the planner's call, unless the job pinned its own effort.
+          ...(params.shortSteps && !params.job.agentEffort
+            ? { QAARMY_AGENT_EFFORT: baseEnv.QAARMY_EXPLORE_EFFORT?.trim() || 'low' }
+            : {}),
           QAARMY_TARGET_URL: params.job.targetUrl ?? params.session.targetOrigin,
           QAARMY_CDP_ENDPOINT: params.resolved.cdpEndpoint,
           QAARMY_STEP_SLICE: '1',

@@ -150,6 +150,12 @@ export interface RunJob {
   capturePolicy?: WebPlanCapturePolicy;
   /** Routes soldier-scoped activities to the workspace's dedicated soldier queue when true. */
   dedicatedSoldier?: boolean;
+  /** Control-plane resolved model tier ('internal' forces AWS Bedrock; 'customer' uses Anthropic + Gemini API keys). */
+  modelTier?: 'internal' | 'customer';
+  /** Optional per-Run direct Anthropic model override for customer Runs (e.g. 'claude-opus-5-6' for a user's first-ever Test). */
+  agentModel?: string;
+  /** Optional per-Run reasoning effort override ('low' | 'medium' | 'high' | 'xhigh' | 'max'). */
+  agentEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 }
 
 /** What an engine adds to its run before the run ends. */
