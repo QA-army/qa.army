@@ -19,7 +19,7 @@ import { type Engine, type EngineContext, EngineError, type EngineResult, type R
 import { type EvidenceStore, redactLogLine } from '../evidence.ts';
 import { startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../live-frame.ts';
-import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
+import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE, testStepsOfPlan } from '../plain-language.ts';
 import { CHECK_APIS, DETERMINISTIC_COMMAND, LAUNCH_ROW_TITLE, LOGIN_ROW_TITLE, RELAUNCH_ROW_TITLE, toOutputSteps, toStepResults } from '../steps.ts';
 import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFiles, keepE2eEvidence, NETWORK_NDJSON_FILE, readLiveActivity, STEP_TELEMETRY_FILE, VIDEO_FILE } from './evidence.ts';
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
@@ -687,18 +687,19 @@ export class E2eDeviceEngine implements Engine {
       // is the frame its judge was sent, written beside the report (judged.ts).
       const artifact = (file: string) => relative(reportDir, join(outDir, file));
       const executedSteps = plan ? resolveExecutedPlanSteps(plan) : undefined;
+      const testSteps = plan ? testStepsOfPlan(plan, job) : [];
       const planned = plan && executedSteps ? withWatches(plainLanguageRows(record.steps, executedSteps), await readWatches(outDir), artifact) : record.steps;
       const judged = withJudgedFrames(planned, await readJudgedFrames(outDir), artifact);
       const rows = plan ? withSettledChecks(foldExploreAsserts(foldSettleRetries(judged)), (await readSettledChecks(outDir)).map((c) => ({ ...c, reason: c.reason && scrubField(c.reason) })), artifact) : judged;
       return keepE2eEvidence(this.#o.evidence, job, {
         reportDir,
         flow,
-        ...(executedSteps ? { plan: executedSteps } : {}),
+        ...(plan && executedSteps ? { plan: executedSteps.map((step) => ({ ...step, testStep: testSteps[plan.steps.indexOf(step)] })) } : {}),
         // The agent may describe a passcode it can see; the test user's secrets never reach the run page,
-        // nor its email: the page names the account by its number (qa-army/users.ts).
+        // nor its email: the page names the account by its number (qa-army/users.ts). keepE2eEvidence takes them
+        // out of the labels itself, once it has matched each row to its step.
         steps: rows.map((step) => ({
           ...step,
-          label: scrubField(step.label),
           ...(typeof step.error === 'string' ? { error: scrubField(step.error) } : step.error === null ? { error: null } : {}),
           activities: scrubSecrets(step.activities ?? [], secrets),
         })),

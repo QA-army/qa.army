@@ -201,6 +201,9 @@ export const STEP_LEVEL_EXECUTION_PATCH = 'step-level-execution-v1';
  */
 export const FLAKE_RERUN_PATCH = 'flake-rerun-v1';
 
+/** A lost browser session ends a Run whose completed steps must not be repeated. Before it, they ran again on a new session. */
+export const LOST_SESSION_STOP_PATCH = 'lost-session-stop-v1';
+
 /** The first execution's evidence is kept under this prefix, as the rerun writes the plain names. */
 export const FIRST_FAILURE_PREFIX = 'first-failure-';
 

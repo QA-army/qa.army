@@ -475,6 +475,6 @@ test('compileExploreTests compiles multi-route tests, single-route fallback, sev
     });
     const assertStep = missing.tests[0]?.steps.find((s) => s.type === 'assert');
     assert.ok(assertStep, `expected assert step for "${phrase}"`);
-    assert.match(assertStep.title, /^Verify \/cart displays its Cart heading, primary content, and navigation with no error banner$/);
+    assert.match(assertStep.title, /^Verify \/cart displays the outcome of "Open the cart" with no error banner$/);
   }
 });

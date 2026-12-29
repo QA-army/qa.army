@@ -11,7 +11,7 @@ import { type EvidenceStore, redactLogLine } from '../evidence.ts';
 import type { LiveActivityLines } from '../live-activity.ts';
 import type { ScreensFile } from '@qa-army-platform/contracts';
 import { SCREENS_INDEX } from '../plain-language.ts';
-import { CONSOLE_FILE, logcatRecords, planTitles, STEPS_FILE, stepTypeOf, type StoredStep, type StoredSteps } from '../steps.ts';
+import { CONSOLE_FILE, logcatRecords, planTitles, STEPS_FILE, stepTypeOf, type StepType, type StoredStep, type StoredSteps, testStepsOfRows } from '../steps.ts';
 import type { ParsedStep } from './report.ts';
 import { scrubAiTrace } from './ai-trace.ts';
 import { jpegToPng } from './judged.ts';
@@ -48,7 +48,7 @@ export interface AttemptEvidence {
   flow: string;
   steps: ParsedStep[];
   /** What the run was asked to do, for a plain-language run: its plan's steps, setup included. Each row's type comes from it when e2e's report doesn't say. */
-  plan?: ReadonlyArray<{ type: string; title: string }>;
+  plan?: ReadonlyArray<{ type: string; title: string; testStep?: number }>;
   /** The attempt's video file, relative to reportDir. */
   video?: string | null;
   /** When the kept video started, as e2e reported it (ISO): steps.json's recording. */
@@ -399,6 +399,7 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
 
   try {
     const stored: StoredStep[] = [];
+    const written: { type: StepType; title: string }[] = [];
     /** Each kept screenshot by its basename, to pair it with the screen read taken at the same moment. */
     const shots = new Map<string, { name: string; position: number }>();
     /** The rows whose screenshot is the frame they were judged on: an extra never replaces it. */
@@ -439,9 +440,12 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
       };
       const safeLabel = scrubLabel(step.label);
       const safeError = typeof step.error === 'string' ? scrubLabel(step.error) : undefined;
+      // The type and the Test step come from the label as it was written: the plan's titles aren't redacted.
+      const type = stepTypeOf({ kind: step.kind, api: step.api, title: step.label, activities: step.activities }, plan);
+      written.push({ type, title: step.label });
       stored.push({
         position: i + 1,
-        type: stepTypeOf({ kind: step.kind, api: step.api, title: safeLabel, activities: step.activities }, plan),
+        type,
         command: step.kind,
         title: safeLabel,
         summary: safeError ?? safeLabel,
@@ -455,6 +459,7 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
       });
       if (judged) decided.add(i + 1);
     }
+    for (const [i, testStep] of testStepsOfRows(written, a.plan ?? []).entries()) if (testStep !== undefined) stored[i]!.testStep = testStep;
     // The failure screenshot belongs to the step that stopped the attempt (ERROR), else the step that
     // failed: without it a failed agent step has no picture.
     const extra = a.attemptScreenshots ?? [];

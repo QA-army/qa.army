@@ -267,17 +267,19 @@ export function createPrCheckActivities(deps: PrCheckDeps) {
       const saved = ((run.input?.steps ?? []) as TestStep[]).filter((s) => s.type === 'assert' && !s.disabled);
       const rows = stored?.steps.filter((s) => s.type === 'ASSERT') ?? [];
       // Each assertion names its saved step (position in the Test revision's steps, as the Verified Fix job
-      // keys it), and the k-th saved assertion with a title reads the k-th judged row with that title, so
-      // two assertions with one title never share a verdict.
+      // keys it) and reads the row that says it is that step's: a row's title is redacted, so it may not be the
+      // saved one. Steps kept before rows said so are matched by title, the k-th saved assertion with a title to
+      // the k-th judged row with it, so two assertions with one title never share a verdict.
+      const byStep = stored?.steps.some((s) => s.testStep !== undefined) ?? false;
       const allSteps = (run.input?.steps ?? []) as TestStep[];
       const seen = new Map<string, number>();
       const assertions: AssertionResult[] = saved.map((step) => {
         const title = step.title ?? '';
+        const position = allSteps.indexOf(step);
         const nth = seen.get(title) ?? 0;
         seen.set(title, nth + 1);
-        const row = rows.filter((r) => r.title === step.title)[nth];
+        const row = byStep ? rows.find((r) => r.testStep === position) : rows.filter((r) => r.title === step.title)[nth];
         const judged = row?.status === 'PASSED' || row?.status === 'FAILED';
-        const position = allSteps.indexOf(step);
         return { title, status: row?.status ?? 'NOT_RUN', evaluated: judged, judgedFrame: row?.screenshot ?? row?.failureScreenshot ?? null, stepId: `position:${position}`, position };
       });
       // An unevaluated required assertion is never green.

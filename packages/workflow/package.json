@@ -94,6 +94,7 @@
     "verify:link-target-checks": "node verify-link-target-checks.mjs",
     "verify:field-checks": "node verify-field-checks.mjs",
     "verify:unsettled-checks": "node verify-unsettled-checks.mjs",
+    "verify:pr-check-hosted-fixes": "node --test test/pr-check-hosted-fixes.e2e.test.ts",
     "start:pr-check-worker": "node src/pr-check-worker.ts"
   },
   "dependencies": {

@@ -130,8 +130,21 @@ function stripSnapshotNodeRefs(text: string): string {
     .trim();
 }
 
-function normalizeActInstruction(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+const OPEN_ROUTE = /^\s*(?:open|go to|navigate to|visit)\s+(\S+?)(?:\s+on the current origin)?\.?\s*$/i;
+
+/**
+ * Whether a step opens the page that the step before it has just opened. Only that repeat is dropped: a second
+ * click on the same button is a step of its own, and often the one that shows the bug.
+ */
+function reopensPage(steps: readonly CompiledExploreTestStep[], instruction: string, base: URL): boolean {
+  const prev = steps.at(-1);
+  if (prev?.type !== 'act') return false;
+  const opened = (text: string): string | null => {
+    const address = OPEN_ROUTE.exec(text)?.[1];
+    return address && toSameOriginRoute(address, base) !== null ? new URL(address, base).href : null;
+  };
+  const address = opened(instruction);
+  return address !== null && address === opened(prev.instruction);
 }
 
 function assertionTextFor(step: ObservedExploreStep, route: string): string {
@@ -139,11 +152,11 @@ function assertionTextFor(step: ObservedExploreStep, route: string): string {
   if (summary && !INCONCLUSIVE_SUMMARY.test(summary)) {
     return trimAssertionCleanly(summary, 220);
   }
-  const routeName = routeDisplayName(route);
-  return trimAssertionCleanly(
-    `Verify ${route} displays its ${routeName} heading, primary content, and navigation with no error banner`,
-    220,
-  );
+  // The step's own outcome: a check that names only the page passes whether or not the step did anything.
+  const action = trimAssertionCleanly(stripSnapshotNodeRefs(step.title), 140).replace(/"/g, "'");
+  return opensDirectly(step) || !action
+    ? trimAssertionCleanly(`Verify ${route} displays its ${routeDisplayName(route)} heading, primary content, and navigation with no error banner`, 220)
+    : trimAssertionCleanly(`Verify ${route} displays the outcome of "${action}" with no error banner`, 220);
 }
 
 function extractRedirects(
@@ -211,8 +224,7 @@ function compileReproCandidate(
   for (const rawAction of finding.reproduction) {
     const action = stripSnapshotNodeRefs(rawAction.trim());
     if (!action) continue;
-    const prev = steps.at(-1);
-    if (prev?.type === 'act' && normalizeActInstruction(prev.instruction) === normalizeActInstruction(action)) continue;
+    if (reopensPage(steps, action, base)) continue;
     steps.push({
       type: 'act',
       title: trimAssertionCleanly(action, 200),
@@ -335,12 +347,7 @@ function compileJourney(journey: Journey, base: URL): CompiledOnboardingTestCand
   const steps: CompiledExploreTestStep[] = [];
   const urls = new Set<string>([new URL(journey.startRoute, base).href]);
   const add = (type: 'act' | 'assert', text: string, route: string, observedUrl: string, stepIndex: number) => {
-    if (type === 'act') {
-      const prev = steps.at(-1);
-      if (prev?.type === 'act' && normalizeActInstruction(prev.instruction) === normalizeActInstruction(text)) {
-        return;
-      }
-    }
+    if (type === 'act' && reopensPage(steps, text, base)) return;
     urls.add(observedUrl);
     steps.push({ type, title: trimAssertionCleanly(text, 200), instruction: text, replayHint: { observedUrl, stepIndex, cacheHint: cacheHintFor(route, stepIndex, text) } });
   };
@@ -461,10 +468,7 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
       observedUrls.add(item.observedUrl);
       const actTitle = stripSnapshotNodeRefs(item.step.title) || `Exercise ${routeDisplayName(route)}`;
       const actInstruction = stripSnapshotNodeRefs(item.step.instruction || actTitle) || actTitle;
-      const prev = steps.at(-1);
-      if (prev?.type === 'act' && normalizeActInstruction(prev.instruction) === normalizeActInstruction(actInstruction)) {
-        continue;
-      }
+      if (reopensPage(steps, actInstruction, base)) continue;
       steps.push({
         type: 'act',
         title: trimAssertionCleanly(actTitle, 200),

@@ -56,6 +56,12 @@ export type TestOutputStep = NonNullable<TestOutput['steps']>[number];
 /** A step as stored in steps.json: the step and the evidence names it has. */
 export interface StoredStep extends Step {
   evidence: string[];
+  /**
+   * The Test's own step this row is the result of: its 0-based index in the Test's steps, disabled ones counted.
+   * A row's title is redacted, so it can't be matched to its step by title. Unset on a row that is no Test step's
+   * (the launch, a Project setup step), and in steps kept before it was.
+   */
+  testStep?: number;
 }
 
 /**
@@ -324,6 +330,46 @@ export function stepTypeOf(row: { kind?: string | undefined; api?: string | unde
   if (plan.asserts.has(title) || AUTOMATIC_CHECKS.some((check) => check.test(title))) return 'ASSERT';
   if (plan.screenshots.has(title)) return 'SCREENSHOT';
   return 'ACT';
+}
+
+/** "Open /pricing": the generic test opens the address itself, and its row is titled with the address alone. */
+const OPEN_STEP = /^\s*(?:navigate|go|open)\s+(?:to\s+)?["'`]?((?:https?:\/\/|\/)[^\s"'`]*?)["'`]?(?:\s+on\s+the\s+current\s+origin)?\s*\.?\s*$/i;
+
+/** Whether a row's title, as the engine wrote it, is an address that an act step opens. */
+function opensAddress(step: string, row: string): boolean {
+  const address = OPEN_STEP.exec(step)?.[1];
+  if (!address) return false;
+  if (address === row) return true;
+  if (address.startsWith('/')) return false;
+  try {
+    const url = new URL(address);
+    return row === url.href || row === `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The Test step each row is the result of (StoredStep.testStep), from the rows' titles as the engine wrote them,
+ * before they are redacted. Every plan step takes the first row left of its type and title, in plan order, so two
+ * steps with one title never share a row, and a step that left no row has none.
+ */
+export function testStepsOfRows(
+  rows: ReadonlyArray<{ type: StepType; title: string }>,
+  plan: ReadonlyArray<{ type: string; title: string; testStep?: number }>,
+): Array<number | undefined> {
+  const out: Array<number | undefined> = rows.map(() => undefined);
+  const used = new Set<number>();
+  const same = (a: string, b: string) => a.trim().normalize('NFC') === b.trim().normalize('NFC');
+  for (const step of plan) {
+    const type = step.type === 'assert' ? 'ASSERT' : step.type === 'screenshot' ? 'SCREENSHOT' : 'ACT';
+    const title = rowTitleOf(step);
+    const at = rows.findIndex((row, i) => !used.has(i) && row.type === type && (same(row.title, title) || (type === 'ACT' && opensAddress(title, row.title.trim()))));
+    if (at < 0) continue;
+    used.add(at);
+    out[at] = step.testStep;
+  }
+  return out;
 }
 
 // ---- Plan steps ----

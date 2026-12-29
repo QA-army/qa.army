@@ -192,6 +192,7 @@ jobs:
           fi
           npm run build:packages
           PATH="$RUNNER_TEMP/tools:$PATH" npm run verify:first-run --workspace @qa-army/workflow
+          PATH="$RUNNER_TEMP/tools:$PATH" npm run verify:pr-check-hosted-fixes --workspace @qa-army/workflow
       - name: Workflow verification suites
         working-directory: candidate
         run: |
