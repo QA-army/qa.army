@@ -593,6 +593,7 @@ export class MidsceneDeviceEngine implements Engine {
           }) as unknown as MidsceneAgentLike);
 
       const plannedSteps: readonly TestStep[] = [...(job.setup ?? []), ...job.steps];
+      const setupSteps = job.setup?.length ?? 0;
       let stoppedExecution = false;
 
       for (const [index, step] of plannedSteps.entries()) {
@@ -857,7 +858,7 @@ export class MidsceneDeviceEngine implements Engine {
       const stepsDoc: StoredSteps = {
         version: 1,
         flow: `midscene:${job.testId ?? job.runId}`,
-        steps: storedSteps,
+        steps: storedSteps.map((step) => (step.position > setupSteps ? { ...step, testStep: step.position - setupSteps - 1 } : step)),
         ...(context.attempt ? { attempt: context.attempt } : {}),
         verdict: true,
       };

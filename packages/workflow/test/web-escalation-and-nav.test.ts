@@ -74,7 +74,7 @@ test('compileExploreTests strips snapshot node refs and ignores unverified prose
   }
 });
 
-test('compileExploreTests deduplicates consecutive identical ACT steps and avoids generic renders-cleanly fallback', () => {
+test('compileExploreTests drops only a page opened twice in a row and names the outcome in its fallback check', () => {
   const artifacts = compileExploreTests({
     targetUrl: 'https://acme.example.test/',
     result: {
@@ -89,6 +89,14 @@ test('compileExploreTests deduplicates consecutive identical ACT steps and avoid
           instruction: 'Open /pricing',
           status: 'PASSED',
           fromUrl: 'https://acme.example.test/',
+          observedUrl: 'https://acme.example.test/pricing',
+          changed: true,
+        },
+        {
+          title: 'Open /pricing',
+          instruction: 'Open  /pricing on the current origin',
+          status: 'PASSED',
+          fromUrl: 'https://acme.example.test/pricing',
           observedUrl: 'https://acme.example.test/pricing',
           changed: true,
         },
@@ -116,11 +124,11 @@ test('compileExploreTests deduplicates consecutive identical ACT steps and avoid
   assert.equal(artifacts.tests.length, 1);
   const compiled = artifacts.tests[0]!;
   const actInstructions = compiled.steps.filter((s) => s.type === 'act').map((s) => s.instruction);
-  assert.deepEqual(actInstructions, ['Open /pricing', 'Click Annual Billing']);
+  assert.deepEqual(actInstructions, ['Open /pricing', 'Click Annual Billing', 'click annual billing']);
   const assertStep = compiled.steps.find((s) => s.type === 'assert');
   assert.ok(assertStep);
   assert.doesNotMatch(assertStep.instruction, /renders and completes/i);
-  assert.match(assertStep.instruction, /^Verify \/pricing displays /);
+  assert.match(assertStep.instruction, /^Verify \/pricing displays the outcome of "Click annual billing again"/);
 });
 
 test('canEscalateBlockedWebRunToMidscene allows only non-mutating BLOCKED e2e web runs', () => {

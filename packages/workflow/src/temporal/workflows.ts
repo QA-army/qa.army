@@ -34,6 +34,7 @@ import {
   DEVICE_QUEUE,
   ENGINE_FAILURE,
   FLAKE_RERUN_PATCH,
+  LOST_SESSION_STOP_PATCH,
   type FinalizedSessionArtifacts,
   INFRA_ATTEMPTS_PER_LANE,
   type Lane,
@@ -787,7 +788,7 @@ async function runWebStepsOnSession(
       let prefixFailed = false;
       if (sessionAttempt > 1 && completedCount > 0) {
         const recoveryBlocker = rerunBlocker(input.job, stepHandoff);
-        if (recoveryBlocker) {
+        if (recoveryBlocker && patched(LOST_SESSION_STOP_PATCH)) {
           const nonReplayableErr: RunError = {
             code: lastError?.code ?? 'NON_RETRYABLE_RECOVERY',
             message: `${lastError?.message ?? 'Step-level session recovery stopped'}; cannot replay completed steps because ${recoveryBlocker}`.slice(0, 900),
@@ -857,7 +858,7 @@ async function runWebStepsOnSession(
       }
       if (completedCount > 0) {
         const recoveryBlocker = rerunBlocker(input.job, stepHandoff);
-        if (recoveryBlocker) {
+        if (recoveryBlocker && patched(LOST_SESSION_STOP_PATCH)) {
           return {
             kind: 'outcome',
             outcome: {

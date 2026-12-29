@@ -13,7 +13,7 @@
 // Workflow sandbox rules, as workflows.ts: no Node, no I/O, no clocks; activities are types only.
 // Child workflows, IDs and parent close policy: https://docs.temporal.io/child-workflows ,
 // https://docs.temporal.io/parent-close-policy , https://docs.temporal.io/workflow-execution/workflowid-runid
-import { CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, log, ParentClosePolicy, patched, proxyActivities, setHandler, sleep, startChild, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
+import { ApplicationFailure, CancellationScope, defineSignal, getExternalWorkflowHandle, isCancellation, log, ParentClosePolicy, patched, proxyActivities, setHandler, sleep, startChild, TemporalFailure, WorkflowIdReusePolicy, workflowInfo } from '@temporalio/workflow';
 import type { RunError } from '../runs/lifecycle.ts';
 import { aggregateStatus, checkConclusion, type RunStatus } from '../status/run-status.ts';
 import type { DiscoveryExecutionResult, DiscoveryRunInput, DiscoveryRunWorkflow, ExploreFindingRecord, ObservedExploreStep } from './discovery-run.ts';
@@ -274,6 +274,11 @@ export function childWorkflowId(verificationId: string, testId: string, attempt:
   return `${verificationId}/${testId}/${attempt}`;
 }
 
+/** The child that replays one explore finding. The finding is in the ID: two findings can be saved as one Test. */
+export function findingWorkflowId(verificationId: string, testId: string, attempt: number, findingId: string): string {
+  return `${childWorkflowId(verificationId, testId, attempt)}/finding-${findingId.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80)}`;
+}
+
 const control = proxyActivities<PrCheckActivities>({
   taskQueue: RUNS_QUEUE,
   startToCloseTimeout: '1 minute',
@@ -335,6 +340,41 @@ export const DYNAMIC_DIFFERENTIAL_PATCH = 'prcheck-dynamic-differential';
 export const VERIFIED_FIX_PATCH = 'prcheck-verified-fix';
 /** Supersession by a newer head (prSuperseded, or a prEvent on another head). Every new check records it. */
 export const SUPERSESSION_PATCH = 'prcheck-supersession';
+/** Most severe finding first, and the next one when a finding does not reproduce. Before it, one finding was replayed. */
+export const NEXT_FINDING_PATCH = 'prcheck-next-finding';
+/** A child that cannot start is an ERROR item, and a check that fails still publishes a final result. */
+export const FINAL_RESULT_PATCH = 'prcheck-final-result';
+
+/** How long a failed check waits for its children to clean up before it publishes. */
+const FAILED_CHECK_CLEANUP_MS = 5 * 60_000;
+
+/** The innermost message: a Temporal failure's own message only says which activity or child failed. */
+function rootMessage(error: unknown): string {
+  let e = error;
+  while (e instanceof Error && e.cause instanceof Error) e = e.cause;
+  return (e instanceof Error ? e.message : String(e)).slice(0, 300);
+}
+
+/** Starts a child, or says why it could not start: one child must not end the whole check. */
+async function tryStart<T>(start: () => Promise<T>): Promise<{ child: T; refused?: undefined } | { child?: undefined; refused: string }> {
+  try {
+    return { child: await start() };
+  } catch (error) {
+    if (isCancellation(error) || !patched(FINAL_RESULT_PATCH)) throw error;
+    return { refused: `CHILD_START_FAILED: ${rootMessage(error)}` };
+  }
+}
+
+/** What a check that fails needs to publish its final result. */
+interface OpenCheck {
+  /** Cancels the children and waits for their cleanup. */
+  stop?: () => Promise<void>;
+  /** Every item that has not ended gets this status and reason; the result is the final summary. */
+  close?: (status: RunStatus, reason: string) => PrCheckSummary;
+  /** The final summary, once the check has one. */
+  final?: PrCheckSummary;
+  published?: boolean;
+}
 
 const emptyItem = (base: Pick<PrCheckItem, 'testId' | 'revision' | 'coverage' | 'childWorkflowId'>, rest: Partial<PrCheckItem> = {}): PrCheckItem => ({
   ...base,
@@ -349,6 +389,55 @@ const emptyItem = (base: Pick<PrCheckItem, 'testId' | 'revision' | 'coverage' | 
 });
 
 export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSummary> {
+  const check: OpenCheck = {};
+  try {
+    return await runPrCheck(input, check);
+  } catch (error) {
+    if (check.published || !patched(FINAL_RESULT_PATCH)) throw error;
+    await CancellationScope.nonCancellable(() => publishFailedCheck(input, check, error));
+    // A plain Error would only retry the workflow task, with the check open for as long as it fails.
+    throw error instanceof TemporalFailure ? error : ApplicationFailure.nonRetryable(rootMessage(error), 'PR_CHECK_FAILED');
+  }
+}
+
+/** The final result of a check that failed or was cancelled before it could publish one. */
+async function publishFailedCheck(input: PrCheckInput, check: OpenCheck, error: unknown): Promise<void> {
+  const cancelled = isCancellation(error);
+  const status: RunStatus = cancelled ? 'CANCELLED' : 'ERROR';
+  const reason = cancelled ? 'CANCELLED: the check was cancelled before this Test ended' : `CHECK_FAILED: ${rootMessage(error)}`;
+  try {
+    await check.stop?.();
+    const summary = check.final ?? check.close?.(status, reason) ?? unstartedSummary(input, status, reason);
+    // The check did not finish, so what did pass does not make it green.
+    await control.publishPrCheck(check.final || summary.conclusion !== 'success' ? summary : { ...summary, conclusion: 'action_required' });
+  } catch (publishError) {
+    log.error('The failed PR check could not publish its final result', { verificationId: input.verificationId, error: rootMessage(publishError) });
+  }
+}
+
+/** The final summary of a check that failed before it knew its target. */
+function unstartedSummary(input: PrCheckInput, status: RunStatus, reason: string): PrCheckSummary {
+  const items = input.tests.map((test) => emptyItem({ testId: test.testId, revision: test.revision, coverage: test.coverage, childWorkflowId: childWorkflowId(input.verificationId, test.testId, input.attempt) }, { status, reason, ended: true }));
+  return {
+    phase: 'TERMINAL',
+    ended: items.length,
+    actorId: input.actorId,
+    workflowId: workflowInfo().workflowId,
+    verificationId: input.verificationId,
+    attempt: input.attempt,
+    repo: input.repo,
+    prNumber: input.prNumber,
+    headSha: input.headSha,
+    previewUrl: input.previewUrl,
+    aggregate: status,
+    conclusion: checkConclusion(status),
+    counts: count(items),
+    byCoverage: { regression: count(items.filter((i) => i.coverage === 'regression')), dynamic: count(items.filter((i) => i.coverage === 'dynamic')) },
+    items,
+  };
+}
+
+async function runPrCheck(input: PrCheckInput, check: OpenCheck): Promise<PrCheckSummary> {
   // Repeat deliveries of the starting event (Signal-With-Start on an open parent) are recorded and
   // de-duplicated; the check already in progress answers them.
   const deliveries = new Set<string>(input.deliveryHash ? [input.deliveryHash] : []);
@@ -425,6 +514,25 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
     };
   };
 
+  // Every child ends somewhere this parent can wait for it (a superseded check waits for their cleanup).
+  const childEnds: Promise<unknown>[] = [];
+  const closeItems = (status: RunStatus, reason: string) => {
+    for (const item of [...items, ...baseItems]) if (!item.ended) Object.assign(item, { status, reason, ended: true });
+    return summarize('TERMINAL');
+  };
+  check.close = closeItems;
+  check.stop = async () => {
+    work.cancel();
+    if (childEnds.length > 0) await Promise.race([Promise.all(childEnds), sleep(FAILED_CHECK_CLEANUP_MS)]);
+  };
+  /** The check's one final publication. */
+  const publishFinal = async (summary: PrCheckSummary): Promise<PrCheckSummary> => {
+    check.final = summary;
+    await control.publishPrCheck(summary);
+    check.published = true;
+    return summary;
+  };
+
   // ADR-007 Seam: Seat 4's planPrCheck activity or dedicated PrCheckSelectionWorkflow child runs selection inside the parent when requested.
   if (input.planInWorkflow === true && patched(PRCHECK_HERMES_PLAN_PATCH)) {
     const useControlQueue = patched(PRCHECK_HERMES_CONTROL_QUEUE_PATCH);
@@ -484,9 +592,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
         exploreGoals = [];
         plannerSkipped = undefined;
         if (tests.length === 0) {
-          const fallbackError = summarize('TERMINAL');
-          await control.publishPrCheck(fallbackError);
-          return fallbackError;
+          return publishFinal(summarize('TERMINAL'));
         }
       }
     } else {
@@ -524,9 +630,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
         }));
       }
     }
-    const refused = summarize('TERMINAL');
-    await control.publishPrCheck(refused);
-    return refused;
+    return publishFinal(summarize('TERMINAL'));
   }
 
   for (const test of tests) {
@@ -546,8 +650,6 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   }
   await control.publishPrCheck(summarize('STARTED'));
 
-  // Every child ends somewhere this parent can wait for it (a superseded check waits for their cleanup).
-  const childEnds: Promise<unknown>[] = [];
   try {
     await work.run(async () => {
       const started: { item: PrCheckItem; done: Promise<unknown> }[] = [];
@@ -559,7 +661,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           continue;
         }
         item.runId = admitted.runId;
-        const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+        const { child, refused } = await tryStart(() => startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
           workflowId: item.childWorkflowId,
           taskQueue: RUNS_QUEUE,
           args: [admitted.childInput],
@@ -567,7 +669,11 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
           priority: { priorityKey: PRIORITY.prGate },
           memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: input.verificationId, runId: admitted.runId },
-        });
+        }));
+        if (!child) {
+          Object.assign(item, { reason: refused, ended: true });
+          continue;
+        }
         // A child that ends in a failure or a cancel still has its Run record: the read below decides.
         started.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
         childEnds.push(started[started.length - 1]!.done);
@@ -588,7 +694,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           maxSteps: Math.min(Math.max(goal.maxSteps ?? 12, 1), 20),
           timeoutMs: 180_000,
         };
-        const child = await startChild<typeof DiscoveryRunWorkflow>(DISCOVERY_RUN_WORKFLOW_TYPE, {
+        const { child, refused } = await tryStart(() => startChild<typeof DiscoveryRunWorkflow>(DISCOVERY_RUN_WORKFLOW_TYPE, {
           workflowId: item.childWorkflowId,
           taskQueue: RUNS_QUEUE,
           args: [exploreInput],
@@ -596,7 +702,11 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
           priority: { priorityKey: PRIORITY.prGate },
           memo: { goal: goal.goal.slice(0, 120), verificationId: input.verificationId, exploreGoalId: goal.id },
-        });
+        }));
+        if (!child) {
+          Object.assign(item, { reason: refused, ended: true });
+          continue;
+        }
         const entry: { goal: PrCheckExploreGoal; item: PrCheckItem; done: Promise<DiscoveryExecutionResult | null>; failedError?: string } = {
           goal,
           item,
@@ -623,13 +733,18 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
         }
       }
 
+      const replayedTests = new Set<string>();
       for (const entry of exploreStarted) {
         const result = await entry.done;
         if (!result) {
           Object.assign(entry.item, { status: 'ERROR', reason: entry.failedError ?? 'EXPLORE_FAILED', ended: true });
           continue;
         }
-        const issues = result.findings.filter((f) => f.kind === 'issue').sort((a, b) => a.severity - b.severity);
+        const found = result.findings.filter((f) => f.kind === 'issue');
+        const nextFinding = found.length > 0 && patched(NEXT_FINDING_PATCH);
+        // A history recorded before the patch replayed one finding, the one with the highest number.
+        const issues = found.sort((a, b) => (nextFinding ? a.severity - b.severity : b.severity - a.severity));
+        const candidates = nextFinding ? issues : issues.slice(0, 1);
         if (issues.length === 0) {
           if (result.ended !== 'finished') {
             Object.assign(entry.item, {
@@ -655,28 +770,40 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
           const unconfirmed: ExploreFindingRecord[] = [];
           let reproduced = false;
           let reproInfraError: string | null = null;
-          for (const candidate of issues) {
+          for (const candidate of candidates) {
             const reproTest = await control.confirmExploreFinding({ check: input, target, goal: entry.goal, finding: candidate });
             if (!reproTest) {
               reproInfraError = 'EXPLORE_REPRO_UNAVAILABLE: could not save candidate repro Test';
               unconfirmed.push(candidate);
               continue;
             }
+            if (nextFinding && replayedTests.has(reproTest.testId)) {
+              // The Test holds another finding's steps, so its Run says nothing about this one.
+              reproInfraError = `EXPLORE_REPRO_SHARED: "${candidate.title}" was saved as the Test of another finding, so it was not replayed`;
+              unconfirmed.push(candidate);
+              continue;
+            }
+            replayedTests.add(reproTest.testId);
             const reproAdmitted = await admitRun({ check: input, target, test: reproTest });
             if (!reproAdmitted.admitted) {
               reproInfraError = `${reproAdmitted.error.code}: ${reproAdmitted.error.message}`;
               unconfirmed.push(candidate);
               continue;
             }
-            const reproChild = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
-              workflowId: childWorkflowId(input.verificationId, reproTest.testId, input.attempt),
+            const { child: reproChild, refused } = await tryStart(() => startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+              workflowId: nextFinding ? findingWorkflowId(input.verificationId, reproTest.testId, input.attempt, candidate.id) : childWorkflowId(input.verificationId, reproTest.testId, input.attempt),
               taskQueue: RUNS_QUEUE,
               args: [reproAdmitted.childInput],
               parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
               workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
               priority: { priorityKey: PRIORITY.prGate },
               memo: { testTitle: reproAdmitted.childInput.job.testTitle, platform: reproAdmitted.childInput.job.platform, verificationId: input.verificationId, runId: reproAdmitted.runId, side: 'explore-repro' },
-            });
+            }));
+            if (!reproChild) {
+              reproInfraError = refused;
+              unconfirmed.push(candidate);
+              continue;
+            }
             const reproDone = reproChild.result().then(() => 'completed' as const, () => 'failed' as const);
             childEnds.push(reproDone);
             const read = await control.readPrCheckRun({ teamId: input.teamId, runId: reproAdmitted.runId, testId: reproTest.testId, childEnded: await reproDone });
@@ -696,6 +823,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
             break;
           }
           if (!reproduced) {
+            unconfirmed.push(...issues.slice(candidates.length));
             if (reproInfraError) {
               Object.assign(entry.item, {
                 status: 'ERROR',
@@ -720,7 +848,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
                 status: 'PASSED',
                 verdict: 'PASS',
                 reason:
-                  issues.length === 1
+                  candidates.length === 1
                     ? `Explore candidate finding "${firstTitle}" did not reproduce in a clean session; recorded as advisory warning.`
                     : `None of ${issues.length} explore candidate findings (starting with "${firstTitle}") reproduced in clean sessions; recorded as advisory warnings.`,
                 unconfirmedFindings: unconfirmed,
@@ -748,7 +876,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
               continue;
             }
             item.runId = admitted.runId;
-            const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
+            const { child, refused } = await tryStart(() => startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
               workflowId: item.childWorkflowId,
               taskQueue: RUNS_QUEUE,
               args: [admitted.childInput],
@@ -756,7 +884,11 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
               workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
               priority: { priorityKey: PRIORITY.prGate },
               memo: { testTitle: admitted.childInput.job.testTitle, platform: admitted.childInput.job.platform, verificationId: baseCheck.verificationId, runId: admitted.runId, side: 'base' },
-            });
+            }));
+            if (!child) {
+              Object.assign(item, { reason: refused, ended: true });
+              continue;
+            }
             baseStarted.push({ item, done: child.result().then(() => 'completed' as const, () => 'failed' as const) });
             childEnds.push(baseStarted[baseStarted.length - 1]!.done);
           }
@@ -783,16 +915,12 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
       // CANCELLED to this check's own head. The new head's check is another parent and publication.
       const by = supersededBy;
       await Promise.all(childEnds);
-      for (const item of [...items, ...baseItems]) if (!item.ended) Object.assign(item, { status: 'CANCELLED', reason: `SUPERSEDED: head ${by.headSha} replaced head ${target.headSha} before this Test ended`, ended: true });
-      const cancelled = summarize('TERMINAL');
-      await control.publishPrCheck(cancelled);
-      return cancelled;
+      return publishFinal(closeItems('CANCELLED', `SUPERSEDED: head ${by.headSha} replaced head ${target.headSha} before this Test ended`));
     }
     if (isCancellation(error)) {
       // A cancelled check never sticks at in progress: what ended keeps its verdict, the rest is CANCELLED.
       await CancellationScope.nonCancellable(async () => {
-        for (const item of [...items, ...baseItems]) if (!item.ended) Object.assign(item, { status: 'CANCELLED', reason: 'CANCELLED: the check was cancelled before this Test ended', ended: true });
-        await control.publishPrCheck(summarize('TERMINAL'));
+        await publishFinal(closeItems('CANCELLED', 'CANCELLED: the check was cancelled before this Test ended'));
       });
     }
     throw error;
@@ -803,7 +931,7 @@ export async function prCheckWorkflow(input: PrCheckInput): Promise<PrCheckSumma
   if (dynamicValidation && !dynamicValidation.dynamicValidated && summary.conclusion === 'success') summary.conclusion = 'action_required';
   // Seat 4's seam: fix jobs for FAILED items, each linked on its item; the conclusion is unchanged.
   if (input.verifiedFix !== undefined && patched(VERIFIED_FIX_PATCH)) await requestVerifiedFixes(input, input.verifiedFix, summary);
-  await control.publishPrCheck(summary);
+  await publishFinal(summary);
   if (patched(PRCHECK_INTENT_SYNTHESIS_PATCH)) {
     const synthInput: IntentSynthesisTriggerInput = {
       workspaceId: input.teamId,

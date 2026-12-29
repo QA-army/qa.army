@@ -114,6 +114,13 @@ function plainSteps(steps: readonly TestStep[] | undefined, verify: readonly Ver
   return out;
 }
 
+/** Each plan step's index in the Test's own steps, disabled ones counted; undefined for the Project's setup steps. */
+export function testStepsOfPlan(plan: Pick<PlainLanguagePlan, 'steps'>, job: Pick<RunJob, 'steps'>): Array<number | undefined> {
+  const enabled = (job.steps ?? []).flatMap((step, index) => (step.disabled ? [] : [index]));
+  const setup = plan.steps.filter((step) => step.setup).length;
+  return plan.steps.map((_, index) => (index < setup ? undefined : enabled[index - setup]));
+}
+
 export function computeSkippedPrefixHash(handoff: Pick<WebPlanStepHandoff, 'sourceTestId' | 'sourceTestVersion' | 'includedStepOrdinalEnd' | 'authContinuation'>): string {
   const skipOrdinals = [...(handoff.authContinuation?.skipPrefixStepOrdinals ?? [])].sort((a, b) => a - b);
   const payload = JSON.stringify({
