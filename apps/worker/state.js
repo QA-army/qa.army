@@ -33,11 +33,11 @@ async function append(tx, run, type, info = {}) {
   );
 }
 
-async function save(tx, run, receipt = null) {
+async function save(tx, run, receipt = null, outcome = null) {
   validateContract("Run", run);
   await tx.query(
-    "UPDATE qa_runs SET snapshot=$3,receipt=COALESCE($4,receipt) WHERE run_id=$1 AND attempt_id=$2",
-    [run.runId, run.attemptId, JSON.stringify(run), receipt && JSON.stringify(receipt)],
+    "UPDATE qa_runs SET snapshot=$3,receipt=COALESCE($4,receipt),outcome=COALESCE($5,outcome) WHERE run_id=$1 AND attempt_id=$2",
+    [run.runId, run.attemptId, JSON.stringify(run), receipt && JSON.stringify(receipt), outcome && JSON.stringify(outcome)],
   );
 }
 
@@ -184,17 +184,23 @@ async function verifiedReceipt(tx, run) {
   return receipt;
 }
 
-async function finalize(tx, current, state, cleanup, detail) {
+async function prepareFinalize(tx, current, state, cleanup, detail) {
   const run = terminalSnapshot(current, state, cleanup);
   await append(tx, run, "terminal", detail ? { detail } : {});
   await append(tx, run, "cleanup");
   await append(tx, run, "receipt");
-  await save(tx, run, await verifiedReceipt(tx, run));
+  const receipt = await verifiedReceipt(tx, run);
+  return { run, receipt };
+}
+
+async function finalize(tx, current, state, cleanup, detail) {
+  const { run, receipt } = await prepareFinalize(tx, current, state, cleanup, detail);
+  await save(tx, run, receipt);
 }
 
 // The browser has released its resources. Commit the observed result before
 // completing the Temporal activity, so recovery never needs to visit the target.
-async function checkpoint(store, ref, test, result, detail) {
+async function checkpoint(store, ref, test, result, detail, { publish = false } = {}) {
   return store.transaction(async (tx) => {
     const { snapshot: run, cancel_requested: cancelled, outcome } = await lock(tx, ref);
     if (!open(run) || outcome) return;
@@ -215,34 +221,39 @@ async function checkpoint(store, ref, test, result, detail) {
     if (detail) {
       for (const step of run.steps) if (step.status === "pending" || step.status === "running") step.status = "unknown";
     }
-    await verifiedReceipt(tx, terminalSnapshot(run, state, result.cleanupState));
+    const outcomeRecord = { state, cleanupState: result.cleanupState, detail };
+    let target = run;
+    let receipt = null;
+    if (publish) {
+      ({ run: target, receipt } = await prepareFinalize(tx, run, state, result.cleanupState, detail));
+    } else {
+      await verifiedReceipt(tx, terminalSnapshot(run, state, result.cleanupState));
+    }
     if (Array.isArray(result.bugCandidates) && result.bugCandidates.length > 0) {
       await ingestBugCandidates(tx, {
-        workspaceId: run.workspaceId,
-        projectId: run.projectId,
-        runId: run.runId,
+        workspaceId: target.workspaceId,
+        projectId: target.projectId,
+        runId: target.runId,
         attempt: 1,
-        commitSha: run.admission?.candidate?.revision ?? null,
-        testId: run.admission?.testId ?? null,
+        commitSha: target.admission?.candidate?.revision ?? null,
+        testId: target.admission?.testId ?? null,
         source: "MAIN_RUN",
         candidates: result.bugCandidates,
       });
     }
-    await tx.query("UPDATE qa_runs SET outcome=$3 WHERE run_id=$1 AND attempt_id=$2",
-      [ref.runId, ref.attemptId, JSON.stringify({ state, cleanupState: result.cleanupState, detail })]);
-    await save(tx, run);
+    await save(tx, target, receipt, outcomeRecord);
   });
 }
 
-export async function recordOutcome(store, ref, test, result) {
-  try { await checkpoint(store, ref, test, result); }
+export async function recordOutcome(store, ref, test, result, options) {
+  try { await checkpoint(store, ref, test, result, undefined, options); }
   catch (error) {
     if (!(error instanceof InvalidObservation)) throw error;
     // The transaction rejected malformed result data. Only observations
     // committed by earlier, validated callbacks survive in this error receipt.
     await checkpoint(store, ref, test, {
       state: "error", cleanupState: result?.cleanupState === "complete" ? "complete" : "error", steps: [], evidence: [],
-    }, "Adapter returned an invalid observation.");
+    }, "Adapter returned an invalid observation.", options);
   }
 }
 
