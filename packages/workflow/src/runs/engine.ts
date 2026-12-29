@@ -13,7 +13,7 @@ import type { EvidenceFacts } from '../status/run-status.ts';
 export type WebPlanCapturePolicy = 'STANDARD' | 'SANITIZED_FULL_CHROME' | 'ENTIRE_ATTEMPT_NO_VIDEO';
 
 export interface WebPlanPlainStep {
-  type: 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
+  type: 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link' | 'files';
   title: string;
   setup?: boolean;
   evidence?: { dom: boolean; explore?: boolean };

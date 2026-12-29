@@ -28,7 +28,7 @@ import { EngineError, type RunJob, type WebPlanCapturePolicy, type WebPlanStepHa
 /** The generic test, relative to e2e/mobile. */
 export const PLAIN_LANGUAGE_TEST = 'tests/workspace/plain-language.e2e.ts';
 
-export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link';
+export type PlainStepType = 'act' | 'assert' | 'login' | 'screenshot' | 'signup' | 'verify_otp' | 'verify_link' | 'files';
 
 export interface PlainStep {
   type: PlainStepType;
@@ -88,6 +88,7 @@ const RUNNABLE: ReadonlySet<string> = new Set<PlainStepType>([
   'signup',
   'verify_otp',
   'verify_link',
+  'files',
 ]);
 
 /**
@@ -101,7 +102,7 @@ function plainSteps(steps: readonly TestStep[] | undefined, verify: readonly Ver
     if (step.disabled) continue;
     const stepType = String(step.type).toLowerCase();
     if (!RUNNABLE.has(stepType)) {
-      throw new EngineError('STEP_UNSUPPORTED', `A "${step.type}" step can't run as plain language yet (act, assert, login, screenshot, signup, verify_otp and verify_link can)`, { stage: 'dispatch' });
+      throw new EngineError('STEP_UNSUPPORTED', `A "${step.type}" step can't run as plain language yet (act, assert, login, screenshot, signup, verify_otp, verify_link and files can)`, { stage: 'dispatch' });
     }
     const title = (step.title ?? '').trim();
     // A login step needs no words; every other step is its words.
