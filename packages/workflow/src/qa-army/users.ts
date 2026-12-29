@@ -17,7 +17,7 @@
 // worker takes its account back at its next sign of life (renew), if no new run took it first.
 import type { RunJob } from '../runs/engine.ts';
 import { EngineError } from '../runs/engine.ts';
-import { signInOrigins, webOrigin } from '../runs/sign-in-scope.ts';
+import { webOrigin, webOrigins } from '../runs/sign-in-scope.ts';
 import type { TestUser } from '../runs/e2e/device-engine.ts';
 import type { AccountLabel, UserPool } from '../temporal/activities.ts';
 
@@ -47,7 +47,7 @@ export function userFromEnv(env: NodeJS.ProcessEnv): TestUser | undefined {
   const email = env.QA_ARMY_USER_EMAIL;
   const password = env.QA_ARMY_USER_PASSWORD;
   if (!email || !password) return undefined;
-  const origins = signInOrigins(null, (env.QA_ARMY_USER_ORIGINS ?? '').split(','));
+  const origins = webOrigins((env.QA_ARMY_USER_ORIGINS ?? '').split(','));
   return { email, password, ...(env.QA_ARMY_USER_OTP ? { otp: env.QA_ARMY_USER_OTP } : {}), ...(origins.length > 0 ? { origins } : {}) };
 }
 
@@ -93,7 +93,7 @@ export function poolAccountsFrom(raw: string | undefined, fallbackOtp?: string):
       label,
       product: product as Product,
       kind: 'pool' as const,
-      user: { email: u.email as string, password: u.password as string, ...(otp ? { otp } : {}), ...(u.origins ? { origins: signInOrigins(null, u.origins as string[]) } : {}) },
+      user: { email: u.email as string, password: u.password as string, ...(otp ? { otp } : {}), ...(u.origins ? { origins: webOrigins(u.origins as string[]) } : {}) },
     };
   });
 }

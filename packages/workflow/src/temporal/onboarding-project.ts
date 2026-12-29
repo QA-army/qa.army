@@ -77,6 +77,8 @@ export interface OnboardingProjectActivities {
     readonly probe?: FastProbeOutput;
     readonly warningCode: 'DISCOVERY_UNAVAILABLE' | 'PLANNING_UNAVAILABLE';
     readonly reason: string;
+    /** The other site the target redirects to, when that is why nothing was explored. */
+    readonly redirectedTo?: string;
   }): Promise<StarterSuiteCommitResult>;
   hydrateProjectIntent(input: {
     readonly request: OnboardingProjectWorkflowInput;
@@ -205,6 +207,9 @@ export async function OnboardingProjectWorkflow(
       parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
       args: [discoveryInput],
     });
+    // The site redirected to its own "www." or https form: Tests, Memory and Personas belong to that address.
+    if (exploreResult.settledTargetUrl) probe = { ...probe, safeTargetUrl: exploreResult.settledTargetUrl };
+    if (exploreResult.redirectedTo) fallbackReason = exploreResult.summary;
   } catch (error) {
     if (isCancellation(error)) throw error;
     const fatalCode = extractFatalTargetCode(error);
@@ -248,6 +253,7 @@ export async function OnboardingProjectWorkflow(
       probe,
       warningCode: 'DISCOVERY_UNAVAILABLE',
       reason: fallbackReason,
+      ...(exploreResult?.redirectedTo ? { redirectedTo: exploreResult.redirectedTo } : {}),
     });
   }
 

@@ -3,7 +3,7 @@
 // address itself (https://e2e.com/docs/security), so the check sits on the fill: Playwright's own, on the
 // element e2e chose. If that cannot be put in place, the value is not handed over.
 import { ConfigurationError } from '@e2e-dev/core/engine';
-import { assertSignInSite, type FieldHandle, SignInSiteError, signInOriginsFromEnv } from '../../../src/runs/sign-in-scope.ts';
+import { assertSignInSite, type FieldHandle, SignInSiteError, signInSitesFromEnv } from '../../../src/runs/sign-in-scope.ts';
 import { getActiveWebSurface } from './live-frame-capture.ts';
 
 interface Fillable {
@@ -27,7 +27,7 @@ async function guardFills(): Promise<void> {
     const fill = onElement.fill;
     onElement.fill = async function (this: FieldHandle, value, options) {
       if (scoped.has(value)) {
-        await assertSignInSite(this, signInOriginsFromEnv(process.env)).catch((err: unknown) => {
+        await assertSignInSite(this, signInSitesFromEnv(process.env)).catch((err: unknown) => {
           if (err instanceof SignInSiteError) refused = err;
           throw err;
         });

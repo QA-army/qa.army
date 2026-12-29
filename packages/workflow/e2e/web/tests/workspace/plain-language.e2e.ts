@@ -37,13 +37,14 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expect, secrets, type VisionMode } from 'e2e';
 import { ConfigurationError } from '@e2e-dev/core/engine';
-import { classifyStepComplexity, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { classifyStepComplexity, navigationTarget, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
+import { isFieldCheck, readFields } from '../../lib/field-values.ts';
 import { readLinkParams } from '../../lib/link-targets.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import { writeSettledCheck } from '../../lib/judged.ts';
 import { assertSignInEntered, stopAtRefusal } from '../../lib/sign-in-scope.ts';
-import { type DecidedOn, earlyLook, isAnswer, pictureNow, ScreenTrail, secondLook } from '../../lib/second-look.ts';
+import { type DecidedOn, earlyLook, isAnswer, livePage, pageSays, pictureNow, ScreenTrail, secondLook } from '../../lib/second-look.ts';
 import { WaitGate } from '../../lib/wait-gate.ts';
 import {
   continuationTokenFor,
@@ -78,17 +79,28 @@ function isWaitTimeout(err: unknown): boolean {
   return e?.code === 'STEP_TIMEOUT' || (e?.code === 'ACTION_FAILED' && /^\s*operation timed out\.?\s*$/i.test(e.message ?? ''));
 }
 
+/** What the runner reads from the live page for the judge: where its links go, and what its form fields hold. */
+async function pageFacts(check: string, links: boolean) {
+  const [targets, fields] = await Promise.all([links ? readLinkParams(check) : undefined, readFields(check)]);
+  const params = { ...targets, ...fields?.params };
+  return { params: Object.keys(params).length > 0 ? params : undefined, key: JSON.stringify([targets ?? null, fields?.key ?? null]) };
+}
+
 /** A look down the page while a wait is on, which can pass the check through the gate of that wait. */
 type EarlyLook = (wait: { gate: WaitGate; until: number; signal: AbortSignal }) => Promise<DecidedOn | null>;
 
 async function settled(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false, early?: EarlyLook): Promise<DecidedOn> {
   const until = Date.now() + Number(process.env.QAARMY_SETTLE_MS ?? 45_000);
-  const wait = async () => {
-    const params = links ? await readLinkParams(condition) : undefined;
-    await agent.waitFor(condition, { timeout: Math.max(1_000, until - Date.now()), vision, ...(params ? { params } : {}) });
-  };
   const over = new AbortController();
   const gate = early && WaitGate.open(pictureNow);
+  const wait = async (): Promise<void> => {
+    if (isFieldCheck(condition)) return await waitOnFields(agent, condition, vision, links, until, gate);
+    const { params, key } = await pageFacts(condition, links);
+    await agent.waitFor(condition, { timeout: Math.max(1_000, until - Date.now()), vision, ...(params ? { params } : {}) });
+    // The page may have changed its links since: a pass on where they went before does not count.
+    if (!params || (await pageFacts(condition, links)).key === key) return;
+    await (until - Date.now() > 1_000 ? wait() : finalAssert(agent, condition, vision, links));
+  };
   const look = gate ? early({ gate, until, signal: over.signal }).catch(() => null) : null;
   // Its answer when it passed the check; otherwise it is ended, with the page back where it was.
   const answer = async () => {
@@ -113,10 +125,57 @@ async function settled(agent: Fixtures['agent'], condition: string, vision: Visi
   return (await answer()) ?? {};
 }
 
+/** How often a wait on fields looks at the page, how soon it asks its judge again about a new screen, how many times it asks, and how long one answer may take. */
+const FIELD_WAIT = { lookMs: 300, screenMs: 3_000, asks: 12, judgeMs: 30_000 };
+
+/**
+ * waitFor for a check about form fields. waitFor reads its parameters once, so its judge would go on hearing what the
+ * fields held when the wait began. Here each judgment gets the fields as they are, and is asked for again as soon as a
+ * field that the check is about changes, or, as in waitFor, when the screen has changed. A pass counts only while the
+ * fields still hold what the judge was told.
+ */
+async function waitOnFields(agent: Fixtures['agent'], condition: string, vision: VisionMode, links: boolean, until: number, gate: WaitGate | undefined): Promise<void> {
+  const screenNow = async () => {
+    const page = livePage();
+    const [says, picture] = await Promise.all([page ? pageSays(page) : null, pictureNow()]);
+    return { text: JSON.stringify(says), picture };
+  };
+  type Screen = Awaited<ReturnType<typeof screenNow>>;
+  // A picture that could not be taken says nothing.
+  const sameScreen = (a: Screen, b: Screen) => a.text === b.text && (!a.picture || !b.picture || Buffer.compare(a.picture, b.picture) === 0);
+  for (let asked = 1; ; asked++) {
+    const [facts, screen] = await Promise.all([pageFacts(condition, links), screenNow()]);
+    const askedAt = Date.now();
+    let said: unknown = null;
+    try {
+      // An answer that is not there when the wait ends is a wait that ran out.
+      const timeout = Math.max(1_000, Math.min(FIELD_WAIT.judgeMs, until - askedAt));
+      await agent.assert(condition, { vision, timeout, ...(facts.params ? { params: facts.params } : {}) });
+    } catch (err) {
+      if (!isAnswer(err) && !isWaitTimeout(err)) throw err;
+      said = err;
+    }
+    for (;;) {
+      const sameFacts = (await pageFacts(condition, links)).key === facts.key;
+      if (said === null && sameFacts) return;
+      const over = Date.now() >= until;
+      // The judge has just said so of the page as it is.
+      if (over && sameFacts && (said as { code?: string } | null)?.code === 'ASSERTION_FAILED' && sameScreen(await screenNow(), screen)) throw said;
+      if (over) return await finalAssert(agent, condition, vision, links);
+      if (asked < FIELD_WAIT.asks) {
+        if (!sameFacts) gate?.changed();
+        if (!sameFacts || isWaitTimeout(said)) break;
+        if (Date.now() - askedAt >= FIELD_WAIT.screenMs && !sameScreen(await screenNow(), screen)) break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, FIELD_WAIT.lookMs));
+    }
+  }
+}
+
 /** The verdict on a settled screen. If the low-cost judge cannot decide, the primary model judges it once. */
 async function finalAssert(agent: Fixtures['agent'], condition: string, vision: VisionMode, links = false): Promise<void> {
-  // Read again: the page may have changed its links since the wait began.
-  const params = links ? await readLinkParams(condition) : undefined;
+  // Read again: the page may have changed its links or fields since the wait began.
+  const { params } = await pageFacts(condition, links);
   const options = { vision, ...(params ? { params } : {}) };
   try {
     await agent.assert(condition, options);
@@ -201,14 +260,14 @@ async function checkOnWeb(agent: Fixtures['agent'], check: string, vision: Visio
 async function judgeOnWeb(agent: Fixtures['agent'], check: string, vision: VisionMode, startedAt: number, links: boolean, outDir: string): Promise<DecidedOn> {
   const checkedAt = Date.now();
   // Where a "fails" from the first judge stands, below, no early look may pass the check either.
-  const early: EarlyLook | undefined = links || vision !== 'only' ? undefined : async (wait) => await earlyLook({ ...secondLookModel(process.env, plan), check, outDir, checkedAt, ...wait });
+  const early: EarlyLook | undefined = links || vision !== 'only' ? undefined : async (wait) => await earlyLook({ ...secondLookModel(process.env, plan), check, outDir, checkedAt, fields: () => readFields(check), ...wait });
   try {
     return await settledOnWeb(agent, check, vision, links, early);
   } catch (answer) {
     const failed = (answer as { code?: string }).code === 'ASSERTION_FAILED';
     const budgetMs = Math.min(LOOK_MS.most, startedAt + STEP_LIMIT_MS - REPORT_MS - Date.now());
     if (!isAnswer(answer) || (failed && (links || vision !== 'only')) || budgetMs < LOOK_MS.least) throw answer;
-    return await secondLook({ ...secondLookModel(process.env, plan), check, answer, ...(links ? { links: await readLinkParams(check) } : {}), trail, outDir, waitedMs: Date.now() - checkedAt, budgetMs });
+    return await secondLook({ ...secondLookModel(process.env, plan), check, answer, ...(links ? { links: await readLinkParams(check) } : {}), fields: (await readFields(check))?.params, trail, outDir, waitedMs: Date.now() - checkedAt, budgetMs });
   }
 }
 
@@ -267,7 +326,7 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
-async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string, startedAt = Date.now()): Promise<DecidedOn> {
+async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string, startedAt = Date.now(), timeoutMs?: number): Promise<DecidedOn> {
   if (step.type === 'assert' && !step.selector) {
     if (WATCH.test(step.title) || step.evidence?.explore) throw new Error(`"${step.title.slice(0, 80)}" needs a phone-only helper (watch or explore), not on the Web lane`);
     return await checkOnWeb(fixtures.agent, step.title, visionFor(step), startedAt, step.evidence?.links);
@@ -275,7 +334,7 @@ async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent'
   if (NO_TRAIL.has(step.type)) trail.clear();
   else if (step.type === 'act') await trail.start(step.title);
   try {
-    await doStep(step, fixtures, label);
+    await doStep(step, fixtures, label, timeoutMs);
   } finally {
     await trail.stop();
     assertSignInEntered();
@@ -283,7 +342,7 @@ async function runStep(step: PlainStep, fixtures: Pick<Fixtures, 'app' | 'agent'
   return {};
 }
 
-async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string): Promise<void> {
+async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, 'app' | 'agent' | 'browser'>, label: string, timeoutMs?: number): Promise<void> {
   switch (step.type) {
     case 'act': {
       const currentUrl = await resolveCurrentPageUrl(browser);
@@ -304,23 +363,26 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
           // Ignore invalid current URL.
         }
       }
-      const relativePath = parseRelativeNavigationStep(step.title, baseOrigin);
-      if (relativePath) {
+      const destination = navigationTarget(step.title, baseOrigin);
+      if (destination) {
         if (currentUrl && baseOrigin) {
           const normalizedCurrent = normalizeHttpUrl(currentUrl);
-          const normalizedDest = normalizeHttpUrl(new URL(relativePath, baseOrigin).href);
+          const normalizedDest = normalizeHttpUrl(new URL(destination, baseOrigin).href);
           if (normalizedCurrent && normalizedDest && normalizedCurrent === normalizedDest) {
             return;
           }
         }
-        await app.open(relativePath);
+        await app.open(destination);
         return;
       }
       if (step.selector) {
         await browser.locator(step.selector).tap();
         return;
       }
-      await agent.act(step.title, classifyStepComplexity(step) === 'simple' ? { agent: 'fast' } : undefined);
+      await agent.act(step.title, {
+        ...(classifyStepComplexity(step) === 'simple' ? { agent: 'fast' } : {}),
+        ...(timeoutMs ? { timeout: timeoutMs } : {}),
+      });
       return;
     }
     case 'assert':
@@ -466,7 +528,7 @@ async function executePlanSteps(
       const isDirectBrowserStep =
         step.type === 'screenshot'
         || Boolean(step.selector && (step.type === 'act' || step.type === 'assert'))
-        || (step.type === 'act' && Boolean(parseRelativeNavigationStep(step.title, process.env.QAARMY_TARGET_URL?.trim() || undefined)));
+        || (step.type === 'act' && Boolean(navigationTarget(step.title, process.env.QAARMY_TARGET_URL?.trim() || undefined)));
       const isLlmOrchestrated = !isDirectBrowserStep;
       const begin = await sensor.beginStep();
       let actionWindow: unknown;
@@ -925,6 +987,8 @@ if (plan && plan.stepHandoff) {
               stepOrdinal?: number;
               step?: PlainStep;
               isLastStep?: boolean;
+              /** The most this step may take, not counting opening the app. */
+              timeoutMs?: number;
             };
             try {
               msg = JSON.parse(line) as typeof msg;
@@ -944,6 +1008,7 @@ if (plan && plan.stepHandoff) {
             }
             const step = msg.step;
             const started = Date.now();
+            let stepStarted = started;
             try {
               if (!openedOnce) {
                 const firstOpensDirectly =
@@ -953,10 +1018,11 @@ if (plan && plan.stepHandoff) {
                 }
                 attached = await attachRunCapture(browser, plan?.projectId, { existingSensor: pre.sensor });
                 openedOnce = true;
+                stepStarted = Date.now();
               }
               const words = step.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || step.type;
               const label = `${msg.stepOrdinal ?? 1}-${words}`;
-              let { decidedOn } = await runStep(step, { app, agent, browser }, label, started);
+              let { decidedOn } = await runStep(step, { app, agent, browser }, label, started, msg.timeoutMs);
               if (step.type === 'login' || (msg.isLastStep === true && step.type === 'act' && !step.selector)) {
                 ({ decidedOn } = await checkOnWeb(agent, outcome(step), true, started));
               }
@@ -970,7 +1036,9 @@ if (plan && plan.stepHandoff) {
               })}\n`);
             } catch (err) {
               const e = err as { code?: unknown; message?: unknown; name?: unknown } & DecidedOn;
-              const errorCode = typeof e?.code === 'string' && e.code.trim() ? e.code.trim() : undefined;
+              // Whatever the step was doing when its limit passed, the limit is why it ended.
+              const outOfTime = msg.timeoutMs !== undefined && Date.now() - stepStarted >= msg.timeoutMs;
+              const errorCode = outOfTime ? 'STEP_TIMEOUT' : typeof e?.code === 'string' && e.code.trim() ? e.code.trim() : undefined;
               const errorMessage = err instanceof Error ? err.message : String(err);
               const observedUrl = await resolveCurrentPageUrl(browser).catch(() => undefined);
               conn.write(`${JSON.stringify({

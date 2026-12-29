@@ -170,6 +170,10 @@ function finalizeE2eActivities(
 }
 
 export const DEFAULT_STEP_TIMEOUT_MS = 90_000;
+/** The step server ends a step at its own limit and stays up. This long after, it is taken as hung and closed. */
+const STEP_LIMIT_GRACE_MS = 5_000;
+/** The first step of a session also opens the app, which its limit leaves out. */
+const FIRST_OPEN_GRACE_MS = 15_000;
 
 export interface E2eStepRunnerOptions {
   /** Root directory containing `e2e/web` (or `e2e/mobile`). */
@@ -649,6 +653,8 @@ export class E2eStepRunner implements StepRunnerPort {
     readonly resolved: { readonly cdpEndpoint: string; readonly vercelBypassSecret?: string };
     readonly user?: TestUser;
     readonly logDir: string;
+    /** The session's steps each have their own short limit (an exploration). */
+    readonly shortSteps: boolean;
     readonly onLine: (line: string) => void;
   }): Promise<PersistentE2eSession> {
     const existing = this.#sessions.get(params.session.sessionId);
@@ -733,6 +739,8 @@ export class E2eStepRunner implements StepRunnerPort {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...baseEnv,
+          // One small action against the clock. What to do next is the planner's call, not this model's.
+          ...(params.shortSteps ? { QAARMY_AGENT_EFFORT: baseEnv.QAARMY_EXPLORE_EFFORT?.trim() || 'low' } : {}),
           QAARMY_TARGET_URL: params.job.targetUrl ?? params.session.targetOrigin,
           QAARMY_CDP_ENDPOINT: params.resolved.cdpEndpoint,
           QAARMY_STEP_SLICE: '1',
@@ -961,11 +969,16 @@ export class E2eStepRunner implements StepRunnerPort {
       resolved: params.resolved,
       user: params.user,
       logDir: params.logDir,
+      shortSteps: context.timeoutMs !== undefined,
       onLine,
     });
 
     const reqId = `req-${++entry.reqSeq}`;
-    const timeoutMs = this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+    const limitMs = context.timeoutMs;
+    const timeoutMs = Math.min(
+      this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+      limitMs ? limitMs + (entry.reqSeq === 1 ? FIRST_OPEN_GRACE_MS : STEP_LIMIT_GRACE_MS) : Infinity,
+    );
     const response = await new Promise<StepServerResponse>((res, rej) => {
       const timer = setTimeout(() => {
         entry.pending.delete(reqId);
@@ -999,7 +1012,7 @@ export class E2eStepRunner implements StepRunnerPort {
           rej(err);
         },
       });
-      entry.socket!.write(`${JSON.stringify({ cmd: 'step', id: reqId, stepOrdinal, step: plainStep, isLastStep: params.isLastStep })}\n`);
+      entry.socket!.write(`${JSON.stringify({ cmd: 'step', id: reqId, stepOrdinal, step: plainStep, isLastStep: params.isLastStep, ...(limitMs ? { timeoutMs: limitMs } : {}) })}\n`);
     }).catch(async (err) => {
       entry.hasFailure = true;
       if (err instanceof EngineError && err.code === 'STEP_TIMEOUT') {
@@ -1256,7 +1269,7 @@ export class E2eStepRunner implements StepRunnerPort {
     }
 
     const totalEnabledSteps = [...(job.setup ?? []), ...(job.steps ?? [])].filter((s) => !s.disabled).length;
-    const isLastStep = totalEnabledSteps > 0 && stepOrdinal >= totalEnabledSteps;
+    const isLastStep = context.checkGoal !== false && totalEnabledSteps > 0 && stepOrdinal >= totalEnabledSteps;
 
     await emit({
       eventId: `${stepId}:a${attempt}:started`,

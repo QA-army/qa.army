@@ -3,10 +3,11 @@
 // of entry, so a redirect, a new tab, a frame or a page that changed since the last look are all covered:
 //   - the document that holds the field, and every page that document is framed in
 //   - the address the field's form sends to
-// An https page on the same registrable domain as one of them counts as well, so a move from the apex to www or
-// from app to auth needs no listing. Domains are told apart with the public suffix list, private section
-// included: two customers of one hosting provider are two sites. Addresses without a registrable domain (IP
-// addresses, localhost, suffixes that are not on the list) match exactly, and so does any other port.
+// An https page on the same registrable domain as the Run's own site counts as well, so a move from the apex to
+// www or from app to auth needs no listing. The account's addresses match exactly: a login provider gives every
+// customer a subdomain of one domain, so a listed site says nothing about its neighbours. Domains are told apart
+// with the public suffix list, private section included. Addresses without a registrable domain (IP addresses,
+// localhost, suffixes that are not on the list) match exactly, and so does any other port.
 // Anywhere else nothing is entered and the step ends POLICY_DENIED: the Run could not be carried out, which
 // says nothing about the product.
 //
@@ -41,19 +42,28 @@ export function webOrigin(url: string | null | undefined): string | null {
   }
 }
 
-/** The Run's own site first, then what the account lists. */
-export function signInOrigins(targetUrl: string | null | undefined, listed: readonly unknown[] = []): string[] {
-  return [...new Set([targetUrl, ...listed].map((url) => webOrigin(typeof url === 'string' ? url : null)).filter((origin): origin is string => origin !== null))];
+/** Where a saved sign-in may be entered: the Run's own site, and what the account names (its sign-in address included). */
+export interface SignInSites {
+  readonly own: string | null;
+  readonly listed: readonly string[];
 }
 
-export function signInOriginsFromEnv(env: NodeJS.ProcessEnv): string[] {
+export function webOrigins(urls: readonly unknown[]): string[] {
+  return [...new Set(urls.map((url) => webOrigin(typeof url === 'string' ? url : null)).filter((origin): origin is string => origin !== null))];
+}
+
+export function signInSites(targetUrl: string | null | undefined, listed: readonly unknown[] = []): SignInSites {
+  return { own: webOrigin(targetUrl), listed: webOrigins(listed) };
+}
+
+export function signInSitesFromEnv(env: NodeJS.ProcessEnv): SignInSites {
   let listed: unknown = [];
   try {
     listed = JSON.parse(env[SIGN_IN_ORIGINS_ENV] ?? '[]');
   } catch {
     // Not a list: only the Run's own site.
   }
-  return signInOrigins(env.QAARMY_TARGET_URL, Array.isArray(listed) ? listed : []);
+  return signInSites(env.QAARMY_TARGET_URL, Array.isArray(listed) ? listed : []);
 }
 
 /** The domain one owner registered, else null: none for an IP address, localhost, a suffix itself or an unknown suffix. */
@@ -62,11 +72,12 @@ function registrableDomain(origin: string): string | null {
   return domain && (isIcann || isPrivate) ? domain : null;
 }
 
-export function mayUseSignIn(origin: string, allowed: readonly string[]): boolean {
-  if (allowed.includes(origin)) return true;
+export function mayUseSignIn(origin: string, { own, listed }: SignInSites): boolean {
+  if (origin === own || listed.includes(origin)) return true;
+  if (!own) return false;
   const { protocol, port } = new URL(origin);
   const domain = protocol === 'https:' && port === '' ? registrableDomain(origin) : null;
-  return domain !== null && allowed.some((site) => registrableDomain(site) === domain);
+  return domain !== null && domain === registrableDomain(own);
 }
 
 export class SignInSiteError extends Error {
@@ -81,22 +92,26 @@ export class SignInSiteError extends Error {
 
 export interface FormField {
   readonly form: unknown;
-  readonly ownerDocument: { readonly baseURI: string; querySelectorAll(selector: string): Iterable<{ readonly form: unknown }> };
+  readonly ownerDocument: { readonly baseURI: string };
+  getRootNode(): { querySelectorAll(selector: string): Iterable<{ readonly form: unknown }> };
 }
 
-/** The addresses the field's form can send to, its buttons' own included. Runs in the page. */
+/**
+ * The addresses the field's form can send to, its buttons' own included. Runs in the page. Every button counts,
+ * not only the default one: the password stays in the form, and a later step can click any of them.
+ */
 function formTargets(field: FormField): string[] {
   const { form, ownerDocument: page } = field;
   if (!form) return [];
   // Read from the prototype: a form's own fields can be named "action" or "getAttribute".
   const read = (globalThis as unknown as { Element: { prototype: { getAttribute(name: string): string | null } } }).Element.prototype.getAttribute;
-  return [read.call(form, 'action'), ...[...page.querySelectorAll('[formaction]')].filter((button) => button.form === form).map((button) => read.call(button, 'formaction'))]
+  return [read.call(form, 'action'), ...[...field.getRootNode().querySelectorAll('[formaction]')].filter((button) => button.form === form).map((button) => read.call(button, 'formaction'))]
     .filter((target) => target !== null && target !== '')
     .map((target) => (URL.canParse(target!, page.baseURI) ? new URL(target!, page.baseURI).href : 'invalid:'));
 }
 
 /** Refuses the field unless everything that would receive its value is on the list. */
-export async function assertSignInSite(field: FieldHandle, allowed: readonly string[]): Promise<void> {
+export async function assertSignInSite(field: FieldHandle, sites: SignInSites): Promise<void> {
   let frame = await field.ownerFrame();
   if (!frame) throw new SignInSiteError(null);
   for (; frame; frame = frame.parentFrame()) {
@@ -104,12 +119,13 @@ export async function assertSignInSite(field: FieldHandle, allowed: readonly str
     // A frame with no address of its own (about:blank, srcdoc) belongs to the page around it.
     if (/^about:/.test(url) && frame.parentFrame()) continue;
     const origin = webOrigin(url);
-    if (!origin || !mayUseSignIn(origin, allowed)) throw new SignInSiteError(origin);
+    if (!origin || !mayUseSignIn(origin, sites)) throw new SignInSiteError(origin);
   }
   for (const target of await field.evaluate(formTargets)) {
-    if (/^javascript:/i.test(target)) continue;
+    // Neither sends anything anywhere: a script on the page, which was checked above, handles the form.
+    if (/^(?:javascript:|about:blank(?:[?#]|$))/i.test(target)) continue;
     const origin = webOrigin(target);
-    if (!origin || !mayUseSignIn(origin, allowed)) throw new SignInSiteError(origin);
+    if (!origin || !mayUseSignIn(origin, sites)) throw new SignInSiteError(origin);
   }
 }
 
@@ -125,7 +141,7 @@ interface TypingPage {
  * Runs `act` with a placeholder for the password. Typing the placeholder enters the password in the field
  * that has the focus, if that field may have it.
  */
-export async function withSavedPassword<T>(page: unknown, password: string, allowed: readonly string[], act: (placeholder: string) => Promise<T>): Promise<T> {
+export async function withSavedPassword<T>(page: unknown, password: string, sites: SignInSites, act: (placeholder: string) => Promise<T>): Promise<T> {
   const { keyboard } = page as TypingPage;
   if (!keyboard) return await act(PASSWORD_PLACEHOLDER);
   const { type, insertText } = keyboard;
@@ -133,7 +149,7 @@ export async function withSavedPassword<T>(page: unknown, password: string, allo
   const enter = async (): Promise<void> => {
     const field = await focusedField(page as Required<TypingPage>);
     try {
-      await assertSignInSite(field, allowed);
+      await assertSignInSite(field, sites);
       await field.fill(password);
     } catch (err) {
       if (err instanceof SignInSiteError) refused = err;
@@ -155,11 +171,14 @@ export async function withSavedPassword<T>(page: unknown, password: string, allo
   }
 }
 
+/** The element with the focus. The document itself only names the web component around it. */
+const FOCUSED = '(() => { let at = document.activeElement; while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement; return at; })()';
+
 async function focusedField(page: Required<TypingPage>): Promise<FieldHandle> {
   let scope: Pick<Required<TypingPage>, 'evaluateHandle'> | null = page;
   let field: FieldHandle | null = null;
   while (scope) {
-    field = (await scope.evaluateHandle('document.activeElement')).asElement() as FieldHandle | null;
+    field = (await scope.evaluateHandle(FOCUSED)).asElement() as FieldHandle | null;
     scope = field ? await field.contentFrame() : null;
   }
   if (!field) throw new Error('No field has the focus, so the password was not entered');

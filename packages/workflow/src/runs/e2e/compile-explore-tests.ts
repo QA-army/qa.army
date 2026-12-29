@@ -4,6 +4,7 @@
 //   - clean-session `repro_*` candidates for findings with severity <= 2 (severity >= 3 excluded)
 //   - project appMap snapshot ({ routes, redirects, verifiedFlows, updatedAt })
 import { createHash } from 'node:crypto';
+import { openedRoute } from '../../temporal/explore-progress.ts';
 import type {
   CompiledExploreAppMap,
   CompiledExploreReproCandidate,
@@ -34,6 +35,9 @@ export interface CompileExploreTestsInput {
 }
 
 const MAX_COMPILED_TESTS = 5;
+const MAX_JOURNEY_STEPS = 6;
+/** How many plain page visits go into one Test. */
+const MAX_PAGES_PER_TOUR = 3;
 const MAX_APP_MAP_ROUTES = 50;
 const ASSET_EXT = /\.(?:png|jpe?g|webp|gif|svg|ico|css|js|mjs|json|map|woff2?|ttf|mp4)$/i;
 
@@ -197,7 +201,7 @@ function compileReproCandidate(
     if (!action) continue;
     steps.push({
       type: 'act',
-      title: action.slice(0, 200),
+      title: trimAssertionCleanly(action, 200),
       instruction: action,
       replayHint: {
         observedUrl,
@@ -209,7 +213,7 @@ function compileReproCandidate(
   }
 
   if (steps.length < 2) {
-    const fallbackTitle = stripSnapshotNodeRefs(goal?.trim() || finding.title).slice(0, 200);
+    const fallbackTitle = trimAssertionCleanly(stripSnapshotNodeRefs(goal?.trim() || finding.title), 200);
     steps.push({
       type: 'act',
       title: fallbackTitle,
@@ -223,7 +227,7 @@ function compileReproCandidate(
     stepIdx += 1;
   }
 
-  const assertTitle = stripSnapshotNodeRefs(`${finding.expected.trim()} (observed failure: ${finding.actual.trim()})`).slice(0, 240);
+  const assertTitle = trimAssertionCleanly(stripSnapshotNodeRefs(`${finding.expected.trim()} (observed failure: ${finding.actual.trim()})`), 240);
   steps.push({
     type: 'assert',
     title: assertTitle,
@@ -241,7 +245,7 @@ function compileReproCandidate(
     testId,
     severity: finding.severity,
     kind: finding.kind,
-    title: `Repro: ${finding.title}`.slice(0, 120),
+    title: trimAssertionCleanly(`Repro: ${finding.title}`, 120),
     startRoute,
     steps,
   };
@@ -250,8 +254,125 @@ function compileReproCandidate(
 interface StepWithContext {
   readonly stepIndex: number;
   readonly route: string;
+  /** The page the step began on, when the exploration recorded it. */
+  readonly fromRoute: string | null;
   readonly observedUrl: string;
   readonly step: ObservedExploreStep;
+}
+
+interface Journey {
+  readonly startRoute: string;
+  readonly items: readonly StepWithContext[];
+  readonly routes: readonly string[];
+}
+
+/** "Open /pricing": the step goes to a page by its address, so it needs nothing from the page before it. */
+function opensDirectly(step: ObservedExploreStep): boolean {
+  return openedRoute(step.instruction) !== null || openedRoute(step.title) !== null;
+}
+
+/**
+ * Cuts an exploration into the paths a person could walk: each action carries on from the page the last one ended
+ * on, and opening an address, or a gap in the path, begins a new one. Steps that did not pass or changed nothing
+ * are left out. Paths across pages come first, then paths with an action, then page visits, a few to a Test.
+ */
+function journeysOf(annotated: readonly StepWithContext[]): Journey[] {
+  const paths: StepWithContext[][] = [];
+  for (const item of annotated) {
+    const stayed = !opensDirectly(item.step) && item.fromRoute === item.route;
+    // Without a later look at the page, only a move to another page shows that a step did something.
+    if ((item.step.changed ?? !stayed) === false || !/^(?:passed|succeeded|ok|completed)$/i.test(item.step.status)) continue;
+    const path = paths.at(-1);
+    const last = path?.at(-1);
+    if (path && last && !opensDirectly(item.step) && item.fromRoute === last.route && path.length < MAX_JOURNEY_STEPS) path.push(item);
+    else paths.push([item]);
+  }
+  const journeys = paths.map((items): Journey => {
+    const first = items[0]!;
+    const startRoute = opensDirectly(first.step) ? first.route : (first.fromRoute ?? first.route);
+    return { startRoute, items, routes: [...new Set([startRoute, ...items.map((i) => i.route)])] };
+  });
+  const isVisit = (j: Journey) => j.items.every((i) => opensDirectly(i.step));
+  const visits = [...new Map(journeys.filter(isVisit).map((j) => [j.startRoute, j])).values()].filter(
+    (visit) => !journeys.some((j) => !isVisit(j) && j.routes.includes(visit.startRoute)),
+  );
+  const tours: Journey[] = [];
+  for (let i = 0; i < visits.length; i += MAX_PAGES_PER_TOUR) {
+    const group = visits.slice(i, i + MAX_PAGES_PER_TOUR);
+    tours.push({ startRoute: group[0]!.startRoute, items: group.flatMap((j) => j.items), routes: group.flatMap((j) => j.routes) });
+  }
+  const acting = journeys.filter((j) => !isVisit(j));
+  return [...acting.filter((j) => j.routes.length > 1), ...acting.filter((j) => j.routes.length === 1), ...tours];
+}
+
+function journeyTitle(journey: Journey): string {
+  const names = journey.routes.map(routeDisplayName);
+  if (journey.items.every((i) => opensDirectly(i.step))) return trimAssertionCleanly(`Visit ${listOf(names)}`, 120);
+  if (names.length > 1) return trimAssertionCleanly(`Go from ${names[0]} to ${names.at(-1)}`, 120);
+  const action = journey.items.find((i) => !opensDirectly(i.step))!;
+  return trimAssertionCleanly(stripSnapshotNodeRefs(action.step.title) || `Use ${names[0]}`, 120);
+}
+
+function listOf(names: readonly string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+function compileJourney(journey: Journey, base: URL): CompiledOnboardingTestCandidate {
+  const steps: CompiledExploreTestStep[] = [];
+  const urls = new Set<string>([new URL(journey.startRoute, base).href]);
+  const add = (type: 'act' | 'assert', text: string, route: string, observedUrl: string, stepIndex: number) => {
+    urls.add(observedUrl);
+    steps.push({ type, title: trimAssertionCleanly(text, 200), instruction: text, replayHint: { observedUrl, stepIndex, cacheHint: cacheHintFor(route, stepIndex, text) } });
+  };
+  const first = journey.items[0]!;
+  if (!opensDirectly(first.step)) add('act', `Open ${journey.startRoute}`, journey.startRoute, new URL(journey.startRoute, base).href, first.stepIndex);
+  for (const [i, item] of journey.items.entries()) {
+    const visit = opensDirectly(item.step);
+    const instruction = stripSnapshotNodeRefs(item.step.instruction || item.step.title) || `Use ${routeDisplayName(item.route)}`;
+    add('act', visit ? `Open ${item.route}` : instruction, item.route, item.observedUrl, item.stepIndex);
+    // A page visited on the way is checked before it is left. A path is checked where it ends.
+    if (visit ? opensDirectly(journey.items[i + 1]?.step ?? item.step) : i === journey.items.length - 1) {
+      add('assert', assertionTextFor(item.step, item.route), item.route, item.observedUrl, item.stepIndex);
+    }
+  }
+  const title = journeyTitle(journey);
+  const summaries = journey.items.map((i) => i.step.summary?.trim()).filter((text): text is string => Boolean(text));
+  return {
+    id: `test_${shaHex(`${base.origin}:${journey.startRoute}:${title}`, 20)}`,
+    title,
+    description: trimAssertionCleanly(summaries.slice(0, 2).join(' · ') || `Compiled from ${journey.items.length} explored step(s) across ${listOf(journey.routes)}.`, 300),
+    startRoute: journey.startRoute,
+    steps,
+    observedUrls: [...urls],
+  };
+}
+
+const ROUTE_INTENTS: readonly RegExp[] = [
+  /pric|plan|cart|checkout|shop|store|product|buy/i,
+  /sign-?up|register|get-?started|trial|demo|sign-?in|log-?in|account/i,
+  /feature|solution|how|doc|guide|help|about/i,
+];
+const NOT_A_PAGE = /(?:log|sign)-?_?out|\/(?:delete|remove|unsubscribe|api)(?:\/|$)/i;
+
+/** With nothing explored, the links found on the site still say which pages matter: one Test per kind of visitor. */
+function journeysFromRoutes(routes: readonly string[], base: URL, baseRoute: string): CompiledOnboardingTestCandidate[] {
+  const pages = [...new Set(routes.map((r) => toSameOriginRoute(r, base)))].filter(
+    (r): r is string => r !== null && r !== baseRoute && !ASSET_EXT.test(r) && !NOT_A_PAGE.test(r),
+  );
+  const groups = [...ROUTE_INTENTS, /./].map((intent, i) => pages.filter((p) => intent.test(p) && !ROUTE_INTENTS.slice(0, i).some((earlier) => earlier.test(p))));
+  return groups
+    .filter((group) => group.length > 0)
+    .map((group) => {
+      const visited = [baseRoute, ...group.slice(0, MAX_PAGES_PER_TOUR - 1)];
+      const items = visited.map((route, i): StepWithContext => ({
+        stepIndex: i + 1,
+        route,
+        fromRoute: null,
+        observedUrl: new URL(route, base).href,
+        step: { title: `Open ${route}`, instruction: `Open ${route}`, status: 'PASSED', summary: `The ${routeDisplayName(route)} page is shown, with its content and no error message` },
+      }));
+      return compileJourney({ startRoute: baseRoute, items, routes: visited }, base);
+    });
 }
 
 /**
@@ -295,20 +416,22 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
     return {
       stepIndex: idx + 1,
       route: resolvedRoute,
+      fromRoute: toSameOriginRoute(step.fromUrl, base),
       observedUrl: fullObservedUrl(resolvedRoute, step.observedUrl, base),
       step,
     };
   });
 
-  // 3. Group steps by distinct route journey while preserving discovery order.
+  // 3. An exploration that recorded where each step began becomes journeys. One that did not is grouped by page.
+  const traced = annotated.some((item) => item.fromRoute !== null);
   const buckets = new Map<string, StepWithContext[]>();
-  for (const item of annotated) {
+  for (const item of traced ? [] : annotated) {
     const list = buckets.get(item.route);
     if (list) list.push(item);
     else buckets.set(item.route, [item]);
   }
 
-  const tests: CompiledOnboardingTestCandidate[] = [];
+  const tests: CompiledOnboardingTestCandidate[] = traced ? journeysOf(annotated).slice(0, MAX_COMPILED_TESTS).map((j) => compileJourney(j, base)) : [];
   for (const [route, items] of buckets) {
     if (tests.length >= MAX_COMPILED_TESTS) break;
     const steps: CompiledExploreTestStep[] = [];
@@ -320,7 +443,7 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
       const actInstruction = stripSnapshotNodeRefs(item.step.instruction || actTitle) || actTitle;
       steps.push({
         type: 'act',
-        title: actTitle.slice(0, 200),
+        title: trimAssertionCleanly(actTitle, 200),
         instruction: actInstruction,
         replayHint: {
           observedUrl: item.observedUrl,
@@ -345,8 +468,8 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
 
     const title =
       items.length === 1
-        ? (stripSnapshotNodeRefs(items[0]!.step.title) || `Verify ${routeDisplayName(route)}`).slice(0, 120)
-        : `Verify ${routeDisplayName(route)} flow`.slice(0, 120);
+        ? trimAssertionCleanly(stripSnapshotNodeRefs(items[0]!.step.title) || `Verify ${routeDisplayName(route)}`, 120)
+        : trimAssertionCleanly(`Verify ${routeDisplayName(route)} flow`, 120);
     const description =
       items
         .map((i) => i.step.summary?.trim())
@@ -357,14 +480,15 @@ export function compileExploreTests(input: CompileExploreTestsInput): CompiledOn
     tests.push({
       id: `test_${shaHex(`${base.origin}:${route}:${title}`, 20)}`,
       title,
-      description: description.slice(0, 300),
+      description: trimAssertionCleanly(description, 300),
       startRoute: route,
       steps,
       observedUrls: [...observedUrls],
     });
   }
 
-  // Fallback when explore ended without any observedSteps: emit 1 deterministic baseline check.
+  // Nothing usable was explored: build the journeys from the site's own links, or check the one page there is.
+  if (tests.length === 0) tests.push(...journeysFromRoutes(input.reconSeed?.routes ?? [], base, baseRoute).slice(0, MAX_COMPILED_TESTS));
   if (tests.length === 0) {
     const fallbackRoute = toSameOriginRoute(input.reconSeed?.routes[0], base) ?? baseRoute;
     const fallbackUrl = new URL(fallbackRoute, base).href;

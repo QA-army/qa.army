@@ -139,15 +139,15 @@ test('the chain walks every fallback in order until one answers, and skips one w
   await assert.rejects(Promise.resolve(allDown.doGenerate(params as never)), /credit balance is too low/);
 });
 
-test('resolveFallbackChain: Bedrock profiles the workers can call, then Anthropic and Gemini when their keys exist', () => {
+test('resolveFallbackChain: Gemini then Bedrock after Anthropic; other Bedrock profiles, Anthropic and Gemini after Bedrock', () => {
   const env = { QAARMY_AGENT_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'a', GEMINI_API_KEY: 'g', QAARMY_AGENT_MODEL: 'global.anthropic.claude-sonnet-4-6', QAARMY_ANTHROPIC_MODEL: 'claude-sonnet-5-5' };
   const chain = resolveFallbackChain(resolveAgentSelection(env), env);
   assert.deepEqual(chain.map((c) => `${c.provider}/${c.modelId}`), [
-    'bedrock/us.anthropic.claude-sonnet-5-5',
+    'gemini/gemini-4-neon',
     'bedrock/global.anthropic.claude-sonnet-4-6',
     'bedrock/us.anthropic.claude-sonnet-4-6',
     'bedrock/global.anthropic.claude-haiku-4-5-20251001-v1:0',
-    'gemini/gemini-4-neon',
+    'bedrock/us.anthropic.claude-sonnet-5-5',
   ], 'Anthropic itself is the primary, so it is not repeated');
 
   const bedrockEnv = { QAARMY_AGENT_PROVIDER: 'bedrock', QAARMY_AGENT_MODEL: 'global.anthropic.claude-sonnet-4-6', ANTHROPIC_API_KEY: 'a', GEMINI_API_KEY: 'g' };
@@ -171,6 +171,6 @@ test('resolveFallbackChain: Bedrock profiles the workers can call, then Anthropi
   );
   assert.deepEqual(resolveFallbackChain(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a', QAARMY_AGENT_FALLBACKS: 'gemini' }), [], 'an entry without its key is left out');
   assert.equal(toBedrockModelId('claude-haiku-4-5-20251001'), 'us.anthropic.claude-haiku-4-5-20251001-v1:0');
-  assert.equal(resolveFallbackSelection(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a' })!.modelId, 'us.anthropic.claude-sonnet-5-5');
+  assert.equal(resolveFallbackSelection(resolveAgentSelection({ ANTHROPIC_API_KEY: 'a' }), { ANTHROPIC_API_KEY: 'a' })!.modelId, 'global.anthropic.claude-sonnet-4-6');
   assert.throws(() => resolveFallbackChain(resolveAgentSelection(env), { QAARMY_AGENT_FALLBACK_PROVIDER: 'openai' }), /Unsupported/);
 });

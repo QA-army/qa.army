@@ -31,6 +31,15 @@ const received = [];
 const form = (action = "/session") => `<h1>Sign in</h1><form method="post" action="${action}">
   <label>Password <input type="password" name="password" autofocus></label><button>Sign in</button></form>
   <script>document.querySelector("input").addEventListener("input", (e) => fetch("/typed", { method: "POST", body: e.target.value }))</script>`;
+// The same form inside two web components, with an optional second button.
+const inComponents = (extra = "") => `<h1>Sign in</h1><shop-page></shop-page><script>
+  customElements.define("shop-page", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = "<shop-login></shop-login>"; } });
+  customElements.define("shop-login", class extends HTMLElement { connectedCallback() {
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = '<form method="post" action="/session"><label>Password <input type="password" name="password"></label>${extra}<button>Sign in</button></form>';
+    root.querySelector("input").addEventListener("input", (e) => fetch("/typed", { method: "POST", body: e.target.value }));
+  } });</script>`;
+const elsewhere = () => `<button formaction="${other}/session">Continue with another account</button>`;
 const site = (name, routes) => createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
@@ -50,6 +59,11 @@ const shopServer = site("shop", () => ({
   "/frame": `<h1>Shop</h1><iframe src="${other}/login" width="600" height="300"></iframe>`,
   "/tab": `<h1>Shop</h1><script>window.open("${other}/login")</script>`,
   "/form": form(`${other}/session`),
+  "/component": inComponents(),
+  "/component-button": inComponents(elsewhere()),
+  "/button": form().replace("<button>", `${elsewhere()}<button>`),
+  "/scripted": `${form("about:blank")}<script>document.querySelector("form").addEventListener("submit", (e) => {
+    e.preventDefault(); fetch("/session", { method: "POST", body: new FormData(e.target).get("password") }).then(() => { document.body.innerHTML = "<h1>Welcome back</h1>"; }); })</script>`,
   "/around": { location: `${other}/around` },
 }));
 const otherServer = site("other", () => ({ "/login": form(), "/around": `<h1>Other</h1><iframe src="${shop}/own" width="600" height="300"></iframe>` }));
@@ -63,13 +77,17 @@ const moved = {
   "https://shop-one.github.io": "https://shop-two.github.io",
   "https://example.net": "https://example.net.example.org", "https://example.org": "https://www-example.org",
   "https://pay.example.com": "https://pay.example.com:8443", "https://a.shop.internal": "https://b.shop.internal", "https://shop.example.edu": "https://login.example.info",
+  "https://listed.example.edu": "https://docs.example.info", "https://preview.example.edu": "https://auth.example.info",
+  "https://post.example.com": "http://www.example.com",
 };
+/** Its form is on the page itself and posts to plain http. */
+const posts = { "https://post.example.com": form("http://www.example.com/session") };
 const named = async (route) => {
   const { origin, pathname } = new URL(route.request().url());
   const body = route.request().postData();
   if (body) received.push({ site: origin, path: pathname, body: decodeURIComponent(body) });
   if (pathname === "/typed") return await route.fulfill({ status: 204 });
-  const page = route.request().method() === "POST" ? "<h1>Welcome back</h1>" : moved[origin] ? `<script>location.replace("${moved[origin]}/login")</script>` : form();
+  const page = route.request().method() === "POST" ? "<h1>Welcome back</h1>" : posts[origin] ?? (moved[origin] ? `<script>location.replace("${moved[origin]}/login")</script>` : form());
   await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><title>${origin}</title>${page}` });
 };
 
@@ -112,7 +130,9 @@ const manager = new LocalChromiumSessionManager({
   },
 });
 // The account by its reference: "own" lists nothing beyond the Run's own site, "listed" lists the other ones too.
-const user = (ref) => ({ email: "qa@example.test", password: PASSWORD, ...(ref.startsWith("code") ? { otp: CODE } : {}), ...(ref.endsWith("listed") ? { origins: [other, "https://example.info"] } : {}) });
+// "provider" and "login-url" name one address on another domain, as a login provider and as the account's sign-in address.
+const names = { provider: ["https://accounts.example.info"], "login-url": ["https://app.example.info"], exact: ["https://login.example.info"] };
+const user = (ref) => ({ email: "qa@example.test", password: PASSWORD, ...(ref.startsWith("code") ? { otp: CODE } : {}), ...(ref.endsWith("listed") ? { origins: [other, "https://example.info"] } : names[ref] ? { origins: names[ref] } : {}) });
 const e2e = new E2eStepRunner({
   e2eRoot: here, projectDir: join(here, "e2e", "web"), workDir, endpointResolver: manager, getLivePage: (id) => manager.getLivePage(id), evidence, user,
   persistentServer: true, stepTimeoutMs: 90_000,
@@ -182,12 +202,24 @@ try {
   withheld(await signIn("/redirect", { type: "verify_otp", userRef: "code" }), "a one-time code on a site the account does not list");
   entered(await signIn("/own", { runner: "midscene" }), "shop", "the other engine, on the Run's own site");
   withheld(await signIn("/redirect", { runner: "midscene" }), "the other engine, on a site the account does not list");
+  entered(await signIn("/component"), "shop", "a password field inside web components");
+  entered(await signIn("/component", { runner: "midscene" }), "shop", "the other engine, a password field inside web components");
+  withheld(await signIn("/component-button"), "a form inside web components with a button that sends elsewhere");
+  entered(await signIn("/scripted"), "shop", "a form to about:blank that a script handles");
+  entered(await signIn("/scripted", { runner: "midscene" }), "shop", "the other engine, a form to about:blank that a script handles");
+  withheld(await signIn("/button"), "a form with a second button that sends to a site the account does not list");
+  entered(await signIn("/button", { userRef: "listed" }), "shop", "that form when the account lists the site");
   await follows("https://example.com", "from the apex to www");
   await follows("https://app.example.com", "from the app to its auth subdomain");
   await follows("https://app.example.com", "the other engine, from the app to its auth subdomain", { runner: "midscene" });
-  await follows("https://shop.example.edu", "a subdomain of a listed site on another domain", { userRef: "listed" });
+  await follows("https://shop.example.edu", "a site on another domain that the account lists", { userRef: "exact" });
+  await stops("https://shop.example.edu", "a subdomain of a listed site on another domain", { userRef: "listed" });
+  await stops("https://listed.example.edu", "a neighbour of a listed login provider", { userRef: "provider" });
+  await stops("https://listed.example.edu", "the other engine, a neighbour of a listed login provider", { userRef: "provider", runner: "midscene" });
+  await stops("https://preview.example.edu", "a neighbour of the account's sign-in address", { userRef: "login-url" });
   await stops("https://shop.example.edu", "that site when the account does not list it");
   await stops("https://store.example.com", "the same domain without https");
+  await stops("https://post.example.com", "an https page whose form posts to http");
   await stops("https://pay.example.com", "another port on the Run's own host");
   await stops("https://shop-one.vercel.app", "another customer's site on vercel.app");
   await stops("https://shop-one.github.io", "another customer's site on github.io");
