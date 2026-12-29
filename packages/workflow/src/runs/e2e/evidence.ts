@@ -106,7 +106,15 @@ export async function keepAttemptFiles(evidence: EvidenceStore, job: RunJob, out
     await evidence.put(job.teamId, job.runId, name, bytes, { mediaType });
     kept.push(name);
   };
-  if (!stepsKept) await put(join(outDir, 'report.json'), 'report.json', 'application/json');
+  if (!stepsKept) {
+    const reportPath = join(outDir, 'report.json');
+    const rawReport = await readBoundedText(reportPath).catch(() => null);
+    if (rawReport !== null) {
+      const scrubbed = scrubReportJson(rawReport, secrets ?? []);
+      await evidence.put(job.teamId, job.runId, 'report.json', new TextEncoder().encode(scrubbed), { mediaType: 'application/json' });
+      kept.push('report.json');
+    }
+  }
   let shots = 0;
   const walk = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
@@ -126,7 +134,38 @@ export async function keepAttemptFiles(evidence: EvidenceStore, job: RunJob, out
 }
 
 function scrubPatternsFor(secrets: readonly (string | undefined)[]): RegExp[] {
-  return [...secretPatterns(secrets), ...emailPatterns(secrets[2])];
+  return [
+    ...secretPatterns(secrets),
+    ...secrets.flatMap((secret) => (typeof secret === 'string' && secret.includes('@') ? emailPatterns(secret) : [])),
+  ];
+}
+
+function scrubReportLeafStrings(value: unknown, depth = 0): unknown {
+  if (depth > 48) return value;
+  if (typeof value === 'string') return redactLogLine(value);
+  if (Array.isArray(value)) return value.map((item) => scrubReportLeafStrings(item, depth + 1));
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = scrubReportLeafStrings(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function scrubReportJson(raw: string, secrets: readonly (string | undefined)[]): string {
+  const { text, mode } = scrubAiTrace(raw, secrets);
+  if (mode === 'json') {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      const formatted = JSON.stringify(scrubReportLeafStrings(parsed), null, 2);
+      return raw.endsWith('\n') ? `${formatted}\n` : formatted;
+    } catch {
+      // Fall through to line redaction.
+    }
+  }
+  return redactLogLine(text);
 }
 
 function scrubTelemetryString(text: string, patterns: readonly RegExp[]): string {
@@ -392,12 +431,20 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
       const stopped = step.unsettled || (!!a.noVerdict && !!step.stopped);
       const status = stopped ? 'ERROR' : step.status === 'passed' ? 'PASSED' : step.status === 'cancelled' ? 'SKIPPED' : 'FAILED';
       const activities = step.activities ?? [];
+      const stepSecrets = a.secrets ?? [];
+      const stepPatterns = scrubPatternsFor(stepSecrets);
+      const scrubLabel = (value: string): string => {
+        const redacted = redactLogLine(value);
+        return stepPatterns.length > 0 ? scrubText(redacted, stepPatterns) : redacted;
+      };
+      const safeLabel = scrubLabel(step.label);
+      const safeError = typeof step.error === 'string' ? scrubLabel(step.error) : undefined;
       stored.push({
         position: i + 1,
-        type: stepTypeOf({ kind: step.kind, api: step.api, title: step.label, activities: step.activities }, plan),
+        type: stepTypeOf({ kind: step.kind, api: step.api, title: safeLabel, activities: step.activities }, plan),
         command: step.kind,
-        title: step.label,
-        summary: step.error ?? step.label,
+        title: safeLabel,
+        summary: safeError ?? safeLabel,
         status,
         startedAtMs: Number.isNaN(startedAtMs) ? null : startedAtMs,
         durationMs: step.durationMs,
@@ -428,8 +475,11 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
       if (bytes) await put(basename(path), bytes, 'text/plain');
     }
     if (a.reportFile) {
-      const bytes = await readFile(a.reportFile).catch(() => null);
-      if (bytes) await put('report.json', bytes, 'application/json');
+      const rawReport = await readBoundedText(a.reportFile).catch(() => null);
+      if (rawReport !== null) {
+        const scrubbed = scrubReportJson(rawReport, a.secrets ?? []);
+        await put('report.json', new TextEncoder().encode(scrubbed), 'application/json');
+      }
     }
     const sidecars = await Promise.allSettled([
       keepScreens(boundedEvidence, job, a, shots),

@@ -99,6 +99,7 @@ export interface RunRef {
 /** The workflow's only argument. The job carries test content (steps, platform), never credentials or personal data. */
 export interface TestRunInput extends RunRef {
   job: RunJob;
+  readonly dedicatedSoldier?: boolean;
 }
 
 export interface RunPlan {

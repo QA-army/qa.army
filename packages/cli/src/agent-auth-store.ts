@@ -8,6 +8,18 @@ import {
 
 export const QA_ARMY_AGENT_IDENTITY_ACCOUNT = "agent-identity";
 
+/** One keyring slot per named profile (QA_ARMY_PROFILE), so a second agent identity on the
+ * same machine never shares or overwrites another's slot. No profile keeps the legacy slot. */
+export function agentIdentityAccount(profile?: string): string {
+  if (profile === undefined || profile === "") return QA_ARMY_AGENT_IDENTITY_ACCOUNT;
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(profile)) {
+    throw new Error("QA_ARMY_PROFILE must be 1-48 lowercase letters, digits, '-' or '_'");
+  }
+  // "pending-claim" is reserved: agent-identity.pending-claim is the default slot's pending claim.
+  if (profile === "pending-claim") throw new Error("QA_ARMY_PROFILE \"pending-claim\" is reserved; choose another name");
+  return `${QA_ARMY_AGENT_IDENTITY_ACCOUNT}.${profile}`;
+}
+
 export interface AgentCredentialStoreLocation {
   readonly service: typeof QA_ARMY_CREDENTIAL_SERVICE;
   readonly account: string;
@@ -53,6 +65,10 @@ export class NativeAgentCredentialStore implements AgentCredentialStore {
 
   async set(credential: AgentCredential): Promise<void> {
     if (!validAgentCredential(credential)) throw new Error("WorkOS returned an invalid agent credential");
+    const existing = await this.get();
+    if (existing && existing.registrationId !== credential.registrationId) {
+      throw new Error(`Keyring slot ${this.location.account} already holds another agent identity; set QA_ARMY_PROFILE for a separate identity or run qa-army auth logout first`);
+    }
     try {
       await (await this.entry()).setPassword(JSON.stringify(credential), AbortSignal.timeout(5_000));
     } catch {

@@ -381,7 +381,8 @@ test('compileExploreTests compiles multi-route tests, single-route fallback, sev
     },
   });
 
-  assert.equal(multi.tests.length, 4);
+  assert.equal(multi.tests.length, 3);
+  assert.ok(multi.tests.every((t) => t.startRoute !== '/signup'), 'Failed explore steps must not be compiled into Saved Tests');
   assert.ok(multi.tests.every((t) => t.steps.length >= 2 && t.steps.some((s) => s.type === 'act') && t.steps.some((s) => s.type === 'assert')));
   assert.ok(multi.tests.every((t) => t.steps.every((s) => s.replayHint?.observedUrl && s.replayHint.stepIndex >= 1 && s.replayHint.cacheHint.startsWith('e2e-explore:'))));
   assert.equal(multi.confirmedReproCandidates.length, 2);
@@ -393,7 +394,7 @@ test('compileExploreTests compiles multi-route tests, single-route fallback, sev
   assert.ok(multi.appMap.routes.includes('/pricing'));
   assert.ok(multi.appMap.routes.includes('/signup'));
   assert.deepEqual(multi.appMap.redirects, [{ from: '/old-pricing', to: '/pricing' }]);
-  assert.equal(multi.appMap.verifiedFlows.length, 4);
+  assert.equal(multi.appMap.verifiedFlows.length, 3);
   assert.equal(multi.appMap.updatedAt, '2026-12-09T05:30:00.000Z');
 
   // 2. Single-route / empty-steps fallback -> 1 deterministic test

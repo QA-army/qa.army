@@ -1,0 +1,81 @@
+{
+  "repository": "https://github.com/QA-army/cli",
+  "revision": "313924a2567b066341c6537e0d5e0da7099927a9",
+  "files": {
+    ".gitignore": "sha256:d7674390ca0cbcad3e542c29dd621098af32130d7d5f6b09b69d9125235b66f0",
+    "AGENTS.md": "sha256:6b94493ec8e2848cd4343a1b63d9d088f8176afe8c2970e71666a370383c52ce",
+    "LICENSE": "sha256:4c5a86b089955295fd9fa419c782d56acb2daac788e2046fefa434b08ce55d65",
+    "MIGRATION.md": "sha256:b7c08cfba68c98a31a51cabf03def42ba184f58135600fe84e983607c95b6bb2",
+    "SOUL.md": "sha256:cdb6993c32c059c35bfc6d394d602f58e570799d38f9e114fe4c8fea33743e3d",
+    "docs/BUG_BOARD.md": "sha256:3ddb366bdf28c76b1165d2fde020d8fa6be6d1e2b86e2a30bd86f0c9cdf90bed",
+    "docs/CAPABILITIES.md": "sha256:ce411f024a34a2054f1f62deaba5a884ce135df1e97a7a32e0c3f597a408d1cf",
+    "docs/PUBLISHING.md": "sha256:32aca3ea43508290cf815688be051462de8060359048acc5aba35e3a75b6e677",
+    "docs/REPOSITORY_PARITY.md": "sha256:e8148e76393737dccd2a1fb6d22a28757bf9e1efb96a690230c4aeee4651a829",
+    "docs/local-runner.md": "sha256:32727f5721d82c5641c89dd48a610ff72bd498a978f766ac7e12fb57c2ffcfe4",
+    "docs/personas.md": "sha256:4cd48a908b2ce7ea54e2c68f432b8c3028e2d3f1e64592972b9ffa8c3a8fd608",
+    "examples/README.md": "sha256:10ff79389c2a96f1c1a38f48268a6ad2c7d9248443e30526bb06584a36068b54",
+    "examples/TESTER.md": "sha256:011a15c089a101a51fffe606e4dfd92217500614cdc410747f25b9ae8b9ef64f",
+    "examples/prompts/ad-hoc-regression.md": "sha256:8573e43bf006fa83e4f2e2652c2eed2c3315294dc14b75e84489e2113cf926d4",
+    "examples/signup.test.json": "sha256:39124bb94fb1ecf67de81be4437dd340b7224b73210255938d5f792f2add3bf3",
+    "examples/tests/01-landing-page.md": "sha256:cb250be65ac12e420f21b962e746c78beffbf8f6f8dfa5ad1736e09a29449485",
+    "examples/tests/02-auth-smoke.md": "sha256:0e0d6696cf8ca9234764f1c71f002352b90962061879d422be06144b54b5a408",
+    "examples/tests/03-project-create.md": "sha256:9743f606ad07538c702e62940c14f3dcfa97fd9642f18840972b730ce74ee8fe",
+    "scripts/package-cli.mjs": "sha256:41f85d3dff84242d423e807e017cbf5d0f90d2d67cb1d5fd230bbdb4fea23508",
+    "scripts/prepare-npm-release.mjs": "sha256:63529c848ca717091264007e0744e404b450520b0347830420eaad05bcbb0f93",
+    "scripts/verify-public.mjs": "sha256:8f10bb6a564dc72951f1a69fc10b54d179560dc632addbbf69894142838a3a46",
+    "skills/qa-army-cli/SKILL.md": "sha256:3c858d24401b4a52869d37fe6a046f3c182dea7b840da220d0bd355f455af0cd",
+    "skills/qa-army-cli/agents/openai.yaml": "sha256:630f8b1cd7bd152e4d91bab8699774dd90bfac17d3044c288affc918531a2faf",
+    "skills/qa-army-cli/references/capabilities.md": "sha256:dfe0d4728bff8b4e1aa8d9cd30cc596bca42445f7d9558b2718ad045f2d9d754",
+    "skills/qa-army-cli/references/reporting-template.md": "sha256:da1a16fa77073d1fa40eea03e705d26a0602226216d02fc44aa1f7411e12ceda",
+    "src/agent-access-token.ts": "sha256:e9a6c67542ea9ba79e6a87f68589ac3ea37eee66999aa3f93b2439ff3261aa1a",
+    "src/agent-auth-flow.ts": "sha256:2949859d8e42e9361e290ed8bfccfe9039938bed2cda0de035a17ddd82896553",
+    "src/agent-auth-store.ts": "sha256:4899d00d128f414f842748e3490ebe63389077d80fa5648249633f31f37f203d",
+    "src/agent-credential-lock.ts": "sha256:9a63af7ad8787861ed481de418a04055a91de8258ebee8450cf0833b4e37e047",
+    "src/agent-endpoints.ts": "sha256:ca26ad4849e14d0969a68f9b1525e5aa0f331b27a1b9756bd469a680cbe9fbe8",
+    "src/api.ts": "sha256:e1d038426669c724cf761ff0b561d30f60abbef3879d1f486d375ef8ecb81e58",
+    "src/evidence-download.ts": "sha256:d9f82f9a10e1e10eacfdb1d8a469b58400f77184ae35911763cd4735815dc538",
+    "src/evidence-metadata.ts": "sha256:16193af1730dbd80b2fd1a48ea776c70043bd05841bff2b0540fad0e4e3dbf97",
+    "src/group-run.ts": "sha256:489b0236ff448e348e60110c7a4f15b329f4ab968055489bb93c159520417d86",
+    "src/index.ts": "sha256:bebebf50145eeca1e3ca82625940a1ab1a19a84190d52b0d912a9640ada214b3",
+    "src/linux-desktop-portal.ts": "sha256:8c0be7d1a6bae32e6358f01ad65ec23172c896a7a8d28d69d9b36a5a694446d2",
+    "src/platforms.ts": "sha256:ae31b9fbc0329179e4aed0ff52e626379f660177ea297f78e475e994101509c1",
+    "src/screen-graph.ts": "sha256:d6a3ef408a0bde80c2a250f8bbf9e542fa57ba62808eb27a21fddb6f508985c6",
+    "src/setup.ts": "sha256:88228a6a362c0392bc500cb98977100acfc4af34e2b604c728cf2222295e2240",
+    "src/web-run-client.ts": "sha256:410c928335648d500af116ddfb2aff34c0a67fd545c0a4cff7634f3da3f8e0d3",
+    "src/workos-agent-registration.ts": "sha256:756f1972be1dd8adde0d9e26047a926ed9e9e93f451af38206adcec355ee2d4d",
+    "tests/agent-access-token.test.ts": "sha256:ace73e774c35d342285738c2f55bbd0c2a20c5cc1ca86895b49258878adba872",
+    "tests/agent-auth-flow.test.ts": "sha256:c1620ae59e8adc26a5f5d82814ed99447f30f7562bb4760110f35378adea855c",
+    "tests/agent-auth-store.test.ts": "sha256:345dfa417ebecbe4431ec19d0983a07b8ee54569133bb72bc4716c0c04fb1a2c",
+    "tests/auth-store.test.ts": "sha256:6b1ab5898e0478a6c2599d912e1836de7a5d18bf204a6f3801b0caa284648726",
+    "tests/cli.test.ts": "sha256:ef221a926d1750636685c3f82a40fd401f5cc3c91613c5f419789b5213683cd2",
+    "tests/linux-desktop-portal.test.ts": "sha256:2df244d67195f46107a071377be22fcea93fb2d4d6d52bce271ef2f1fe4fca01",
+    "tests/memory-clarifications.test.ts": "sha256:90949ce840d4e631d5df07501e729a1468a93a8a0983b536e281b5b7525c3bfe",
+    "tests/native-keyring-load.test.ts": "sha256:44ca0212a11fc165cf016004e3ff54d86fee206197bd694f85eec7cccd06aa0e",
+    "tests/screen-graph.test.ts": "sha256:ec6b3fe5489c53b297d064e85211d13d0ce023551bc18d688fb5e74903021f14",
+    "tests/setup.test.ts": "sha256:b0dda17b60fc31adc24957462fe50720a168658c9c63978f2c47f84a66a20e2d",
+    "tests/workos-agent-registration.test.ts": "sha256:729d725d05a034b20644defda678a9c6d07220028bd93a97213889eb02b81991",
+    "tsconfig.json": "sha256:fa41c59319df1c8f5bf6dde461e5beb338f64783f60312fb8cf72e09ab1ece55"
+  },
+  "overlaidFiles": {
+    "src/agent-pending-claim.ts": {
+      "sha256": "sha256:cf1d7a249e46d03cd964c2c24972ddf02778688c7752f803a63586799d6e8ac3",
+      "upstreamSha256": "sha256:2b0ac186695f7a31c45f3fca6ec9cb49a33bb48ab5103c7065748b45066c4f32",
+      "reason": "Mirrors canonical cli/src/agent-pending-claim.ts with @napi-rs/keyring@2.1.2 nullable getPassword compatibility"
+    },
+    "src/auth-store.ts": {
+      "sha256": "sha256:9a8a1215d7c3dd2a7dd210aa7ae72dc2535553b1ebbaac3af72f755dc56aa919",
+      "upstreamSha256": "sha256:eed0d8680255589d69d9c5e0a72792b410bc115d66e6200042a148ecc5f8c117",
+      "reason": "Mirrors canonical cli/src/auth-store.ts with @napi-rs/keyring@2.1.2 nullable getPassword compatibility"
+    },
+    "src/cli.ts": {
+      "sha256": "sha256:20b2343e2e76a252fec172b7f955ba0e65f9b7a4a8556b608b24bee07d8ebdf1",
+      "upstreamSha256": "sha256:a0fd8025ed5c56777b89245e4efb6ac189867bfeae33a741713f6ede0448f2b8",
+      "reason": "Mirrors canonical cli/src/cli.ts with a minimal import/dispatch hook to ./adr007-commands.js"
+    }
+  },
+  "localExtensions": {
+    "README.md": "sha256:2e6dd406b32d63ff518b5136eb587a982f7890179ed84f79b147acdbd9c1a605",
+    "src/adr007-commands.ts": "sha256:715427bab08337d98b40879fbecde8568256fed37a477194c5d181902d12237e",
+    "tests/adr007-commands.test.ts": "sha256:45f384f1b5e88a89fe6ad7320dd1472bd40762965c7fa3fbca0a7c2a68dcc755"
+  }
+}

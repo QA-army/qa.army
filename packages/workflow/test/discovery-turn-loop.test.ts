@@ -438,6 +438,7 @@ test('DiscoveryRunWorkflow turn loop: cross-origin drift block, 25-turn continue
     assert.equal(executeInputs.length, 28);
     assert.ok(compiledInput);
     assert.equal(compiledInput.turnsCompleted, 28);
+    assert.equal(compiledInput.observedSteps.length, 28, 'Pre-continueAsNew observedSteps must survive 25-turn rollover');
     assert.equal(compiledInput.findingsArtifactKey, 'explore/exp_can_28/findings.json');
     assert.equal(compiledInput.visitedRoutes.includes('/page-1'), true, 'Pre-continueAsNew routes must survive rollover');
     assert.equal(compiledInput.visitedRoutes.includes('/page-28'), true, 'Post-continueAsNew routes must be recorded');

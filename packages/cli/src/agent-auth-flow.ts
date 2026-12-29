@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import {
   NativeAgentCredentialStore,
+  type AgentCredential,
   type AgentCredentialStore,
 } from "./agent-auth-store.js";
 import {
@@ -104,17 +105,20 @@ export class WorkosAgentAuthCommand implements AgentAuthCommand {
 
   /** Register, keep the claim token only in the native keyring, and return the full link. */
   async start(input: { readonly loginHint: string }): Promise<AgentAuthClaimLink> {
+    await this.assertSlotFree();
     // A link may already have been sent: never orphan it. Reuse the live link, require
     // --new-link once its attempt expired, and only register again after the registration ended.
     const current = await this.pending.get();
-    if (current && Date.parse(current.registration.claimExpiresAt) > Date.now()) {
+    // An interrupted completion spent the one-use claim: its link can never be finished,
+    // so never hand it out again; start a fresh registration instead.
+    if (current && !current.completionStarted && Date.parse(current.registration.claimExpiresAt) > Date.now()) {
       if (current.loginHint !== input.loginHint.trim().toLowerCase()) {
         throw new Error("Another agent claim is pending for a different email; finish it with qa-army auth agent-claim or run qa-army auth logout first");
       }
       if (Date.parse(current.registration.verificationExpiresAt) > Date.now()) return claimLink(current.registration, this.endpoints.appOrigin);
       throw new Error("The pending claim link expired; run qa-army auth agent-claim --new-link true for a fresh link to the same registration");
     }
-    if (current) await this.pending.delete();
+    if (current) await this.dropPending(current.registration.registrationId);
     const registration = await this.workos.register(input.loginHint);
     await this.pending.set({ registration, loginHint: input.loginHint.trim().toLowerCase() });
     return claimLink(registration, this.endpoints.appOrigin);
@@ -153,11 +157,31 @@ export class WorkosAgentAuthCommand implements AgentAuthCommand {
     const productApiBaseUrl = validatedProductApiBaseUrl(input.productApiBaseUrl, this.endpoints.apiOrigin);
     const current = await this.pending.get();
     if (!current) throw new Error("No pending agent claim; run qa-army auth agent-register --print-link first");
+    const registrationId = current.registration.registrationId;
+    // Never remove a saved identity on a retry. If this claim already saved its identity
+    // (a later step failed), finish verification without completing again.
+    const existing = await this.store.get();
+    if (existing) {
+      if (existing.registrationId !== registrationId) {
+        // The pending claim lives in this slot and cannot move to another profile. Its token is
+        // unspent, so drop it and tell the user to start a fresh claim under another profile.
+        await this.dropPending(registrationId);
+        throw new Error(`Keyring slot ${this.store.location.account} already holds another agent identity, so this pending claim cannot finish here and was discarded; run QA_ARMY_PROFILE=<name> qa-army auth agent-register --print-link to claim a separate identity`);
+      }
+      await this.dropPending(registrationId);
+      return this.verifySaved(existing, productApiBaseUrl);
+    }
+    // The claim token is one-use: an interrupted completion is never replayed.
+    if (current.completionStarted) {
+      await this.dropPending(registrationId);
+      throw new Error("An earlier claim completion was interrupted and cannot be replayed; run qa-army auth agent-register --print-link for a new link");
+    }
     const userCode = await this.codeReader.read();
     if (!userCodePattern.test(userCode)) throw new Error("The one-time user code is invalid or expired");
-    // The claim token is one-use: drop it before completion so an ambiguous failure cannot replay.
-    await this.pending.delete();
-    return this.finish(current.registration, userCode, productApiBaseUrl);
+    await this.pending.set({ ...current, completionStarted: true });
+    const receipt = await this.finish(current.registration, userCode, productApiBaseUrl);
+    await this.dropPending(registrationId);
+    return receipt;
   }
 
   async registerAndClaim(input: {
@@ -166,6 +190,11 @@ export class WorkosAgentAuthCommand implements AgentAuthCommand {
     readonly onAwaitingUserCode: (receipt: AgentAuthAwaitingUserCode) => void;
   }): Promise<AgentAuthReceipt> {
     const productApiBaseUrl = validatedProductApiBaseUrl(input.productApiBaseUrl, this.endpoints.apiOrigin);
+    await this.assertSlotFree();
+    const inFlight = await this.pending.get();
+    if (inFlight && !inFlight.completionStarted && Date.parse(inFlight.registration.claimExpiresAt) > Date.now()) {
+      throw new Error("A printed agent claim link is still pending for this profile; finish it with qa-army auth agent-claim, or use QA_ARMY_PROFILE=<name> for another identity");
+    }
     const registration = await this.workos.register(input.loginHint);
     await this.opener.open(registration.verificationUri);
     input.onAwaitingUserCode(awaitingReceipt(registration, this.endpoints.appOrigin));
@@ -175,12 +204,30 @@ export class WorkosAgentAuthCommand implements AgentAuthCommand {
     return this.finish(registration, userCode, productApiBaseUrl);
   }
 
+  /** Never register over an identity already held in this keyring slot (AO-3). */
+  private async assertSlotFree(): Promise<void> {
+    if (await this.store.get()) {
+      throw new Error(`Keyring slot ${this.store.location.account} already holds an agent identity; set QA_ARMY_PROFILE=<name> for a separate identity or run qa-army auth logout first`);
+    }
+  }
+
+  /** Deletes only the pending-claim slot, and only when it still holds this registration. */
+  private async dropPending(registrationId: string): Promise<void> {
+    const current = await this.pending.get();
+    if (current?.registration.registrationId === registrationId) await this.pending.delete();
+  }
+
   private async finish(registration: AgentRegistration, userCode: string, productApiBaseUrl: string): Promise<AgentAuthReceipt> {
     // Claim completion is deliberately called exactly once. A transport failure
     // is ambiguous and requires a fresh registration instead of an automatic replay.
     const credential = await this.workos.completeClaim(registration, userCode);
     if (this.store.withCredentialLock) await this.store.withCredentialLock(() => this.store.set(credential));
     else await this.store.set(credential);
+    return this.verifySaved(credential, productApiBaseUrl);
+  }
+
+  private async verifySaved(credential: AgentCredential, productApiBaseUrl: string): Promise<AgentAuthReceipt> {
+    const registration = { registrationId: credential.registrationId };
     const exchanged = await this.workos.exchangeAssertion(credential.assertion);
     const qaUserId = await verifyAllowedProductCall(productApiBaseUrl, exchanged.accessToken, this.request);
     return {

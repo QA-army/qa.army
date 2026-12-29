@@ -316,7 +316,7 @@ export function analyzeStepOverlapDeterministic(input: StepCombinationWorkflowIn
 
   const primaryEnabled = [...primary.test.steps].filter((s) => s.enabled).sort((a, b) => a.position - b.position);
   const prefixStepIds = primary.prefix.map((s) => s.id);
-  const includedStepOrdinalEnd = primary.prefix.length > 0 ? primary.prefix.length : Math.max(1, primaryEnabled.length);
+  const includedStepOrdinalEnd = primary.prefix.length;
   const omittedStepIds = primaryEnabled.slice(includedStepOrdinalEnd).map((s) => s.id);
 
   const requiredAccountId =
@@ -485,6 +485,18 @@ export function synthesizeCombinedStepsDeterministic(input: {
   };
 
   const consumerTest = orderedTests[orderedTests.length - 1]!;
+  const consumerEnabled = [...consumerTest.steps].filter((s) => s.enabled).sort((a, b) => a.position - b.position);
+  const consumerOverlapped = new Set(sharedAuthPrefix.overlapStepIdsByTestId[consumerTest.testId] ?? []);
+  const consumerSkipPrefixStepOrdinals =
+    consumerTest.testId === sharedAuthPrefix.sourceTestId
+      ? sharedAuthPrefix.prefixSteps.map((_, idx) => idx + 1)
+      : consumerEnabled
+          .map((s, idx) => (consumerOverlapped.has(s.id) ? idx + 1 : -1))
+          .filter((ord) => ord > 0);
+  const mappingAuthContinuation: WebPlanAuthContinuation = {
+    ...authContinuation,
+    skipPrefixStepOrdinals: consumerSkipPrefixStepOrdinals,
+  };
   const handoffMappingDraft = {
     schemaVersion: 'step-handoff-mapping.v1',
     workspaceId: analysis.workspaceId,
@@ -502,7 +514,7 @@ export function synthesizeCombinedStepsDeterministic(input: {
     requiredAccountRole: sharedAuthPrefix.requiredAccountRole,
     allowExistingStateReuse: true,
     capturePolicy: sharedAuthPrefix.capturePolicy,
-    authContinuation,
+    authContinuation: mappingAuthContinuation,
     outputs: [
       {
         name: 'verifiedOrigin',

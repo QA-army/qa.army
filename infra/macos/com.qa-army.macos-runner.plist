@@ -6,15 +6,22 @@
   <string>com.qa-army.macos-runner</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/node</string>
-    <string>/opt/qa-army/source/apps/worker/main.js</string>
+    <string>/opt/qa-army/source/infra/macos/start-runner.sh</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/opt/qa-army/macos-runner</string>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>DATABASE_URL</key>
+    <string></string>
+    <key>TEMPORAL_ADDRESS</key>
+    <string>127.0.0.1:7233</string>
+    <key>TEMPORAL_NAMESPACE</key>
+    <string>default</string>
     <key>TEMPORAL_TASK_QUEUE</key>
     <string>qa-army-macos</string>
+    <key>QA_ARMY_MACOS_ENV_FILE</key>
+    <string>/etc/qa-army/macos-runner.env</string>
     <key>QA_ARMY_MACOS_HERMES_ENABLED</key>
     <string>1</string>
     <key>QA_ARMY_MACOS_STATE_DIR</key>
@@ -26,6 +33,8 @@
     <key>DO_NOT_TRACK</key>
     <string>1</string>
   </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
   <key>KeepAlive</key>
   <dict>
     <key>PathState</key>

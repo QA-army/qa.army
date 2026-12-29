@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
 import { validateContract } from "@qa-army/contracts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { lstat, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -22,9 +22,14 @@ async function readMarker(root) {
 
 async function persist(root, data) {
   const file = join(root, markerFile);
-  const next = file + ".tmp";
-  await writeFile(next, JSON.stringify(data), { mode: 0o600, flag: "wx" });
-  await rename(next, file);
+  const next = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(next, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+    await rename(next, file);
+  } catch (error) {
+    await unlink(next).catch(() => {});
+    throw error;
+  }
 }
 
 // Chromium writes DevToolsActivePort after the browser is already reachable by the

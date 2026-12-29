@@ -325,7 +325,13 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
     /** The Cloud alone decides VERIFIED: the same failed assertion, PASSED, judged on a frame, on the fix preview's Run. */
     async observeFixVerification(input: VerifiedFixRef & { runId: string | null; item: Partial<PrCheckItem> }): Promise<{ state: string }> {
       const job = get(input.jobId);
-      if (!job || job.state !== 'VERIFYING') return { state: job?.state ?? 'UNKNOWN' };
+      if (!job) return { state: 'UNKNOWN' };
+      if (input.item.status === 'CANCELLED') {
+        if (terminalVerifiedFixStates.has(job.state)) return { state: job.state };
+        const done = finish(job, 'CANCELLED', 'FIX_CANCELLED') as { outcome: string };
+        return { state: done.outcome };
+      }
+      if (job.state !== 'VERIFYING') return { state: job.state };
       const { predKey } = simKeys(job);
       const unverified = (code: string, evaluated: boolean) => {
         simLedger.reconcileAttemptOutcome({
@@ -341,6 +347,9 @@ export function createLocalFixCloud(deps: LocalFixCloudDeps) {
         });
         return { state: (finish(job, 'UNVERIFIED', code) as { outcome: string }).outcome };
       };
+      if (input.runId === null && input.item.status === 'ERROR') {
+        return unverified(input.item.reason?.slice(0, 120) || 'VERIFICATION_ADMISSION_FAILED', false);
+      }
       if (input.runId !== job.verification_run_id) return unverified('VERIFICATION_RUN_MISMATCH', false);
       const run = await deps.store.getRun(job.team_id, input.runId!);
       const steps = ((run?.input?.steps ?? []) as TestStep[]);

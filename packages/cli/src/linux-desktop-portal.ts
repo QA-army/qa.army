@@ -95,12 +95,13 @@ function methodCall(serial: number, call: MethodCall): Buffer {
   return Buffer.concat([fixed, header, Buffer.alloc(padding(16 + header.length, 8)), body]);
 }
 
-function openUriBody(uri: string): Buffer {
+export function openUriBody(uri: string): Buffer {
   const body = new DbusWriter();
   body.string("");
   body.string(uri);
   body.align(4);
   body.uint32(0);
+  body.align(8);
   return body.buffer();
 }
 

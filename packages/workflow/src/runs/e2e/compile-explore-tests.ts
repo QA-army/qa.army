@@ -40,6 +40,11 @@ const MAX_JOURNEY_STEPS = 6;
 const MAX_PAGES_PER_TOUR = 3;
 const MAX_APP_MAP_ROUTES = 50;
 const ASSET_EXT = /\.(?:png|jpe?g|webp|gif|svg|ico|css|js|mjs|json|map|woff2?|ttf|mp4)$/i;
+const PASSED_OBSERVED_STATUSES = new Set(['PASS', 'PASSED', 'OK']);
+
+function isPassedObservedStep(step: ObservedExploreStep): boolean {
+  return PASSED_OBSERVED_STATUSES.has(String(step.status ?? '').trim().toUpperCase());
+}
 
 function shaHex(input: string, len: number): string {
   return createHash('sha256').update(input).digest('hex').slice(0, len);
@@ -399,7 +404,7 @@ function journeysFromRoutes(routes: readonly string[], base: URL, baseRoute: str
 export function compileExploreTests(input: CompileExploreTestsInput): CompiledOnboardingArtifacts {
   const base = new URL(input.targetUrl);
   const baseRoute = toSameOriginRoute(`${base.pathname}${base.search}`, base) ?? '/';
-  const observedSteps = input.result.observedSteps ?? [];
+  const observedSteps = (input.result.observedSteps ?? []).filter(isPassedObservedStep);
 
   // 1. Collect verified same-origin routes (base, recon seed, and observedUrl only; never prose regex guesses).
   const verifiedRoutes = new Set<string>([baseRoute]);

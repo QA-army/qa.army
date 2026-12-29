@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it, vi } from "vitest";
-import { NativeAgentCredentialStore, type AgentCredential } from "../src/agent-auth-store.js";
+import { NativeAgentCredentialStore, agentIdentityAccount, type AgentCredential } from "../src/agent-auth-store.js";
 import type { NativeKeyringEntry } from "../src/auth-store.js";
 
 const credential: AgentCredential = {
@@ -39,5 +39,22 @@ describe("native WorkOS agent credential store", () => {
     await expect(store.set({ ...credential, assertion: "invalid" })).rejects.toThrow("WorkOS returned an invalid agent credential");
     await expect(store.set(credential)).rejects.toThrow("The native operating-system credential store is unavailable");
     await expect(store.get()).rejects.toThrow("The native operating-system credential store is unavailable");
+  });
+
+  it("namespaces one slot per QA_ARMY_PROFILE and never overwrites another identity (AO-3)", async () => {
+    expect(agentIdentityAccount(undefined)).toBe("agent-identity");
+    expect(agentIdentityAccount("landing-dogfood")).toBe("agent-identity.landing-dogfood");
+    expect(() => agentIdentityAccount("../other")).toThrow("QA_ARMY_PROFILE");
+    expect(() => agentIdentityAccount("pending-claim")).toThrow("reserved");
+    const profiled = new NativeAgentCredentialStore(async () => entry(), agentIdentityAccount("ci"));
+    expect(profiled.location).toEqual({ service: "qa.army.cli", account: "agent-identity.ci" });
+
+    const native = entry({ getPassword: vi.fn().mockResolvedValue(JSON.stringify(credential)) });
+    const store = new NativeAgentCredentialStore(async () => native);
+    const other = { ...credential, registrationId: `agent_reg_${"O".repeat(26)}` };
+    await expect(store.set(other)).rejects.toThrow("already holds another agent identity");
+    expect(native.setPassword).not.toHaveBeenCalled();
+    await store.set({ ...credential, refreshToken: `rt_${"B".repeat(30)}` }); // same identity refresh still rotates
+    expect(native.setPassword).toHaveBeenCalledOnce();
   });
 });

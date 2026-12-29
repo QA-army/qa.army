@@ -3,9 +3,20 @@
 // `unbox-ai` compatible AI context & execution trace serializer with strict credential redaction.
 
 const REDACT_RULES = [
-  [/(authorization["']?\s*:\s*["'])(?:bearer\s+)?[^"']+/gi, "$1[REDACTED]"],
-  [/((?:api[_-]?key|access[_-]?token|password|secret)["']?\s*:\s*["'])[^"']+/gi, "$1[REDACTED]"],
-  [/(wss?:\/\/[^\s"']+[?&](?:token|jwt|key)=)[^\s"'&]+/gi, "$1[REDACTED]"],
+  [/(authorization["']?\s*[:=]\s*["'])(?:(?:bearer|basic)\s+)?[^"']+/gi, "$1[REDACTED]"],
+  [/(\bauthorization\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?!["']|\[REDACTED\])[^\s"',;)}\]]+/gi, "$1[REDACTED]"],
+  [/\b(bearer|basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]"],
+  [/((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|password|passwd|pwd|secret|credential|session[_-]?id)["']?\s*[:=]\s*["'])[^"']+/gi, "$1[REDACTED]"],
+  [/(\b(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|password|passwd|pwd|secret|credential|session[_-]?id)\s*[:=]\s*)(?!["']|\[REDACTED\]|(?:true|false|null|undefined)\b)[^\s"',;&)}\]]+/gi, "$1[REDACTED]"],
+  [/((?:wss?|https?):\/\/[^\s"']+[?&](?:token|jwt|key|api[_-]?key|access[_-]?token|x-amz-security-token|x-amz-credential)=)[^\s"'&]+/gi, "$1[REDACTED]"],
+  [/(postgres(?:ql)?:\/\/[^:\s"']+:)(?:[^@\s"']+)(@)/gi, "$1[REDACTED]$2"],
+  [/\bgithub_pat_[A-Za-z0-9_]{12,}\b/g, "[REDACTED]"],
+  [/\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, "[REDACTED]"],
+  [/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g, "[REDACTED]"],
+  [/\bsk_(?:live|test)_[A-Za-z0-9_-]{12,}\b/g, "[REDACTED]"],
+  [/\bph[cx]_[A-Za-z0-9_-]{12,}\b/g, "[REDACTED]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED]"],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g, "[REDACTED]"],
 ];
 
 export function redactTraceString(input) {

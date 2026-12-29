@@ -40,6 +40,7 @@
     "pr:test": "node apps/cli/pr-diff.mjs",
     "pr:select": "node apps/cli/select-regression.mjs",
     "verify:pr-diff": "node apps/cli/verify-pr-diff.mjs",
+    "verify:cli-parity": "node scripts/verify-cli-parity.mjs",
     "mcp:local": "node apps/cli/local-mcp.mjs"
   },
   "dependencies": {

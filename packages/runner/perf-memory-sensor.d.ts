@@ -50,7 +50,7 @@ export function attachPerfMemorySensor(input: {
   projectId?: string;
   thresholds?: Readonly<Record<string, number>>;
 }): Promise<{
-  beginStep(meta?: { consoleCount?: number; networkCount?: number }): Promise<unknown>;
+  beginStep(meta?: { consoleCount?: number; networkCount?: number; consoleSeq?: number; networkSeq?: number }): Promise<unknown>;
   endActionWindow(): Promise<{ endedAt: number; endMetrics: unknown; browserPerf: unknown }>;
   endStep(
     beginState: unknown,
@@ -63,8 +63,8 @@ export function attachPerfMemorySensor(input: {
       observedUrl?: string;
       replayOffsetMs?: number;
       screenshotEvidenceId?: string;
-      consoleLogs?: ReadonlyArray<{ monotonicMs: number; payload: Record<string, unknown> }>;
-      networkLogs?: ReadonlyArray<{ requestId: string; monotonicMs: number; kind: string; payload: Record<string, unknown> }>;
+      consoleLogs?: ReadonlyArray<{ sequence?: number; monotonicMs: number; payload: Record<string, unknown> }>;
+      networkLogs?: ReadonlyArray<{ sequence?: number; requestId: string; monotonicMs: number; kind: string; payload: Record<string, unknown> }>;
       isProtectedAccount?: boolean;
       baselineMedianInpMs?: number;
       actionWindow?: { endedAt: number; endMetrics: unknown; browserPerf: unknown };

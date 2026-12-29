@@ -213,3 +213,174 @@ test("Project bugs: Plane intake/state groups, fingerprint dedup, regression reo
     assert.ok(orderedDetail.occurrences[i - 1].observedAt >= orderedDetail.occurrences[i].observedAt);
   }
 });
+
+test("Project bugs: workspace isolation with shared projectId, concurrent ingestion serialization, ambiguous projectId 409, and Mark Duplicate key resolution", async (t) => {
+  const store = await openStore({ pglite: new PGlite() });
+  const wsA = "ws-a-" + randomUUID();
+  const wsB = "ws-b-" + randomUUID();
+  const sharedProjectId = "sample-app";
+
+  const serverA = createApiServer({ store, workspaceId: wsA });
+  const serverB = createApiServer({ store, workspaceId: wsB });
+  const unscopedServer = createApiServer({ store });
+  serverA.listen(0, "127.0.0.1");
+  serverB.listen(0, "127.0.0.1");
+  unscopedServer.listen(0, "127.0.0.1");
+  await Promise.all([
+    once(serverA, "listening"),
+    once(serverB, "listening"),
+    once(unscopedServer, "listening"),
+  ]);
+  t.after(async () => {
+    await new Promise((r) => serverA.close(r));
+    await new Promise((r) => serverB.close(r));
+    await new Promise((r) => unscopedServer.close(r));
+    await store.close();
+  });
+
+  const urlA = "http://127.0.0.1:" + serverA.address().port;
+  const urlB = "http://127.0.0.1:" + serverB.address().port;
+  const urlUnscoped = "http://127.0.0.1:" + unscopedServer.address().port;
+  const call = async (url, method, path, expected, body) => {
+    const res = await fetch(url + path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(json));
+    return json;
+  };
+
+  const baseProject = await fixture("project");
+  await call(urlA, "PUT", `/v1/workspaces/${wsA}`, 200, { id: wsA, name: "Workspace A" });
+  await call(urlA, "PUT", `/v1/workspaces/${wsA}/projects/${sharedProjectId}`, 200, {
+    ...baseProject,
+    id: sharedProjectId,
+    workspaceId: wsA,
+    name: "Sample App",
+  });
+
+  // 1. Unscoped server succeeds while only wsA owns sharedProjectId
+  await call(urlUnscoped, "GET", `/v1/projects/${sharedProjectId}/bugs`, 200);
+
+  // Register the same project ID in wsB
+  await call(urlB, "PUT", `/v1/workspaces/${wsB}`, 200, { id: wsB, name: "Workspace B" });
+  await call(urlB, "PUT", `/v1/workspaces/${wsB}/projects/${sharedProjectId}`, 200, {
+    ...baseProject,
+    id: sharedProjectId,
+    workspaceId: wsB,
+    name: "Sample App",
+  });
+
+  // 2. Concurrent ingestBugCandidates reporting the exact same new fingerprint in wsA never crashes with 23505
+  const sharedFp = "c".repeat(64);
+  const packet = {
+    schemaVersion: "bug-evidence-packet.v1",
+    kind: "HTTP_5XX",
+    category: "CONSOLE_5XX",
+    severity: "P0",
+    title: "Checkout API 500",
+    fingerprint: sharedFp,
+    stepSequence: 1,
+    stepLabel: "Submit checkout",
+    observedUrlPath: "/checkout",
+    consoleLines: [],
+    networkLines: ["HTTP 500 POST /api/checkout"],
+  };
+  const concurrentResults = await Promise.all(
+    Array.from({ length: 5 }, (_, idx) =>
+      ingestBugCandidates(store, {
+        workspaceId: wsA,
+        projectId: sharedProjectId,
+        projectName: "Sample App",
+        runId: `run_conc_${idx}`,
+        attempt: 1,
+        candidates: [packet],
+      }),
+    ),
+  );
+  const uniqueIds = new Set(concurrentResults.map((r) => r[0].id));
+  assert.equal(uniqueIds.size, 1);
+  const detailA1 = await call(urlA, "GET", `/v1/projects/${sharedProjectId}/bugs/SA-1`, 200);
+  assert.equal(detailA1.bug.occurrencesCount, 5);
+  assert.equal(detailA1.occurrences.length, 5);
+
+  // 3. wsB ingesting the same fingerprint AND another bug gets independent SA-1 / SA-2 without colliding with wsA
+  const [b1] = await ingestBugCandidates(store, {
+    workspaceId: wsB,
+    projectId: sharedProjectId,
+    projectName: "Sample App",
+    runId: "run_b_1",
+    attempt: 1,
+    candidates: [packet],
+  });
+  assert.equal(b1.projectKey, "SA-1");
+  assert.equal(b1.workspaceId, wsB);
+  assert.notEqual(b1.id, detailA1.bug.id);
+  assert.equal(b1.occurrencesCount, 1);
+
+  const [b2] = await ingestBugCandidates(store, {
+    workspaceId: wsB,
+    projectId: sharedProjectId,
+    projectName: "Sample App",
+    runId: "run_b_2",
+    attempt: 1,
+    candidates: [{ ...packet, fingerprint: "d".repeat(64), title: "Secondary failure" }],
+  });
+  assert.equal(b2.projectKey, "SA-2");
+
+  // Cross-workspace isolation: wsA cannot see wsB's SA-2, and mutating SA-1 in wsB leaves wsA's SA-1 untouched
+  await call(urlA, "GET", `/v1/projects/${sharedProjectId}/bugs/SA-2`, 404);
+  await call(urlB, "PATCH", `/v1/projects/${sharedProjectId}/bugs/SA-1`, 200, { action: "ignore" });
+  const detailAAfter = await call(urlA, "GET", `/v1/projects/${sharedProjectId}/bugs/SA-1`, 200);
+  assert.equal(detailAAfter.bug.stateGroup, "TRIAGE");
+
+  // 4. Unscoped server rejects ambiguous cross-workspace projectId lookups with 409 across all bug routes
+  await call(urlUnscoped, "GET", `/v1/projects/${sharedProjectId}/bugs`, 409);
+  await call(urlUnscoped, "GET", `/v1/projects/${sharedProjectId}/bugs/SA-1`, 409);
+  await call(urlUnscoped, "PATCH", `/v1/projects/${sharedProjectId}/bugs/SA-1`, 409, { action: "accept" });
+  await call(urlUnscoped, "POST", `/v1/projects/${sharedProjectId}/bugs/SA-1/fix`, 409, {});
+  await call(urlUnscoped, "PATCH", `/v1/projects/${sharedProjectId}/settings/bugs`, 409, {
+    continueOnAssertionFailure: false,
+    autoFixP0P1PrRegressions: false,
+  });
+
+  // 5. Mark Duplicate resolves projectKey (e.g. SA-1) and bug_... ID cleanly, and rejects invalid/self targets
+  const dupByKey = await call(urlB, "PATCH", `/v1/projects/${sharedProjectId}/bugs/SA-2`, 200, {
+    action: "mark_duplicate",
+    duplicateOfBugId: "sa-1",
+  });
+  assert.equal(dupByKey.stateGroup, "IGNORED");
+  assert.equal(dupByKey.ignoreReason, "DUPLICATE");
+  assert.equal(dupByKey.duplicateOfBugId, b1.id);
+
+  // Also test marking duplicate by canonical bug_... ID
+  const [b3] = await ingestBugCandidates(store, {
+    workspaceId: wsB,
+    projectId: sharedProjectId,
+    projectName: "Sample App",
+    runId: "run_b_3",
+    attempt: 1,
+    candidates: [{ ...packet, fingerprint: "e".repeat(64), title: "Third failure" }],
+  });
+  const dupById = await call(urlB, "PATCH", `/v1/projects/${sharedProjectId}/bugs/${b3.id}`, 200, {
+    action: "mark_duplicate",
+    duplicateOfBugId: b1.id,
+  });
+  assert.equal(dupById.duplicateOfBugId, b1.id);
+
+  // Rejects nonexistent target (e.g. cross-workspace or missing key) and self-duplicate
+  await call(urlB, "PATCH", `/v1/projects/${sharedProjectId}/bugs/${b3.id}`, 422, {
+    action: "mark_duplicate",
+    duplicateOfBugId: detailA1.bug.id,
+  });
+  await call(urlB, "PATCH", `/v1/projects/${sharedProjectId}/bugs/${b3.id}`, 422, {
+    action: "mark_duplicate",
+    duplicateOfBugId: "SA-999",
+  });
+  await call(urlB, "PATCH", `/v1/projects/${sharedProjectId}/bugs/${b3.id}`, 422, {
+    action: "mark_duplicate",
+    duplicateOfBugId: b3.projectKey,
+  });
+});
