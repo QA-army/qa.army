@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -210,6 +211,92 @@ class TestHermesFixMonorepo(unittest.TestCase):
                 self.assertEqual(pkg_lock_glob["matches"], [])
                 tests_glob = tools.search_code("SECRET_NEEDLE", path_glob="tests/**")
                 self.assertEqual(tests_glob["matches"], [])
+
+    def test_bedrock_claude_sets_anthropic_messages_api_mode_for_prompt_caching(self):
+        script = Path(__file__).parent / "hermes-fix.py"
+        soul_path = Path(__file__).parent / "SOUL.md"
+        soul_sha = hashlib.sha256(soul_path.read_text().encode()).hexdigest()
+
+        def run_case(provider: str, model: str, extra_job: dict | None = None, extra_env: dict | None = None):
+            with tempfile.TemporaryDirectory() as tmp:
+                pkg = Path(tmp)
+                captured_path = pkg / "captured.json"
+                (pkg / "tools").mkdir()
+                (pkg / "tools" / "__init__.py").write_text("")
+                (pkg / "tools" / "registry.py").write_text(
+                    "class _Registry:\n"
+                    "    def __init__(self):\n"
+                    "        self._entries = {}\n"
+                    "    def get_entry(self, name):\n"
+                    "        return self._entries.get(name)\n"
+                    "    def register(self, name, **kwargs):\n"
+                    "        self._entries[name] = kwargs\n"
+                    "registry = _Registry()\n"
+                )
+                (pkg / "run_agent.py").write_text(
+                    "import json\n"
+                    "from pathlib import Path\n"
+                    "from tools.registry import registry\n"
+                    "class AIAgent:\n"
+                    "    def __init__(self, **kwargs):\n"
+                    "        cfg = json.loads(Path('config.yaml').read_text())\n"
+                    f"        Path({str(captured_path)!r}).write_text(json.dumps({{'kwargs': kwargs, 'config': cfg}}))\n"
+                    "        self.valid_tool_names = list(registry._entries.keys())\n"
+                    "        self.session_prompt_tokens = 10\n"
+                    "        self.session_completion_tokens = 5\n"
+                    "    def run_conversation(self, prompt):\n"
+                    "        return {'completed': True}\n"
+                    "    def close(self):\n"
+                    "        pass\n"
+                )
+                job = {
+                    "model": model,
+                    "provider": provider,
+                    "budgetSeconds": 60,
+                    "hermesRoot": str(pkg),
+                    "ref": {"jobId": "j1", "claimId": "c1"},
+                    "soulPath": str(soul_path),
+                    "soulSha256": soul_sha,
+                    "material": {
+                        "job": {"repository": "org/app", "pr_number": 1, "pr_head_sha": "abc"},
+                        "failure": {"failed_steps": []},
+                        "files": [],
+                        "policy": {"max_files": 5, "max_changed_lines": 50},
+                    },
+                    **(extra_job or {}),
+                }
+                env = dict(os.environ)
+                env.pop("QAARMY_PROMPT_CACHING", None)
+                if extra_env:
+                    env.update(extra_env)
+                proc = subprocess.run(
+                    ["/bin/sh", "-c", 'exec "$1" -B "$2" 3>&1', "sh", sys.executable, str(script)],
+                    input=json.dumps(job),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return json.loads(captured_path.read_text())
+
+        claude_bedrock = run_case("bedrock", "us.anthropic.claude-sonnet-4-6")
+        self.assertEqual(claude_bedrock["kwargs"].get("api_mode"), "anthropic_messages")
+        self.assertEqual(claude_bedrock["config"].get("prompt_caching"), {"cache_ttl": "5m"})
+
+        disabled_in_job = run_case("bedrock", "us.anthropic.claude-sonnet-4-6", extra_job={"promptCaching": False})
+        self.assertNotIn("api_mode", disabled_in_job["kwargs"])
+        self.assertNotIn("prompt_caching", disabled_in_job["config"])
+
+        disabled_in_env = run_case("bedrock", "us.anthropic.claude-sonnet-4-6", extra_env={"QAARMY_PROMPT_CACHING": "0"})
+        self.assertNotIn("api_mode", disabled_in_env["kwargs"])
+        self.assertNotIn("prompt_caching", disabled_in_env["config"])
+
+        non_claude_bedrock = run_case("bedrock", "amazon.nova-pro-v1:0")
+        self.assertNotIn("api_mode", non_claude_bedrock["kwargs"])
+
+        direct_anthropic = run_case("anthropic", "claude-sonnet-4-6")
+        self.assertNotIn("api_mode", direct_anthropic["kwargs"])
 
 
 if __name__ == "__main__":

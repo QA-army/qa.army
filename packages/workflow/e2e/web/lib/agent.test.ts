@@ -16,6 +16,7 @@ import {
   resolveAgentSelection,
   resolveFastSelection,
   resolveJudgeSelection,
+  secondLookModel,
   supportsBedrockAdaptiveReasoning,
   visionFor,
 } from './agent.ts';
@@ -126,6 +127,32 @@ test('resolveJudgeSelection & resolveFastSelection keep primary by default and r
   const fastAgent = qaArmyFastAgent({ QAARMY_STEP_ROUTING: 'on' });
   assert.equal(fastAgent.maxSteps, 20);
   assert.equal('providerOptions' in fastAgent, false);
+});
+
+test('secondLookModel returns primary model plus fastModel matching resolveFastSelection', () => {
+  const defaultLook = secondLookModel({});
+  assert.equal(defaultLook.fastModel, defaultLook.model);
+
+  const routedLook = secondLookModel({ QAARMY_STEP_ROUTING: 'on' });
+  assert.notEqual(routedLook.fastModel, routedLook.model);
+  assert.equal((routedLook.fastModel as { modelId?: string }).modelId, DEFAULT_BEDROCK_JUDGE_MODEL);
+  assert.equal((routedLook.model as { modelId?: string }).modelId, 'us.anthropic.claude-sonnet-5-5');
+
+  const customFastLook = secondLookModel({
+    QAARMY_AGENT_PROVIDER: 'anthropic',
+    ANTHROPIC_API_KEY: 'a-key',
+    QAARMY_STEP_ROUTING: 'on',
+    QAARMY_FAST_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.notEqual(customFastLook.fastModel, customFastLook.model);
+  assert.equal((customFastLook.fastModel as { modelId?: string }).modelId, 'claude-haiku-4-5-20251001');
+  assert.equal((customFastLook.model as { modelId?: string }).modelId, 'claude-sonnet-5-6');
+
+  const disabledLook = secondLookModel({
+    QAARMY_STEP_ROUTING: 'off',
+    QAARMY_FAST_MODEL: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+  });
+  assert.equal(disabledLook.fastModel, disabledLook.model);
 });
 
 test('classifyStepComplexity routes simple clicks/asserts to fast tier and multi-step/login/setup to default tier', () => {

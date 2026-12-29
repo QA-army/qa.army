@@ -773,10 +773,15 @@ export function qaArmyArbiterAgent(env: Readonly<Record<string, string | undefin
   return { ...primary, judge: recordJudgedFrames(primary.model, env.E2E_OUTPUT ?? '.e2e') };
 }
 
-/** The primary model and its context, for a second look at a check the judge did not pass (lib/second-look.ts). */
+/** The primary model, fast text-check model, and context, for a second look at a check the judge did not pass (lib/second-look.ts). */
 export function secondLookModel(env: Readonly<Record<string, string | undefined>> = process.env, plan: Plan | null = readPlan(env)) {
   const { model, context } = qaArmyAgent(env, plan);
-  return { model, context };
+  const primary = resolveAgentSelection(env, plan);
+  const fastSelection = resolveFastSelection(env, plan, primary);
+  const fastModel = fastSelection.provider === primary.provider && fastSelection.modelId === primary.modelId
+    ? model
+    : buildLanguageModel(fastSelection, env);
+  return { model, fastModel, context };
 }
 
 /** Lower-cost Haiku/Flash agent entry for simple single-action steps in e2e.config.ts (`agents.fast`). */
