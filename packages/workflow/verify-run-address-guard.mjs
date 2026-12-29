@@ -70,7 +70,7 @@ const malformed = createTcpServer((socket) => {
 });
 const malformedPort = await listen(malformed, "127.0.0.1");
 
-const seen = { bypass: false, uploaded: 0 };
+const seen = { bypass: false, uploaded: 0, attached: 0 };
 const cart = (total, extra = "") => `<!doctype html><title>Cart</title><h1>Cart</h1><p id="total">Total ${total}</p>${extra}`;
 const pages = {
   "/cart": () => cart("$42.00", `<script>fetch("/upload", { method: "POST", body: new Uint8Array(3000000) })</script>`),
@@ -80,6 +80,7 @@ const pages = {
   "/parts": () => cart("$42.00", `<iframe src="http://${inside}/frame"></iframe><img src="http://${inside}/pixel"><script src="http://${inside}/tag.js"></script>
     <script>fetch("http://${inside}/data").catch(() => {}); new WebSocket("ws://${inside}/live")</script>`),
   "/malformed": () => cart("$42.00", `<script>for (const path of ${JSON.stringify(Object.keys(replies))}) fetch("http://127.0.0.1:${malformedPort}" + path, { mode: "no-cors" }).catch(() => {})</script>`),
+  "/attach": () => cart("$42.00", `<input type="file" id="receipt" onchange="fetch('/attached', { method: 'POST', body: this.files[0] })">`),
   "/held": () => cart("$42.00"),
   // A bug of the site on a page that also calls the visitor's own machine.
   "/calls-loopback": () => cart("$0.00", `<p id="clock"></p><script>fetch("http://${loopback}/agent").catch(() => {}); fetch("http://localhost:${internal.port}/agent").catch(() => {}); new WebSocket("ws://${loopback}/live"); setInterval(() => { clock.textContent = Date.now() }, 50)</script>`),
@@ -90,6 +91,10 @@ const site = createServer(async (req, res) => {
   if (req.headers["x-vercel-protection-bypass"] === BYPASS) seen.bypass = true;
   if (pathname === "/upload") {
     for await (const chunk of req) seen.uploaded += chunk.length;
+    return res.end("ok");
+  }
+  if (pathname === "/attached") {
+    for await (const chunk of req) seen.attached += chunk.length;
     return res.end("ok");
   }
   if (pathname === "/moved") return res.writeHead(302, { location: `http://${inside}/latest/meta-data/` }).end();
@@ -146,13 +151,13 @@ async function withWorker(name, { hosted, ports = {}, env = {} }, use) {
     log: () => {},
   });
   const running = worker.run();
-  const run = async (path, { base = origin, shows = "$42.00", before: first = [] } = {}) => {
+  const run = async (path, { base = origin, shows = "$42.00", before: first = [], attach } = {}) => {
     total = shows;
     const before = reached;
     const runId = crypto.randomUUID();
     const testId = crypto.randomUUID();
     const url = `${base}${path}`;
-    const steps = [...[...first, path].map((one) => ({ type: "act", title: `Open ${base}${one}` })), { type: "assert", title: "The cart total is $42.00" }];
+    const steps = [...[...first, path].map((one) => ({ type: "act", title: `Open ${base}${one}` })), ...(attach ? [{ type: "files", title: "Attach receipt.pdf", selector: attach }] : []), { type: "assert", title: "The cart total is $42.00" }];
     await store.createRun({
       teamId, id: runId, type: "test", status: "queued", source: "github_app", platform: "web", deviceModel: null, projectId: "project-guard", testId,
       userName: null, executionMode: "fast", autoRetryCount: null, input: { steps, testId, platform: "web", testTitle: path }, output: null, testPlan: null,
@@ -181,6 +186,11 @@ async function withWorker(name, { hosted, ports = {}, env = {} }, use) {
 const blocked = (run, host, what) =>
   check(run.status === "ERROR" && run.connections === 0 && run.issues === 0 && run.why.includes(host), `${what}: ERROR naming ${host}, no bug, never connected (got ${run.status}, ${run.connections} connection(s), ${run.issues} bug(s): ${run.why})`);
 const isBug = (run, what) => check(run.status === "FAILED" && run.connections === 0, `${what}: FAILED, never connected (got ${run.status}, ${run.connections} connection(s): ${run.why})`);
+const attaches = async (run, what) => {
+  seen.attached = 0;
+  const { status, why } = await run("/attach", { attach: "#receipt" });
+  check(status === "PASSED" && seen.attached > 0, `${what} reaches the site (got ${status}, ${seen.attached} bytes: ${why})`);
+};
 const sitePublic = { allowRunAddress: (ip) => ip === "127.0.0.1" };
 
 try {
@@ -194,6 +204,7 @@ try {
     check(broken.status === "FAILED", `a bug of the site is still a bug (got ${broken.status}: ${broken.why})`);
     isBug(await run("/broken", { shows: "$0.00", before: ["/parts"] }), "a refused call on one page does not hide a bug on the next page");
     isBug(await run("/calls-loopback", { shows: "$0.00" }), "a page that calls loopback, which fails for every visitor, does not hide its own bug");
+    await attaches(run, "a file that a Test attaches");
     const [odd, beside] = await Promise.all([run("/malformed"), run("/held")]);
     check(asked.size === Object.keys(replies).length && odd.status === "PASSED" && beside.status === "PASSED", `replies that are not proper HTTP leave their Run and the one beside it alone (${asked.size} replies, got ${odd.status} and ${beside.status}: ${odd.why} ${beside.why})`);
     const cartRun = await run("/cart");
