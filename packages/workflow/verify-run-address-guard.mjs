@@ -12,9 +12,10 @@ import { join } from "node:path";
 import { acquireBrowser } from "@qa-army/runner/local-chromium";
 import { startEgressGuard } from "@qa-army/runner/egress-guard";
 import { Connection, WorkflowClient } from "@temporalio/client";
-import { isPublicAddress } from "./src/devices/local-chromium/run-address-guard.ts";
+import { isPublicAddress, RunAddressGuards } from "./src/devices/local-chromium/run-address-guard.ts";
 import { createPrCheckWorker } from "./src/pr-check-worker-factory.ts";
 import { MemoryEvidenceStore } from "./src/runs/evidence.ts";
+import { MidsceneDeviceEngine } from "./src/runs/midscene/engine.ts";
 import { SqliteStore } from "./src/store/sqlite.ts";
 import { RUNS_QUEUE, WORKFLOW_TYPE } from "./src/temporal/shared.ts";
 
@@ -176,6 +177,32 @@ try {
     const parts = await run("/parts");
     check(parts.status === "PASSED" && parts.connections > 0, `and still reaches its own network (${parts.connections} connection(s))`);
   });
+
+  // The Midscene runner, which starts its own Chromium. Its agent is a stand-in that only opens the page.
+  for (const [path, passes] of [["/cart", true], ["/moved", false]]) {
+    const guards = new RunAddressGuards(sitePublic.allowRunAddress);
+    const evidence = new MemoryEvidenceStore();
+    const runId = `midscene-${path.slice(1)}`;
+    const engine = guards.wrap(new MidsceneDeviceEngine({
+      farm: {
+        name: "local", async preflight() {}, async collect() {}, async sweep() {}, scrubEnv: (env) => env,
+        prepare: async () => ({ target: "web", env: { QAARMY_PROXY_SERVER: await guards.proxyServer(runId) }, device: { provider: "local", name: "Chromium", os: "any", kind: "simulator" }, appRef: origin }),
+      },
+      evidence, workDir: join(state, runId), env: { ANTHROPIC_API_KEY: "loopback", GEMINI_API_KEY: "loopback" },
+      createAgent: (page) => ({
+        aiAct: async () => { const response = await page.goto(`${origin}${path}`); if (!response.ok()) throw new Error("The cart did not open"); },
+        aiAssert: async () => {}, aiBoolean: async () => true, destroy: async () => {},
+      }),
+    }));
+    const before = reached;
+    const steps = [{ type: "act", title: "Open the cart" }, { type: "assert", title: "The cart is open" }];
+    const { output } = await engine.execute(
+      { runId, teamId, projectId: "project-guard", testId: "t", testTitle: path, steps, platform: "web", deviceModel: null, executionMode: "fast", targetUrl: origin },
+      { signal: new AbortController().signal, attempt: 1, onProgress() {}, heartbeat() {}, async onStepResult() {}, async record() {} },
+    );
+    check(passes ? output.result === "PASS" : output.result === "BLOCKED" && output.issues.length === 0 && output.description.includes("::1") && reached === before,
+      `Midscene runner: ${passes ? "an ordinary page passes" : "a redirect to a private address is blocked by name and never connects"} (got ${output.result}, ${reached - before} connection(s): ${output.description})`);
+  }
 
   // A name that is public when first asked and private from then on.
   let lookups = 0;
