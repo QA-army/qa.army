@@ -850,7 +850,11 @@ export function createExploreActivities(deps: ExploreEngineDeps): DiscoveryActiv
         // Outside Temporal activity (unit test)
       }
 
-      const scrubbedEnv = withModelTier(deps.farm ? deps.farm.scrubEnv({ ...process.env, ...deps.env }) : { ...process.env, ...deps.env }, run.workspaceId);
+      const scrubbedEnv = withModelTier(
+        deps.farm ? deps.farm.scrubEnv({ ...process.env, ...deps.env }) : { ...process.env, ...deps.env },
+        run.workspaceId,
+        { targetUrl: startUrl },
+      );
       const { QAARMY_VERCEL_BYPASS_SECRET: _ignoredBypass, QAARMY_CDP_ENDPOINT: _ignoredCdp, ...baseEnv } = scrubbedEnv;
       const bypassSecret = await resolveValidatedVercelBypassSecret(deps.resolvePreviewHeaders, {
         runId: run.runId ?? run.exploreRunId,

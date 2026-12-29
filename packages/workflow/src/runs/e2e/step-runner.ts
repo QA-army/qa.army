@@ -1360,7 +1360,12 @@ export class E2eStepRunner implements StepRunnerPort {
     };
 
     const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
-    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), job.teamId);
+    const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), job.teamId, {
+      ...(job.modelTier ? { explicitTier: job.modelTier } : {}),
+      ...(job.targetUrl ?? session.targetOrigin ? { targetUrl: job.targetUrl ?? session.targetOrigin } : {}),
+      ...(job.agentModel ? { agentModel: job.agentModel } : {}),
+      ...(job.agentEffort ? { agentEffort: job.agentEffort } : {}),
+    });
     const args = [
       'e2e',
       'run',
