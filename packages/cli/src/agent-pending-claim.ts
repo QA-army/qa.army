@@ -9,6 +9,8 @@ import type { AgentRegistration } from "./workos-agent-registration.js";
 export interface PendingAgentClaim {
   readonly registration: AgentRegistration;
   readonly loginHint: string;
+  /** Set just before the one-use completion request; a later retry must not replay it. */
+  readonly completionStarted?: true;
 }
 
 export interface PendingAgentClaimStore {
@@ -63,7 +65,8 @@ export class NativePendingAgentClaimStore implements PendingAgentClaimStore {
 export function validPendingClaim(value: unknown): value is PendingAgentClaim {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Readonly<Record<string, unknown>>;
-  if (Object.keys(record).sort().join() !== "loginHint,registration") return false;
+  const keys = Object.keys(record).sort().join();
+  if (keys !== "loginHint,registration" && !(keys === "completionStarted,loginHint,registration" && record.completionStarted === true)) return false;
   const registration = record.registration as Readonly<Record<string, unknown>> | null;
   if (!registration || typeof registration !== "object" || Array.isArray(registration)) return false;
   if (Object.keys(registration).sort().join() !== "claimExpiresAt,claimToken,registrationId,verificationExpiresAt,verificationUri") return false;

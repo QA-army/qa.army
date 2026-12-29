@@ -22,8 +22,9 @@ import {
 import { chromium, type Browser, type BrowserContext, type Page } from '@qa-army/runner/midscene';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
 import { type EvidenceStore, redactLogLine } from '../../runs/evidence.ts';
-import { liveViewHiddenFor, resolveEffectiveCapturePolicy } from '../../runs/e2e/device-engine.ts';
+import { liveViewHiddenFor, resolveEffectiveCapturePolicy, type TestUser } from '../../runs/e2e/device-engine.ts';
 import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../../runs/e2e/evidence.ts';
+import { emailPatterns, scrubText as scrubPatternText, secretPatterns } from '../../runs/e2e/substeps.ts';
 import { pushNewest, startLiveActivityPublisher } from '../../runs/live-activity.ts';
 import { startPageLiveFramePublisher } from '../../runs/live-frame.ts';
 import {
@@ -70,6 +71,7 @@ export interface OpenLocalChromiumSessionInput {
   /** Sends all of this browser's traffic through this proxy. */
   readonly proxyServer?: string;
   readonly secrets?: readonly (string | undefined)[];
+  readonly user?: Pick<TestUser, 'email' | 'password' | 'otp'>;
 }
 
 export interface FinalizeSessionOptions {
@@ -120,6 +122,13 @@ function scrubText(value: string, secrets: readonly (string | undefined)[]): str
   let out = value;
   for (const secret of secrets) {
     if (secret && secret.length > 0) out = out.replaceAll(secret, '[REDACTED]');
+  }
+  const patterns = [
+    ...secretPatterns(secrets),
+    ...secrets.flatMap((secret) => (secret && secret.includes('@') ? emailPatterns(secret) : [])),
+  ];
+  if (patterns.length > 0) {
+    out = scrubPatternText(out, patterns);
   }
   return out.slice(0, 1_000);
 }
@@ -262,7 +271,15 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     const leaseId = odrSession.id;
     const cdpEndpoint = odrSession.handle().cdpEndpoint;
     const endpointRef = `local-chromium:${leaseId}`;
-    const secrets = [...(input.secrets ?? []), bypassSecret, cdpEndpoint];
+    const secrets = [
+      ...(input.secrets ?? []),
+      input.user?.password,
+      input.user?.otp,
+      input.user?.email,
+      job.disposableInbox?.address,
+      bypassSecret,
+      cdpEndpoint,
+    ];
 
     let cdpBrowser: Browser | undefined;
     try {

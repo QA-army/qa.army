@@ -964,9 +964,12 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
             resolveOdrPoolsFromEnv(options.env, log).length > 0,
           );
     let openingLocalSessions = 0;
+    const farmLocalActiveCount = (): number => (farm instanceof HybridBrowserFarm ? farm.localActiveCount : 0);
     const tryReserveLocalSlot = (): (() => void) | null => {
       if (!sessionManager || localSlotCap <= 0) return null;
-      if (sessionManager.activeSessionCount() + openingLocalSessions >= localSlotCap) return null;
+      if (sessionManager.activeSessionCount() + openingLocalSessions + farmLocalActiveCount() >= localSlotCap) {
+        return null;
+      }
       openingLocalSessions += 1;
       let released = false;
       return () => {
@@ -986,6 +989,9 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
         });
       const activeSessionManager = sessionManager;
+      if (farm instanceof HybridBrowserFarm) {
+        farm.setExternalLocalActive(() => activeSessionManager.activeSessionCount() + openingLocalSessions);
+      }
       e2eStepRunner =
         options.stepRunners?.e2e ??
         new E2eStepRunner({
@@ -1033,12 +1039,14 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           }
           try {
             ctx.heartbeat(`opening local Chromium session (${stickyQueue})`);
+            const user = input.userRef && resolveUser ? await resolveUser(input.userRef) : undefined;
             const guard = allowRunAddress ? await startRunAddressGuard(input.runId, allowRunAddress) : undefined;
             try {
               const session = await activeSessionManager.openSession({
                 job: input.job,
                 lane: input.lane === 'mock' ? 'mock' : 'real',
                 attemptId: `step-session-${input.attempt}`,
+                ...(user ? { user } : {}),
                 ...(guard ? { proxyServer: guard.proxyServer } : {}),
               });
               if (guard) {
@@ -1099,6 +1107,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           await activeE2eRunner.closeSession?.(session.sessionId, { saveCache: false }).catch(() => {});
           await activeSessionManager.sweepSession(session.sessionId);
           await activeSessionManager.sweepSession(session.runId);
+          await farm.sweepRunnerProcesses?.(session.runId).catch(() => {});
           await closeGuard(session.sessionId);
         },
       };

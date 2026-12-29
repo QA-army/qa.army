@@ -8,16 +8,19 @@ import {
   validApiKey,
 } from "./auth-store.js";
 import { SystemVerificationUriOpener, WorkosAgentAuthCommand, type AgentAuthCommand, type PendingClaimCommand } from "./agent-auth-flow.js";
-import { NativeAgentCredentialStore, type AgentCredentialStore } from "./agent-auth-store.js";
+import { NativeAgentCredentialStore, agentIdentityAccount, type AgentCredentialStore } from "./agent-auth-store.js";
 import { NativePendingAgentClaimStore } from "./agent-pending-claim.js";
 import { TEST_ENV_API_KEY_ACCOUNT, TEST_ENV_IDENTITY_ACCOUNT, agentEndpoints } from "./agent-endpoints.js";
 import { WorkosAgentAccessTokenProvider } from "./agent-access-token.js";
 import { WorkosAgentRegistrationClient, type AgentRegistrationProtocol } from "./workos-agent-registration.js";
 import { downloadEvidence, openEvidence } from "./evidence-download.js";
-import { runGroup, type GroupRunInput } from "./group-run.js";
+import { runGroup, runProject, type GroupRunInput } from "./group-run.js";
+import { applyPlatformFlag, parseExecutionPlatform } from "./platforms.js";
+import { runScreenGraphCommand } from "./screen-graph.js";
 import { setupProject } from "./setup.js";
+import { ADR007_API_ACTIONS, ADR007_SUPPORTED_COMMANDS, executeAdr007Command } from "./adr007-commands.js";
 
-export const QA_ARMY_CLI_VERSION = "0.2.12";
+export const QA_ARMY_CLI_VERSION = "0.2.17";
 export const QA_ARMY_API_ORIGIN = "https://api.qa.army";
 export const CAPABILITY_REQUEST_EXIT_CODE = 2;
 
@@ -25,31 +28,31 @@ const runWorkspace = "/workspace";
 const capabilityRequestBase = "https://github.com/QA-army/cli/issues/new";
 
 const supportedCommands = [
-  "prs approval-links", "prs list", "prs get", "prs cancel", "prs rerun", "prs promote", "prs settings", "prs configure", "prs usage", "prs watch", "prs watch-update",
+  "prs approval-links", "prs list", "prs get", "prs cancel", "prs rerun", "prs promote", "prs amend-intent", "prs settings", "prs configure", "prs usage", "prs watch", "prs watch-update",
   "auth agent-register", "auth agent-claim", "auth status", "auth logout", "status", "logout", "signout",
   "setup", "create test",
   "workspaces list", "workspaces create", "workspaces get", "workspaces update", "workspaces archive", "workspaces unarchive", "workspaces delete", "workspaces star", "workspaces unstar",
-  "builds list", "builds reserve", "builds complete",
+  "builds list", "builds reserve", "builds complete", "builds import", "builds sources", "builds sources-connect", "builds sources-disconnect", "builds releases",
   "projects list", "projects create", "projects archive", "projects unarchive", "projects star", "projects unstar", "projects integrations", "projects test-accounts", "projects agent-email", "projects agent-email-prepare",
   "members list", "invitations create",
   "groups list", "groups get", "groups create", "groups update", "groups run", "groups add-test", "groups remove-test",
-  "tests list", "tests get", "tests create", "tests update", "tests archive", "tests delete", "tests run", "tests run --group",
-  "runs list", "runs create", "runs get", "runs start", "runs watch", "runs wait", "runs cancel", "runs evidence",
+  "tests list", "tests get", "tests create", "tests update", "tests archive", "tests delete", "tests handoff-preview", "tests handoff-mappings", "tests schedules", "tests schedule", "tests schedule-set", "tests schedule-clear", "tests run", "tests run --group", "tests run --project", "tests run --integration", "tests run --parallel",
+  "runs list", "runs create", "runs get", "runs start", "runs watch", "runs wait", "runs cancel", "runs evidence", "runs share", "runs unshare",
+  "screen-graph crawl", "screen-graph get", "screen-graph journeys",
+  "tests run --platform",
   "evidence open", "evidence download",
   "api-keys list", "api-keys create", "api-keys revoke",
-  "memories questions", "memories answer", "memories list", "memories create", "memories update", "memories approve", "memories reject", "memories archive", "memories delete", "memories clear", "memories settings", "memories graph", "memories summary", "memories import", "memories history",
-  "explore create", "explore get", "explore cancel",
-  "app-map coverage", "app-map frontier", "app-map diff", "app-map path",
-  "personas list", "personas create", "personas update",
-  "hunt start", "hunt get",
-  "signals send",
+  "memories questions", "memories answer", "memories list", "memories create", "memories update", "memories approve", "memories reject", "memories archive", "memories delete", "memories clear", "memories settings", "memories graph", "memories summary", "memories refresh-summary", "memories code-map", "memories sla", "memories sla-update", "memories ingest-signal", "memories import", "memories history",
+  "signals send", "signals list",
+  "bugs list", "bugs show", "bugs triage", "bugs fix", "bugs settings",
+  ...ADR007_SUPPORTED_COMMANDS,
   "capabilities", "docs", "request capability",
 ] as const;
 
 const requestedTestRunFlags = [
   "--local", "--env", "--environment", "--project-environment-id",
-  "--url", "--mode", "--platform", "--device-model", "--app-id", "--headed",
-  "--browser", "--output", "--parallel", "--debug", "--system-prompt-file",
+  "--url", "--mode", "--device-model", "--app-id", "--headed",
+  "--browser", "--output", "--debug", "--system-prompt-file",
 ] as const;
 
 const requestedCommands = [
@@ -62,22 +65,20 @@ const requestedCommands = [
 ] as const;
 
 const apiActions: Readonly<Record<string, readonly string[]>> = {
-  prs: ["approval-links", "list", "get", "cancel", "rerun", "promote", "settings", "configure", "usage", "watch", "watch-update"],
-  builds: ["list", "reserve", "complete"],
-  memories: ["questions", "answer", "list", "create", "update", "approve", "reject", "archive", "delete", "clear", "settings", "graph", "summary", "import", "history"],
+  prs: ["approval-links", "list", "get", "cancel", "rerun", "promote", "amend-intent", "settings", "configure", "usage", "watch", "watch-update"],
+  builds: ["list", "reserve", "complete", "import", "sources", "sources-connect", "sources-disconnect", "releases"],
+  memories: ["questions", "answer", "list", "create", "update", "approve", "reject", "archive", "delete", "clear", "settings", "graph", "summary", "refresh-summary", "code-map", "sla", "sla-update", "ingest-signal", "import", "history"],
   workspaces: ["list", "create", "get", "update", "archive", "unarchive", "delete", "star", "unstar"],
   projects: ["list", "create", "archive", "unarchive", "star", "unstar", "integrations", "test-accounts", "agent-email", "agent-email-prepare"],
   members: ["list"],
   invitations: ["create"],
   groups: ["list", "get", "create", "update", "run", "add-test", "remove-test"],
-  tests: ["list", "get", "create", "update", "archive", "delete", "run"],
+  tests: ["list", "get", "create", "update", "archive", "delete", "handoff-preview", "handoff-mappings", "schedules", "schedule", "schedule-set", "schedule-clear", "run"],
   evidence: ["open", "download"],
-  runs: ["list", "create", "get", "start", "watch", "wait", "cancel", "evidence"],
-  explore: ["create", "get", "cancel"],
-  "app-map": ["coverage", "frontier", "diff", "path"],
-  personas: ["list", "create", "update"],
-  hunt: ["start", "get"],
-  signals: ["send"],
+  runs: ["list", "create", "get", "start", "watch", "wait", "cancel", "evidence", "share", "unshare"],
+  signals: ["send", "list"],
+  bugs: ["list", "show", "triage", "fix", "settings"],
+  ...ADR007_API_ACTIONS,
 };
 
 export interface CliIo {
@@ -102,6 +103,9 @@ export async function runCli(
     if (args.includes("--api-key")) {
       throw new Error("API keys must not be provided in process arguments; use WorkOS agent registration or secret injection");
     }
+    if (args.some((arg) => ["--secret", "--p8", "--private-key", "--service-account", "--token"].includes(arg))) {
+      throw new Error("Build-source credentials must not be provided in process arguments; use --secret-env");
+    }
     if (args.length === 1 && ["-V", "--version"].includes(args[0]!)) {
       io.out(QA_ARMY_CLI_VERSION);
       return 0;
@@ -112,6 +116,7 @@ export async function runCli(
       return 0;
     }
 
+    const json = args.includes("--json");
     const command = args.filter((value) => value !== "--json");
     if (command.length === 0) {
       io.out(helpText([]));
@@ -152,8 +157,12 @@ export async function runCli(
     // In test mode every native credential slot is namespaced to test; production keys are never read or deleted.
     const credentialStore = credentialStoreOverride
       ?? new NativeApiKeyCredentialStore(undefined, endpoints.test ? TEST_ENV_API_KEY_ACCOUNT : undefined);
+    // Profiles (QA_ARMY_PROFILE) get their own slot; test mode namespaces every slot to test.
+    // Resolved after help/version/docs so an invalid profile is a clear command error.
+    const identityAccount = agentIdentityAccount(environment.QA_ARMY_PROFILE);
     const agentCredentialStore = agentCredentialStoreOverride
-      ?? new NativeAgentCredentialStore(undefined, endpoints.test ? TEST_ENV_IDENTITY_ACCOUNT : undefined);
+      ?? new NativeAgentCredentialStore(undefined, endpoints.test
+        ? identityAccount.replace(/^agent-identity/, TEST_ENV_IDENTITY_ACCOUNT) : identityAccount);
     const agentProtocol = agentProtocolOverride ?? new WorkosAgentRegistrationClient(request, undefined, endpoints);
     const authCommand = () => new WorkosAgentAuthCommand(agentProtocol, agentCredentialStore, undefined,
       new SystemVerificationUriOpener(undefined, undefined, undefined, endpoints.appOrigin), request,
@@ -249,6 +258,17 @@ export async function runCli(
       io.out(helpText(command));
       return 0;
     }
+    if (command[0] === "screen-graph") {
+      if (!command[1] || !["crawl", "get", "journeys"].includes(command[1])) {
+        throw new Error(`Unknown command: screen-graph ${command[1] ?? ""}`.trim());
+      }
+      const credential = await apiCredential(environment, baseUrl, credentialStore, agentCredentialStore, agentProtocol);
+      const api = new VenkatApi(baseUrl, credential, request, commandRuntime, endpoints.appOrigin);
+      return await runScreenGraphCommand(command.slice(1), api, io, commandRuntime ?? {
+        now: () => performance.now(),
+        sleep: (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); }),
+      }, json);
+    }
     if (command[0] === "create" && command[1] !== "test") {
       throw new Error(`Unknown command: ${command.slice(0, 2).join(" ")}`);
     }
@@ -260,13 +280,13 @@ export async function runCli(
     const api = new VenkatApi(baseUrl, credential, request, commandRuntime, endpoints.appOrigin);
     if (command[0] === "create" && command[1] === "test") {
       const options = readFlags(command.slice(2));
-      onlyFlags(options, ["--project", "--input"]);
+      onlyFlags(options, ["--project", "--input", "--platform"]);
       const result = await execute(api, "tests", "create", options);
       io.out(JSON.stringify(result, null, 2));
       return 0;
     }
     if (command[0] === "tests" && command[1] === "run") {
-      return executeTestRun(api, command.slice(2), io);
+      return await executeTestRun(api, command.slice(2), io);
     }
 
     const [resource, action, ...flags] = command;
@@ -275,7 +295,7 @@ export async function runCli(
       return 0;
     }
     const options = readFlags(flags);
-    const result = await execute(api, resource, action, options);
+    const result = await execute(api, resource, action, options, environment);
     io.out(JSON.stringify(result, null, 2));
     return resource === "groups" && action === "run" && (result as {status?:string}).status === "INCOMPLETE" ? 1 : 0;
   } catch (error) {
@@ -383,11 +403,14 @@ async function executeTestRun(api: VenkatApi, args: readonly string[], io: CliIo
   const positional = args[0]?.startsWith("--") ? undefined : args[0];
   const flagArgs = args.filter((value, index) => value !== "--wait" && value !== "--remote" && !(index === 0 && positional));
   const options = readFlags(flagArgs);
+  if (options.has("--platform") && (options.has("--group") || options.has("--project") || options.has("--integration"))) {
+    throw new Error("--platform applies to a single Test Run. Omit it for a Group or Project run");
+  }
   if (options.has("--group")) {
     if (positional || options.has("--test")) {
       throw new Error("Pass either --test or --group, not both");
     }
-    onlyFlags(options, ["--group", "--project", "--request-key", "--timeout", "--interval"]);
+    onlyFlags(options, ["--group", "--project", "--parallel", "--request-key", "--timeout", "--interval"]);
     const groupId = rawId(options, "--group", "tgr");
     let projectId = options.has("--project") ? rawId(options, "--project", "prj") : undefined;
     if (!projectId) {
@@ -395,6 +418,7 @@ async function executeTestRun(api: VenkatApi, args: readonly string[], io: CliIo
       const group = record(groupReceipt.test_group, "QA.army returned an invalid Test Group");
       projectId = validateId(String(group.project_id ?? ""), "prj", "project ID");
     }
+    const seen = new Set<string>();
     const selection: { test_id: string; version: number }[] = [];
     let before: string | undefined;
     while (true) {
@@ -405,7 +429,13 @@ async function executeTestRun(api: VenkatApi, args: readonly string[], io: CliIo
       for (const candidate of tests) {
         const entry = record(candidate, "QA.army returned an invalid Test summary");
         if (entry.enabled !== true) continue;
+        if (entry.archived_at !== undefined && entry.archived_at !== null) continue;
+        const matchesPrimary = entry.group_id === groupId;
+        const matchesMany = Array.isArray(entry.group_ids) && entry.group_ids.some((gid) => gid === groupId);
+        if (!matchesPrimary && !matchesMany) continue;
         const testId = validateId(String(entry.id ?? ""), "tst", "test ID");
+        if (seen.has(testId)) continue;
+        seen.add(testId);
         const ver = Number(entry.version);
         if (!Number.isSafeInteger(ver) || ver < 1) throw new Error("QA.army returned an invalid Test version");
         selection.push({ test_id: testId, version: ver });
@@ -418,9 +448,10 @@ async function executeTestRun(api: VenkatApi, args: readonly string[], io: CliIo
     }
     if (selection.length === 0) throw new Error("No enabled Tests belong to this Test Group");
     if (selection.length > 20) throw new Error("Group Run supports up to 20 enabled Tests; pass an explicit selection to qa-army groups run");
+    const parallel = options.has("--parallel") ? positiveInteger(required(options, "--parallel"), "--parallel", 20) : undefined;
     const requestKey = options.get("--request-key") ?? randomUUID();
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(requestKey)) throw new Error("--request-key must be 8-128 safe characters");
-    const receipt = await runGroup(api, { project_id: projectId, group_id: groupId, request_key: requestKey, selection });
+    const receipt = await runGroup(api, { project_id: projectId, group_id: groupId, request_key: requestKey, selection, ...(parallel !== undefined ? { parallel } : {}) });
     if (!wait || receipt.status !== "DISPATCHED") {
       io.out(JSON.stringify(receipt, null, 2));
       return receipt.status === "DISPATCHED" ? 0 : 1;
@@ -437,9 +468,92 @@ async function executeTestRun(api: VenkatApi, args: readonly string[], io: CliIo
     }, null, 2));
     return allPassed ? 0 : 1;
   }
-  onlyFlags(options, ["--test", "--timeout", "--interval"]);
+  if (options.has("--project") || options.has("--integration")) {
+    if (positional || options.has("--test")) {
+      throw new Error("Pass either --test or --project, not both");
+    }
+    onlyFlags(options, ["--project", "--integration", "--parallel", "--request-key", "--timeout", "--interval"]);
+    const projectId = rawId(options, "--project", "prj");
+    let groupIds: string[] | undefined;
+    if (options.has("--integration")) {
+      const integrationId = rawId(options, "--integration", "int");
+      const watchReceipt = record(await api.operation(`/v1/integrations/${encodeURIComponent(integrationId)}/deployment-watch`), "QA.army returned an invalid deployment watch");
+      const watch = record(watchReceipt.deployment_watch, "QA.army returned an invalid deployment watch");
+      if (watch.project_id !== undefined && watch.project_id !== projectId) {
+        throw new Error("Integration deployment watch belongs to a different Project");
+      }
+      const rawGroupIds = Array.isArray(watch.test_group_ids) ? watch.test_group_ids : [];
+      const uniqueGroups = [...new Set(rawGroupIds.map((gid) => validateId(String(gid ?? ""), "tgr", "test group ID")))];
+      if (uniqueGroups.length === 0) throw new Error("Integration deployment watch has no configured Regression Test Groups");
+      groupIds = uniqueGroups;
+    }
+    const groupSet = groupIds ? new Set(groupIds) : null;
+    const seen = new Set<string>();
+    const selection: { test_id: string; version: number }[] = [];
+    let before: string | undefined;
+    while (true) {
+      const query = new URLSearchParams({ limit: "100" });
+      if (before) query.set("before", before);
+      const page = record(await api.operation(`/v1/projects/${encodeURIComponent(projectId)}/tests?${query.toString()}`), "QA.army returned an invalid Tests list");
+      const tests = Array.isArray(page.tests) ? page.tests : [];
+      for (const candidate of tests) {
+        const entry = record(candidate, "QA.army returned an invalid Test summary");
+        if (entry.enabled !== true) continue;
+        if (entry.archived_at !== undefined && entry.archived_at !== null) continue;
+        if (groupSet) {
+          const matchesPrimary = typeof entry.group_id === "string" && groupSet.has(entry.group_id);
+          const matchesMany = Array.isArray(entry.group_ids) && entry.group_ids.some((gid) => typeof gid === "string" && groupSet.has(gid));
+          if (!matchesPrimary && !matchesMany) continue;
+        }
+        const testId = validateId(String(entry.id ?? ""), "tst", "test ID");
+        if (seen.has(testId)) continue;
+        seen.add(testId);
+        const ver = Number(entry.version);
+        if (!Number.isSafeInteger(ver) || ver < 1) throw new Error("QA.army returned an invalid Test version");
+        selection.push({ test_id: testId, version: ver });
+      }
+      if (page.has_more === true && typeof page.next_before === "string" && page.next_before) {
+        before = page.next_before;
+      } else {
+        break;
+      }
+    }
+    if (selection.length === 0) {
+      throw new Error(groupSet ? "No enabled Tests belong to the Regression Test Groups" : "No enabled Tests belong to this Project");
+    }
+    if (selection.length > 50) throw new Error("Project Run supports up to 50 enabled Tests");
+    const parallel = options.has("--parallel")
+      ? positiveInteger(required(options, "--parallel"), "--parallel", 50)
+      : Math.min(selection.length, 25);
+    const requestKey = options.get("--request-key") ?? randomUUID();
+    if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(requestKey)) throw new Error("--request-key must be 8-128 safe characters");
+    const receipt = await runProject(api, {
+      project_id: projectId,
+      ...(groupIds ? { group_ids: groupIds } : {}),
+      request_key: requestKey,
+      selection,
+      parallel,
+    });
+    if (!wait || receipt.status !== "DISPATCHED") {
+      io.out(JSON.stringify(receipt, null, 2));
+      return receipt.status === "DISPATCHED" ? 0 : 1;
+    }
+    const timeout = optionalDuration(options, "--timeout", 15 * 60_000, 1_000, 60 * 60_000);
+    const interval = optionalDuration(options, "--interval", 1_000, 100, 30_000);
+    const children = (receipt.children ?? []) as readonly { run_id?: unknown }[];
+    const terminalRuns = await Promise.all(children.map((child) => api.wait(validateId(String(child.run_id ?? ""), "run", "run ID"), timeout, interval)));
+    const allPassed = terminalRuns.every((run) => run.status === "PASSED");
+    io.out(JSON.stringify({
+      command_status: "COMPLETED",
+      ...receipt,
+      runs: terminalRuns,
+    }, null, 2));
+    return allPassed ? 0 : 1;
+  }
+  onlyFlags(options, ["--test", "--timeout", "--interval", "--platform"]);
   const testId = validateId(positional ?? required(options, "--test"), "tst", "test ID");
-  const created = await api.create(testId);
+  const platform = options.has("--platform") ? parseExecutionPlatform(required(options, "--platform")) : undefined;
+  const created = platform ? await api.create(testId, platform) : await api.create(testId);
   const started = await api.start(created.id);
   if (!wait) {
     io.out(JSON.stringify({ command_status: "STARTED", run: started }, null, 2));
@@ -452,7 +566,13 @@ async function executeTestRun(api: VenkatApi, args: readonly string[], io: CliIo
   return terminal.status === "PASSED" ? 0 : 1;
 }
 
-async function execute(api: VenkatApi, resource: string, action: string, flags: ReadonlyMap<string, string>) {
+async function execute(
+  api: VenkatApi,
+  resource: string,
+  action: string,
+  flags: ReadonlyMap<string, string>,
+  environment: Readonly<Record<string, string | undefined>> = {},
+) {
   const input = () => jsonObject(required(flags, "--input"));
   const version = () => positiveInteger(required(flags, "--version"), "--version");
   if(resource==='prs'){
@@ -463,16 +583,34 @@ async function execute(api: VenkatApi, resource: string, action: string, flags: 
     if(action==='usage'){onlyFlags(flags,['--workspace']);return api.operation(`/v1/workspaces/${id(flags,'--workspace','wsp')}/pr-usage`);}
     if(action==='settings'){onlyFlags(flags,['--integration']);return api.operation(`/v1/integrations/${id(flags,'--integration','int')}/dynamic-tests`);}
     if(action==='get'){onlyFlags(flags,['--verification']);return api.operation(`/v1/pr-verifications/${id(flags,'--verification','prv')}`);}
-    onlyFlags(flags,action==='configure'?['--integration','--input','--request-key']:action==='promote'?['--verification','--test','--group','--request-key']:['--verification','--request-key']);
+    onlyFlags(flags,action==='configure'?['--integration','--input','--request-key']:action==='amend-intent'?['--verification','--input','--request-key']:action==='promote'?['--verification','--test','--group','--request-key']:['--verification','--request-key']);
     const key=required(flags,'--request-key');if(!/^[A-Za-z0-9_.:-]{8,128}$/.test(key))throw new Error('--request-key must be 8-128 safe characters');
     if(action==='configure')return api.operation(`/v1/integrations/${id(flags,'--integration','int')}/dynamic-tests`,'PUT',input(),undefined,key);
+    if(action==='amend-intent')return api.operation(`/v1/pr-verifications/${id(flags,'--verification','prv')}/amend-intent`,'POST',input(),undefined,key);
     return api.operation(`/v1/pr-verifications/${id(flags,'--verification','prv')}/${action}`,'POST',action==='promote'?{test_id:id(flags,'--test','tst'),group_id:id(flags,'--group','tgr')}:{},undefined,key);
   }
   if(resource==='memories'){
     const path=`/v1/projects/${id(flags,'--project','prj')}/memory`;
     if(action==='questions'){onlyFlags(flags,['--project','--day']);const day=flags.get('--day');if(day&&!/^\d{4}-\d{2}-\d{2}$/.test(day))throw new Error('--day must use YYYY-MM-DD');return api.operation(path+'/clarifications'+(day?'/'+day:''));}
     if(action==='answer'){onlyFlags(flags,['--project','--input']);return api.operation(path+'/clarifications','POST',input());}
-    if(['list','graph','summary'].includes(action)){onlyFlags(flags,['--project']);return api.operation(path+(action==='list'?'':`/${action}`));}
+    if(action==='list'){
+      onlyFlags(flags,['--project','--layer']);
+      const layerRaw=flags.get('--layer')?.trim().toLowerCase();
+      if(layerRaw!==undefined&&!['business','technical'].includes(layerRaw))throw new Error('--layer must be business or technical');
+      const res=await api.operation(path) as {records?: Array<{intent_layer?:string;kind?:string;category?:string}>;[k:string]:unknown};
+      if(!layerRaw||!Array.isArray(res?.records))return res;
+      const targetLayer=layerRaw==='business'?'BUSINESS_INTENT':'TECHNICAL_INTENT';
+      const filtered=res.records.filter((r)=>{const inferred=r.intent_layer??(['REQUIREMENT','GUIDANCE'].includes(String(r.kind))||['PRODUCT_BEHAVIOR','PROJECT_GUIDANCE'].includes(String(r.category))?'BUSINESS_INTENT':'TECHNICAL_INTENT');return inferred===targetLayer;});
+      return {...res,records:filtered};
+    }
+    if(['graph','summary','code-map','sla'].includes(action)){onlyFlags(flags,['--project']);return api.operation(path+`/${action}`);}
+    if(action==='refresh-summary'){onlyFlags(flags,['--project']);return api.operation(path+'/summary/refresh','POST',{});}
+    if(action==='sla-update'){onlyFlags(flags,['--project','--input']);return api.operation(path+'/sla','PUT',input());}
+    if(action==='ingest-signal'){
+      onlyFlags(flags,['--project','--input','--request-key']);
+      const key=required(flags,'--request-key');if(!/^[A-Za-z0-9_.:-]{8,128}$/.test(key))throw new Error('--request-key must be 8-128 safe characters');
+      return api.operation(path+'/signals','POST',input(),undefined,key);
+    }
     if(action==='clear'){onlyFlags(flags,['--project']);return api.operation(path,'DELETE');}
     if(action==='history'){onlyFlags(flags,['--project']);return api.operation(path+'/history','POST',{});}
     if(['create','import','settings'].includes(action)){onlyFlags(flags,['--project','--input']);return api.operation(path+(action==='create'?'':action==='import'?'/imports':'/settings'),action==='settings'?'PATCH':'POST',input());}
@@ -480,89 +618,9 @@ async function execute(api: VenkatApi, resource: string, action: string, flags: 
     const recordPath=path+`/${id(flags,'--memory','mem')}`;
     return api.operation(recordPath,action==='update'?'PATCH':'POST',action==='update'?{...input(),revision:version()}:{revision:version(),decision:action==='approve'?'APPROVED':action==='reject'?'REJECTED':'ARCHIVED'});
   }
+  const adr007 = await executeAdr007Command(api, resource, action, flags);
+  if (adr007.handled) return adr007.result;
   switch (`${resource}.${action}`) {
-    case "explore.create": {
-      onlyFlags(flags, ["--project", "--goal", "--mode", "--max-steps", "--start-route", "--persona", "--openapi-url", "--request-key"]);
-      const key = flags.get("--request-key");
-      if (key !== undefined && !/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) throw new Error("--request-key must be 8-128 safe characters");
-      const mode = flags.get("--mode") ?? "read-only";
-      if (!["read-only", "guarded"].includes(mode)) throw new Error("--mode must be read-only or guarded");
-      const maxSteps = flags.has("--max-steps") ? positiveInteger(required(flags, "--max-steps"), "--max-steps", 12) : 6;
-      const body: Record<string, unknown> = {
-        goal: flags.get("--goal") ?? "Explore the app and find bugs",
-        mode,
-        max_steps: maxSteps,
-        ...(flags.has("--start-route") ? { start_route: required(flags, "--start-route") } : {}),
-        ...(flags.has("--persona") ? { persona_id: rawId(flags, "--persona", "per") } : {}),
-        ...(flags.has("--openapi-url") ? { openapi_spec_url: required(flags, "--openapi-url") } : {}),
-      };
-      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/explore-runs`, "POST", body, undefined, key);
-    }
-    case "explore.get": onlyFlags(flags, ["--explore-run"]); return api.operation(`/v1/explore-runs/${id(flags, "--explore-run", "exp")}`);
-    case "explore.cancel": {
-      onlyFlags(flags, ["--explore-run", "--request-key"]);
-      const key = required(flags, "--request-key");
-      if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) throw new Error("--request-key must be 8-128 safe characters");
-      return api.operation(`/v1/explore-runs/${id(flags, "--explore-run", "exp")}/cancel`, "POST", {}, undefined, key);
-    }
-    case "app-map.coverage": {
-      onlyFlags(flags, ["--project", "--build-version"]);
-      const ver = required(flags, "--build-version");
-      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/app-map/coverage?version=${encodeURIComponent(ver)}`);
-    }
-    case "app-map.frontier": {
-      onlyFlags(flags, ["--project", "--min-runs"]);
-      const minRuns = flags.has("--min-runs") ? positiveInteger(required(flags, "--min-runs"), "--min-runs", 100) : 1;
-      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/app-map/frontier?min_runs=${minRuns}`);
-    }
-    case "app-map.diff": {
-      onlyFlags(flags, ["--project", "--base", "--head"]);
-      const q = new URLSearchParams({ base: required(flags, "--base"), head: required(flags, "--head") });
-      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/app-map/diff?${q.toString()}`);
-    }
-    case "app-map.path": {
-      onlyFlags(flags, ["--project", "--to", "--from"]);
-      const q = new URLSearchParams({ to: required(flags, "--to") });
-      if (flags.has("--from")) q.set("from", required(flags, "--from"));
-      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/app-map/path?${q.toString()}`);
-    }
-    case "personas.list": onlyFlags(flags, ["--project"]); return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/personas`);
-    case "personas.create": onlyFlags(flags, ["--project", "--input"]); return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/personas`, "POST", input());
-    case "personas.update": onlyFlags(flags, ["--project", "--persona", "--input"]); return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/personas/${id(flags, "--persona", "per")}`, "PATCH", input());
-    case "hunt.start": {
-      onlyFlags(flags, ["--project", "--count", "--personas", "--scope", "--verify-repros", "--openapi-url", "--request-key"]);
-      const key = required(flags, "--request-key");
-      if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) throw new Error("--request-key must be 8-128 safe characters");
-      const count = flags.has("--count") ? positiveInteger(required(flags, "--count"), "--count", 50) : 10;
-      const personaIds = flags.has("--personas")
-        ? required(flags, "--personas").split(",").map((p) => validateId(p.trim(), "per", "--personas"))
-        : [];
-      const verifyRepros = optionalBooleanFlag(flags, "--verify-repros");
-      const body: Record<string, unknown> = {
-        count,
-        persona_ids: personaIds,
-        verify_repros: verifyRepros === undefined ? true : verifyRepros === "true",
-        ...(flags.has("--scope") ? { scope_goal: required(flags, "--scope") } : {}),
-        ...(flags.has("--openapi-url") ? { openapi_spec_url: required(flags, "--openapi-url") } : {}),
-      };
-      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/hunts`, "POST", body, undefined, key);
-    }
-    case "hunt.get": onlyFlags(flags, ["--hunt"]); return api.operation(`/v1/hunts/${id(flags, "--hunt", "hnt")}`);
-    case "signals.send": {
-      onlyFlags(flags, ["--project", "--message", "--persona", "--request-key"]);
-      const key = flags.get("--request-key");
-      if (key !== undefined && !/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) throw new Error("--request-key must be 8-128 safe characters");
-      return api.operation(
-        `/v1/projects/${id(flags, "--project", "prj")}/signals`,
-        "POST",
-        {
-          message: required(flags, "--message"),
-          ...(flags.has("--persona") ? { persona_id: rawId(flags, "--persona", "per") } : {}),
-        },
-        undefined,
-        key,
-      );
-    }
     case "builds.list": onlyFlags(flags, ["--project"]); return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/builds`);
     case "builds.reserve": {
       onlyFlags(flags, ["--project", "--input", "--request-key"]);
@@ -571,6 +629,183 @@ async function execute(api: VenkatApi, resource: string, action: string, flags: 
       return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/builds`, "POST", input(), undefined, key);
     }
     case "builds.complete": onlyFlags(flags, ["--build"]); return api.operation(`/v1/builds/${id(flags, "--build", "nbd")}/complete`, "POST", {});
+    case "builds.import": {
+      onlyFlags(flags, ["--project", "--request-key", "--input", "--source", "--app-id", "--project-number", "--build-id", "--display-version", "--build-version", "--platform"]);
+      const key = required(flags, "--request-key");
+      if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) throw new Error("--request-key must be 8-128 safe characters");
+      const rawBody = flags.has("--input")
+        ? input()
+        : {
+            source: required(flags, "--source"),
+            ...(flags.has("--app-id") ? { app_id: required(flags, "--app-id") } : {}),
+            ...(flags.has("--project-number") ? { project_number: required(flags, "--project-number") } : {}),
+            ...(flags.has("--build-id") ? { build_id: required(flags, "--build-id") } : {}),
+            ...(flags.has("--display-version") ? { display_version: required(flags, "--display-version") } : {}),
+            ...(flags.has("--build-version") ? { build_version: required(flags, "--build-version") } : {}),
+            ...(flags.has("--platform") ? { platform: required(flags, "--platform") } : {}),
+          };
+      const source = rawBody.source;
+      if (source !== "firebase_app_distribution" && source !== "apple_testflight") {
+        throw new Error("--source must be firebase_app_distribution or apple_testflight");
+      }
+      if (rawBody.platform !== undefined && !["ios", "android", "desktop"].includes(String(rawBody.platform))) {
+        throw new Error("--platform must be ios, android, or desktop");
+      }
+      for (const forbidden of [
+        "api_key",
+        "apiKey",
+        "secret",
+        "p8",
+        "private_key",
+        "privateKey",
+        "token",
+        "binary_download_uri",
+        "binaryDownloadUri",
+        "download_url",
+        "downloadUrl",
+        "signed_url",
+        "signedUrl",
+      ]) {
+        if (forbidden in rawBody) throw new Error(`Field "${forbidden}" must never be passed to builds import`);
+      }
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/builds/import`, "POST", rawBody, undefined, key);
+    }
+    case "builds.sources": {
+      onlyFlags(flags, ["--project"]);
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/builds/sources`);
+    }
+    case "builds.sources-connect": {
+      onlyFlags(flags, ["--project", "--provider", "--label", "--key-id", "--issuer-id", "--app-id", "--fad-app-id", "--project-number", "--bundle-id", "--secret-env"]);
+      const providerId = required(flags, "--provider");
+      if (providerId !== "firebase_app_distribution" && providerId !== "apple_testflight") {
+        throw new Error("--provider must be firebase_app_distribution or apple_testflight");
+      }
+      const secretEnvName = flags.get("--secret-env") ?? "QA_ARMY_BUILD_SOURCE_SECRET";
+      if (!/^[A-Z_][A-Z0-9_]{1,127}$/.test(secretEnvName)) {
+        throw new Error("--secret-env must name an uppercase environment variable (e.g. QA_ARMY_BUILD_SOURCE_SECRET)");
+      }
+      const secretValue = environment[secretEnvName]?.trim();
+      if (!secretValue || secretValue.length < 6 || secretValue.length > 16384) {
+        throw new Error(`Environment variable ${secretEnvName} must hold the build-source credential (6-16384 chars); never pass secrets in CLI flags`);
+      }
+      const body: Record<string, unknown> = {
+        provider_id: providerId,
+        api_key: secretValue,
+        ...(flags.has("--label") ? { label: required(flags, "--label") } : {}),
+        ...(flags.has("--key-id") ? { key_id: required(flags, "--key-id") } : {}),
+        ...(flags.has("--issuer-id") ? { issuer_id: required(flags, "--issuer-id") } : {}),
+        ...(flags.has("--app-id") ? { app_id: required(flags, "--app-id") } : {}),
+        ...(flags.has("--fad-app-id") ? { fad_app_id: required(flags, "--fad-app-id") } : {}),
+        ...(flags.has("--project-number") ? { project_number: required(flags, "--project-number") } : {}),
+        ...(flags.has("--bundle-id") ? { bundle_id: required(flags, "--bundle-id") } : {}),
+      };
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/builds/sources`, "POST", body);
+    }
+    case "builds.sources-disconnect": {
+      onlyFlags(flags, ["--project", "--provider"]);
+      const providerId = required(flags, "--provider");
+      if (providerId !== "firebase_app_distribution" && providerId !== "apple_testflight") {
+        throw new Error("--provider must be firebase_app_distribution or apple_testflight");
+      }
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/builds/sources/${encodeURIComponent(providerId)}`, "DELETE");
+    }
+    case "builds.releases": {
+      onlyFlags(flags, ["--project", "--provider", "--app-id", "--project-number", "--version", "--limit"]);
+      const providerId = required(flags, "--provider");
+      if (providerId !== "firebase_app_distribution" && providerId !== "apple_testflight") {
+        throw new Error("--provider must be firebase_app_distribution or apple_testflight");
+      }
+      const qs = new URLSearchParams();
+      if (flags.has("--app-id")) qs.set("app_id", required(flags, "--app-id"));
+      if (flags.has("--project-number")) qs.set("project_number", required(flags, "--project-number"));
+      if (flags.has("--version")) qs.set("version", required(flags, "--version"));
+      if (flags.has("--limit")) qs.set("limit", String(positiveInteger(required(flags, "--limit"), "--limit", 100)));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/builds/sources/${encodeURIComponent(providerId)}/releases${suffix}`);
+    }
+    case "signals.send": {
+      onlyFlags(flags, ["--project", "--message", "--persona", "--source", "--request-key"]);
+      const key = flags.get("--request-key");
+      if (key !== undefined && !/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) throw new Error("--request-key must be 8-128 safe characters");
+      return api.operation(
+        `/v1/projects/${id(flags, "--project", "prj")}/signals`,
+        "POST",
+        {
+          message: required(flags, "--message"),
+          ...(flags.has("--persona") ? { persona_id: rawId(flags, "--persona", "per") } : {}),
+          ...(flags.has("--source") ? { source: required(flags, "--source") } : {}),
+        },
+        undefined,
+        key,
+      );
+    }
+    case "signals.list": onlyFlags(flags, ["--project"]); return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/signals`);
+    case "bugs.list": {
+      onlyFlags(flags, ["--project", "--state-group", "--category", "--severity"]);
+      const qs = new URLSearchParams();
+      if (flags.has("--state-group")) qs.set("stateGroup", required(flags, "--state-group"));
+      if (flags.has("--category")) qs.set("category", required(flags, "--category"));
+      if (flags.has("--severity")) qs.set("severity", required(flags, "--severity"));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/bugs${suffix}`);
+    }
+    case "bugs.show": {
+      onlyFlags(flags, ["--project", "--bug"]);
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/bugs/${encodeURIComponent(bugRef(flags))}`);
+    }
+    case "bugs.triage": {
+      onlyFlags(flags, ["--project", "--bug", "--action", "--severity", "--snoozed-until", "--duplicate-of"]);
+      const triageAction = required(flags, "--action");
+      if (!["accept", "ignore", "snooze", "mark_duplicate", "resolve", "reopen"].includes(triageAction)) {
+        throw new Error("--action must be accept, ignore, snooze, mark_duplicate, resolve, or reopen");
+      }
+      const severity = flags.get("--severity");
+      if (severity !== undefined && !["P0", "P1", "P2", "P3"].includes(severity)) {
+        throw new Error("--severity must be P0, P1, P2, or P3");
+      }
+      return api.operation(
+        `/v1/projects/${id(flags, "--project", "prj")}/bugs/${encodeURIComponent(bugRef(flags))}`,
+        "PATCH",
+        {
+          action: triageAction,
+          ...(severity ? { severity } : {}),
+          ...(flags.has("--snoozed-until") ? { snoozedUntil: required(flags, "--snoozed-until") } : {}),
+          ...(flags.has("--duplicate-of") ? { duplicateOfBugId: rawId(flags, "--duplicate-of", "bug") } : {}),
+        },
+      );
+    }
+    case "bugs.fix": {
+      onlyFlags(flags, ["--project", "--bug", "--request-key", "--target-mode"]);
+      const key = required(flags, "--request-key");
+      if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) throw new Error("--request-key must be 8-128 safe characters");
+      const targetMode = flags.get("--target-mode");
+      if (targetMode !== undefined && targetMode !== "PR_HEAD" && targetMode !== "DEFAULT_BRANCH") {
+        throw new Error("--target-mode must be PR_HEAD or DEFAULT_BRANCH");
+      }
+      return api.operation(
+        `/v1/projects/${id(flags, "--project", "prj")}/bugs/${encodeURIComponent(bugRef(flags))}/fix`,
+        "POST",
+        targetMode ? { targetMode } : {},
+        undefined,
+        key,
+      );
+    }
+    case "bugs.settings": {
+      onlyFlags(flags, ["--project", "--continue-on-assertion-failure", "--auto-fix-p0-p1-pr-regressions"]);
+      const cont = optionalBooleanFlag(flags, "--continue-on-assertion-failure");
+      const autoFix = optionalBooleanFlag(flags, "--auto-fix-p0-p1-pr-regressions");
+      if (cont === undefined || autoFix === undefined) {
+        throw new Error("Both --continue-on-assertion-failure and --auto-fix-p0-p1-pr-regressions (true|false) are required");
+      }
+      return api.operation(
+        `/v1/projects/${id(flags, "--project", "prj")}/settings/bugs`,
+        "PATCH",
+        {
+          continueOnAssertionFailure: cont === "true",
+          autoFixP0P1PrRegressions: autoFix === "true",
+        },
+      );
+    }
     case "workspaces.list": onlyFlags(flags, ["--include-archived"]); {
       const inc = optionalBooleanFlag(flags, "--include-archived");
       return api.operation(inc === undefined ? "/v1/workspaces" : `/v1/workspaces?include_archived=${inc}`);
@@ -619,16 +854,63 @@ async function execute(api: VenkatApi, resource: string, action: string, flags: 
       const query = new URLSearchParams();
       const inc = optionalBooleanFlag(flags, "--include-archived");
       if (inc !== undefined) query.set("include_archived", inc);
-      if (flags.has("--group")) query.set("group_id", rawId(flags, "--group", "tgr"));
+      const groupId = flags.has("--group") ? rawId(flags, "--group", "tgr") : undefined;
+      if (groupId !== undefined) query.set("group_id", groupId);
       if (flags.has("--limit")) query.set("limit", String(positiveInteger(required(flags, "--limit"), "--limit", 100)));
       if (flags.has("--before")) query.set("before", required(flags, "--before"));
       const qs = query.toString();
-      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/tests${qs ? `?${qs}` : ""}`);
+      const result = await api.operation(`/v1/projects/${id(flags, "--project", "prj")}/tests${qs ? `?${qs}` : ""}`);
+      if (groupId !== undefined && result && typeof result === "object" && !Array.isArray(result)) {
+        const payload = result as Record<string, unknown>;
+        if (Array.isArray(payload.tests)) {
+          const filtered = payload.tests.filter((candidate) => {
+            if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
+            const entry = candidate as Record<string, unknown>;
+            if (entry.group_id === undefined && entry.group_ids === undefined) return true;
+            return entry.group_id === groupId || (Array.isArray(entry.group_ids) && entry.group_ids.includes(groupId));
+          });
+          return { ...payload, tests: filtered };
+        }
+      }
+      return result;
     }
-    case "tests.create": onlyFlags(flags, ["--project", "--input"]); return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/tests`, "POST", input());
+    case "tests.create": {
+      onlyFlags(flags, ["--project", "--input", "--platform"]);
+      return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/tests`, "POST", applyPlatformFlag(input(), flags.get("--platform")));
+    }
     case "tests.get": onlyFlags(flags, ["--test"]); return api.operation(`/v1/tests/${id(flags, "--test", "tst")}`);
     case "tests.update": onlyFlags(flags, ["--test", "--version", "--input"]); return api.operation(`/v1/tests/${id(flags, "--test", "tst")}`, "PUT", input(), version());
     case "tests.archive": onlyFlags(flags, ["--test", "--version"]); await api.operation(`/v1/tests/${id(flags, "--test", "tst")}`, "DELETE", undefined, version()); return { archived: true };
+    case "tests.handoff-preview": {
+      onlyFlags(flags, ["--test", "--source-test", "--mode", "--version", "--force-replan"]);
+      const testId = id(flags, "--test", "tst");
+      const body: Record<string, unknown> = {};
+      if (flags.has("--source-test")) body.source_test_id = rawId(flags, "--source-test", "tst");
+      if (flags.has("--mode")) {
+        const mode = required(flags, "--mode");
+        if (mode !== "REUSED_EXISTING_STATE" && mode !== "EXECUTED_SOURCE_PREFIX") {
+          throw new Error("--mode must be REUSED_EXISTING_STATE or EXECUTED_SOURCE_PREFIX");
+        }
+        body.mode = mode;
+      }
+      if (flags.has("--force-replan")) body.force_replan = flags.get("--force-replan") !== "false";
+      const expectedVersion = flags.has("--version") ? version() : undefined;
+      return api.operation(`/v1/tests/${testId}/handoff-preview`, "POST", body, expectedVersion);
+    }
+    case "tests.handoff-mappings": onlyFlags(flags, ["--test"]); return api.operation(`/v1/tests/${id(flags, "--test", "tst")}/handoff-mappings`);
+    case "tests.schedules": onlyFlags(flags, ["--project"]); return api.operation(`/v1/projects/${id(flags, "--project", "prj")}/schedules`);
+    case "tests.schedule": onlyFlags(flags, ["--test"]); return api.operation(`/v1/tests/${id(flags, "--test", "tst")}/schedule`);
+    case "tests.schedule-set": {
+      onlyFlags(flags, ["--test", "--every-minutes"]);
+      const minutes = positiveInteger(required(flags, "--every-minutes"), "--every-minutes", 10_080);
+      return api.operation(`/v1/tests/${id(flags, "--test", "tst")}/schedule`, "PUT", { interval_minutes: minutes });
+    }
+    case "tests.schedule-clear": {
+      onlyFlags(flags, ["--test"]);
+      const testId = id(flags, "--test", "tst");
+      await api.operation(`/v1/tests/${testId}/schedule`, "DELETE");
+      return { cleared: true, test_id: decodeURIComponent(testId) };
+    }
     case "tests.delete": {
       onlyFlags(flags, ["--test"]);
       const testId = id(flags, "--test", "tst");
@@ -648,7 +930,12 @@ async function execute(api: VenkatApi, resource: string, action: string, flags: 
       const limit = flags.has("--limit") ? positiveInteger(required(flags, "--limit"), "--limit", 50) : 20;
       return api.list(rawId(flags, "--test", "tst"), flags.get("--before"), limit, trigger);
     }
-    case "runs.create": onlyFlags(flags, ["--test"]); return api.create(rawId(flags, "--test", "tst"));
+    case "runs.create": {
+      onlyFlags(flags, ["--test", "--platform"]);
+      const platform = flags.has("--platform") ? parseExecutionPlatform(required(flags, "--platform")) : undefined;
+      const testId = rawId(flags, "--test", "tst");
+      return platform ? api.create(testId, platform) : api.create(testId);
+    }
     case "evidence.open": onlyFlags(flags, ["--evidence"]); return openEvidence(api, rawId(flags, "--evidence", "evd"));
     case "evidence.download": onlyFlags(flags, ["--evidence", "--output"]); return downloadEvidence(api,rawId(flags,"--evidence","evd"),required(flags,"--output"));
     case "runs.evidence": {
@@ -677,6 +964,13 @@ async function execute(api: VenkatApi, resource: string, action: string, flags: 
       );
     }
     case "runs.cancel": onlyFlags(flags, ["--run"]); return api.cancel(rawId(flags, "--run", "run"));
+    case "runs.share": {
+      onlyFlags(flags, ["--run", "--days"]);
+      const days = flags.get("--days");
+      return api.operation(`/v1/runs/${id(flags, "--run", "run")}/share-links`, "POST",
+        days === undefined ? {} : { expires_in_days: positiveInteger(days, "--days", 30) });
+    }
+    case "runs.unshare": onlyFlags(flags, ["--link"]); return api.operation(`/v1/share-links/${id(flags, "--link", "shl")}`, "DELETE");
     default: throw new Error(`Unknown command: ${resource} ${action}`);
   }
 }
@@ -758,23 +1052,25 @@ function helpText(subject: readonly string[]): string {
     return lines.join("\n");
   }
   const detail: Record<string, string> = {
-    builds: "Usage: qa-army builds <list|reserve|complete> [--project prj_...] [--input JSON --request-key KEY] [--build nbd_...]",
-    prs: "Usage: qa-army prs <approval-links|list|get|cancel|rerun|promote|settings|configure|usage|watch|watch-update> --project prj_... | --verification prv_... | --integration int_... | --workspace wsp_... [--input JSON] [--test tst_... --group tgr_...] [--request-key KEY]. approval-links reads QA-observed PR review links and evidence, not approval or merge readiness. The QA.army GitHub App runs dynamic and regression suites on qualifying pull requests and posts the QA.army check; configure/list/get manage dynamic verification, and watch/watch-update manage an existing GitHub deployment watch for regression Groups. Reruns may consume up to three new Runs; planning is included.",
-    memories: "Usage: qa-army memories <questions|answer|list|create|update|approve|reject|archive|clear|settings|graph|summary|import|history> --project prj_... [--input JSON] [--memory mem_... --version N]",
+    builds: "Usage: qa-army builds <list|reserve|complete|import|sources|sources-connect|sources-disconnect|releases> --project prj_... [--provider firebase_app_distribution|apple_testflight] [--secret-env ENV] [--input JSON --request-key KEY] [--build nbd_...]",
+    bugs: "Usage: qa-army bugs <list|show|triage|fix|settings> --project prj_... [--bug bug_...|KEY] [--action accept|ignore|snooze|mark_duplicate|resolve|reopen] [--request-key KEY]",
+    prs: "Usage: qa-army prs <approval-links|list|get|cancel|rerun|promote|amend-intent|settings|configure|usage|watch|watch-update> --project prj_... | --verification prv_... | --integration int_... | --workspace wsp_... [--input JSON] [--test tst_... --group tgr_...] [--request-key KEY]. approval-links reads QA-observed PR review links and evidence, not approval or merge readiness. The QA.army GitHub App runs dynamic and regression suites on qualifying pull requests and posts the QA.army check; configure/list/get manage dynamic verification, amend-intent signs a Workspace owner Intent Amendment for a POLICY_BLOCKED verification, and watch/watch-update manage an existing GitHub deployment watch for regression Groups. Reruns may consume up to three new Runs; planning is included.",
+    memories: "Usage: qa-army memories <questions|answer|list|create|update|approve|reject|archive|clear|settings|graph|summary|refresh-summary|code-map|sla|sla-update|ingest-signal|import|history> --project prj_... [--layer business|technical] [--input JSON] [--memory mem_... --version N] [--request-key KEY]",
     auth: "Usage: qa-army auth <agent-register|agent-claim|status|logout> [options]. agent-register --email E opens the claim link here; add --print-link to print it for relay instead (remote, CI or sandboxed agents), then run agent-claim and enter the relayed code on stdin. agent-claim --new-link true issues a fresh link while the registration is still valid.",
     setup: 'Usage: qa-army setup --app-url <url> --project-name <name> --input <SaveTestRequest-JSON> [--workspace wsp_...]',
     workspaces: "Usage: qa-army workspaces <list|create|get|update|archive|unarchive|delete|star|unstar> [options]\n\nRun `qa-army workspaces <action> --help` or `qa-army docs workspaces <action>` for flags.",
     projects: "Usage: qa-army projects <list|create|archive|unarchive|star|unstar|integrations|test-accounts|agent-email|agent-email-prepare> [options]\n\nRun `qa-army projects <action> --help` or `qa-army docs projects <action>` for flags.",
     groups: "Usage: qa-army groups <list|get|create|update|run|add-test|remove-test> [options]\n\nRun `qa-army groups <action> --help` or `qa-army docs groups <action>` for flags.",
-    tests: "Usage: qa-army tests <list|get|create|update|archive|delete|run> [options]\n\nRun `qa-army tests <action> --help` or `qa-army docs tests <action>` for flags.",
-    runs: "Usage: qa-army runs <list|create|get|start|watch|wait|cancel|evidence> [options]\n\nRun `qa-army runs <action> --help` or `qa-army docs runs <action>` for flags.",
+    tests: "Usage: qa-army tests <list|get|create|update|archive|delete|handoff-preview|handoff-mappings|schedules|schedule|schedule-set|schedule-clear|run> [options]\n\n--platform on tests create and tests run --test is web, ios, android, desktop, or mac. The server applies plan and runner checks. Run `qa-army tests <action> --help` for flags.",
+    runs: "Usage: qa-army runs <list|create|get|start|watch|wait|cancel|evidence|share|unshare> [options]\n\nruns create accepts --platform web|ios|android|desktop|mac. The server applies plan and runner checks. Run `qa-army runs <action> --help` for flags.",
+    "screen-graph": "Usage: qa-army screen-graph <crawl|get|journeys> [options]\n\nRelease validation pending. v0 crawls one public https URL for a web Project. Depth is 0-4 and the page budget is 1-12. A crawl is not a metered Test Run. Run `qa-army screen-graph <action> --help` for flags.",
     evidence: "Usage: qa-army evidence <open|download> --evidence evd_... [--output <new-file>]\n\nRun `qa-army evidence <action> --help` or `qa-army docs evidence <action>` for flags.",
     "api-keys": "Usage: qa-army api-keys <list|create|revoke> [options]",
     capabilities: "Usage: qa-army capabilities [--json]",
     request: 'Usage: qa-army request capability "command or feature"',
   };
   if (tokens[0] && detail[tokens[0]]) return detail[tokens[0]]!;
-  return `QA.army CLI ${QA_ARMY_CLI_VERSION}\n\nUsage: qa-army [options] <command>\n\nCommands:\n  auth           WorkOS agent registration and native credential lifecycle\n  status         Show safe authentication metadata\n  setup          Create/reuse a Project and Test, then run it to completion\n  workspaces     Manage, archive, star, and delete sole-owner Workspaces\n  projects       List, create, archive, star, and inspect Projects, integrations & accounts\n  groups         Manage Test Groups and many-to-many Test memberships\n  tests          Manage durable Tests and run individual Tests or Groups remotely\n  runs           List, create, start, wait for, inspect evidence, and cancel Runs\n  evidence       Open JSON/text Run evidence or download verified bytes\n  prs            Read PR evidence links; manage deployment watch and dynamic verification\n  api-keys       Manage profile API keys using an injected user token\n  capabilities   Print supported and request-capability commands\n  docs [topic]   Print agent-friendly CLI documentation, flags, and input schemas\n  request capability <name>\n                 Produce a stable request receipt for a missing capability\n\nOptions:\n  -V, --version  Print version\n  -h, --help     Show help (works on root, resource, and subcommands)\n  --json         Accepted on all commands; successful command output is JSON\n\nProduction API: ${QA_ARMY_API_ORIGIN}/v1\nDocumentation: https://qa.army/cli`;
+  return `QA.army CLI ${QA_ARMY_CLI_VERSION}\n\nUsage: qa-army [options] <command>\n\nCommands:\n  auth           WorkOS agent registration and native credential lifecycle\n  status         Show safe authentication metadata\n  setup          Create/reuse a Project and Test, then run it to completion\n  workspaces     Manage, archive, star, and delete sole-owner Workspaces\n  projects       List, create, archive, star, and inspect Projects, integrations & accounts\n  groups         Manage Test Groups and many-to-many Test memberships\n  tests          Manage durable Tests and run individual Tests or Groups remotely\n  runs           List, create, start, wait for, inspect evidence, and cancel Runs\n  screen-graph   Crawl and read a screen graph (release validation pending)\n  evidence       Open JSON/text Run evidence or download verified bytes\n  prs            Read PR evidence links; manage deployment watch and dynamic verification\n  api-keys       Manage profile API keys using an injected user token\n  capabilities   Print supported and request-capability commands\n  docs [topic]   Print agent-friendly CLI documentation, flags, and input schemas\n  request capability <name>\n                 Produce a stable request receipt for a missing capability\n\nOptions:\n  -V, --version  Print version\n  -h, --help     Show help (works on root, resource, and subcommands)\n  --json         Accepted on all commands; successful command output is JSON\n\nProduction API: ${QA_ARMY_API_ORIGIN}/v1\nDocumentation: https://qa.army/cli`;
 }
 
 interface SubcommandDoc {
@@ -786,6 +1082,66 @@ interface SubcommandDoc {
 }
 
 const subcommandDocs: Readonly<Record<string, SubcommandDoc>> = {
+  "builds import": {
+    usage: "qa-army builds import --project prj_... --request-key KEY [--source firebase_app_distribution|apple_testflight] [--app-id ID] [--platform ios|android|desktop] [--input JSON]",
+    summary: "Import an immutable .apk, .ipa, .dmg, .app.zip, or .pkg build from connected Firebase App Distribution or Apple TestFlight credentials into S3 without exposing secrets or signed URLs.",
+    flags: [
+      "--project prj_...             Project ID (required)",
+      "--request-key KEY             Idempotency key, 8-128 safe chars (required)",
+      "--source PROVIDER             firebase_app_distribution or apple_testflight",
+      "--app-id ID                   Firebase App ID (fadAppId) or App Store Connect app ID",
+      "--project-number DIGITS       Firebase project number (4-20 digits)",
+      "--build-id ID                 Exact provider release/build identifier",
+      "--display-version VER         Human-readable version pin",
+      "--build-version VER           Build number/version code pin",
+      "--platform ios|android|desktop Optional platform override",
+      "--input JSON                  Alternative ImportNativeBuildRequest object",
+    ],
+    examples: [
+      "qa-army builds import --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --source firebase_app_distribution --app-id 1:1234567890:ios:abcdef1234 --platform ios --request-key import-fad-001",
+    ],
+  },
+  "builds sources": {
+    usage: "qa-army builds sources --project prj_...",
+    summary: "List connected Firebase App Distribution and Apple TestFlight build-source bindings (redacted KMS metadata only).",
+    flags: ["--project prj_...  Project ID (required)"],
+    examples: ["qa-army builds sources --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json"],
+  },
+  "builds sources-connect": {
+    usage: "qa-army builds sources-connect --project prj_... --provider firebase_app_distribution|apple_testflight [--secret-env ENV] [--label TEXT] [--key-id ID] [--issuer-id UUID] [--fad-app-id ID] [--project-number DIGITS]",
+    summary: "Connect KMS-vaulted Firebase App Distribution or Apple TestFlight credentials for a Project (reads the secret from --secret-env, never CLI flags).",
+    flags: [
+      "--project prj_...     Project ID (required)",
+      "--provider PROVIDER   firebase_app_distribution or apple_testflight (required)",
+      "--secret-env ENV      Environment variable holding the secret/JSON/.p8 (default QA_ARMY_BUILD_SOURCE_SECRET)",
+      "--key-id ID           App Store Connect Key ID (apple_testflight)",
+      "--issuer-id UUID      App Store Connect Issuer ID (apple_testflight)",
+      "--fad-app-id ID       Firebase App ID (firebase_app_distribution)",
+      "--project-number N    Firebase project number (firebase_app_distribution)",
+    ],
+    examples: [
+      "QA_ARMY_BUILD_SOURCE_SECRET=... qa-army builds sources-connect --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --provider apple_testflight --key-id KEY12345 --issuer-id 11111111-2222-3333-4444-555555555555",
+    ],
+  },
+  "builds sources-disconnect": {
+    usage: "qa-army builds sources-disconnect --project prj_... --provider firebase_app_distribution|apple_testflight",
+    summary: "Disconnect and remove a KMS-vaulted Firebase App Distribution or Apple TestFlight build source.",
+    flags: ["--project prj_...  Project ID (required)", "--provider PROVIDER  firebase_app_distribution or apple_testflight (required)"],
+    examples: ["qa-army builds sources-disconnect --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --provider firebase_app_distribution"],
+  },
+  "builds releases": {
+    usage: "qa-army builds releases --project prj_... --provider firebase_app_distribution|apple_testflight [--app-id ID] [--project-number DIGITS] [--version VER] [--limit N]",
+    summary: "List available redacted releases/builds from a connected Firebase App Distribution or Apple TestFlight source.",
+    flags: [
+      "--project prj_...       Project ID (required)",
+      "--provider PROVIDER     firebase_app_distribution or apple_testflight (required)",
+      "--app-id ID             Filter by Firebase fadAppId or App Store Connect app ID",
+      "--project-number N      Filter by Firebase project number",
+      "--version VER           Filter by release/build version",
+      "--limit 1..100          Maximum releases to return",
+    ],
+    examples: ["qa-army builds releases --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --provider apple_testflight --json"],
+  },
   "prs list": {
     usage: "qa-army prs list --project prj_...",
     summary: "List PR verifications for a Project, including verification.check_run_id and verification.a2ui summary objects.",
@@ -797,6 +1153,18 @@ const subcommandDocs: Readonly<Record<string, SubcommandDoc>> = {
     summary: "Get a PR verification receipt including verification.check_run_id and verification.a2ui (protocol, catalog_id, badge, verdict, check_url, suites, surfaces, markdown).",
     flags: ["--verification prv_...  PR Verification ID (required)"],
     examples: ["qa-army prs get --verification prv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json"],
+  },
+  "prs amend-intent": {
+    usage: "qa-army prs amend-intent --verification prv_... --request-key KEY --input JSON",
+    summary: "Sign an immutable Workspace owner Intent Amendment to unblock a POLICY_BLOCKED PR verification.",
+    flags: [
+      "--verification prv_...  PR Verification ID (required)",
+      "--request-key KEY       Idempotency key, 8-128 safe chars (required)",
+      "--input JSON            Amendment payload: {head_sha, decision, rationale, ...} (required)",
+    ],
+    examples: [
+      'qa-army prs amend-intent --verification prv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --request-key amend-001 --input \'{"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decision":"AMEND_INTENT","rationale":"Confirmed checkout flow amendment."}\'',
+    ],
   },
   "workspaces list": {
     usage: "qa-army workspaces list [--include-archived true|false]",
@@ -889,35 +1257,51 @@ const subcommandDocs: Readonly<Record<string, SubcommandDoc>> = {
     examples: ["qa-army tests list --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --limit 50 --include-archived true --json"],
   },
   "tests create": {
-    usage: "qa-army tests create --project prj_... --input '<SaveTestRequest JSON>'",
-    summary: "Create a saved Test with ordered plain-language steps.",
-    flags: ["--project prj_...  Project ID (required)", "--input JSON       SaveTestRequest object (required)"],
+    usage: "qa-army tests create --project prj_... --input '<SaveTestRequest JSON>' [--platform web|ios|android|desktop|mac]",
+    summary: "Create a saved Test with ordered plain-language steps. --platform is sent to the API. ios, android, desktop, and mac also need native_target. The server checks the plan and whether a runner exists.",
+    flags: [
+      "--project prj_...  Project ID (required)",
+      "--input JSON       SaveTestRequest object (required)",
+      "--platform VALUE   web, ios, android, desktop, or mac",
+    ],
     input_schema: {
       type: "object",
       required: ["name", "enabled", "allow_web_search", "deep_thinking", "steps"],
       properties: {
         name: "string", description: "string|null", group_id: "tgr_...|null", enabled: "boolean",
         allow_web_search: "boolean", deep_thinking: "boolean", ephemeral_created_resource_cleanup: "boolean",
+        platform: "web|ios|android|desktop|mac",
+        native_target: { build_id: "nbd_...", profile_id: "android-pixel9pro-15|ios-iphone16pro-18.2|desktop-linux-1440x900|desktop-macos-arm64" },
         steps: [{ type: "act|assert|login|signup|verify_otp|verify_link|screenshot", instruction: "string", enabled: "boolean", verification: { expectation: "string", timeout_ms: "number" } }],
       },
     },
-    examples: ['qa-army tests create --project prj_... --input \'{"name":"Smoke","enabled":true,"allow_web_search":false,"deep_thinking":false,"steps":[{"type":"assert","instruction":"Heading visible","enabled":true}]}\''],
+    examples: ['qa-army tests create --project prj_... --platform web --input \'{"name":"Smoke","enabled":true,"allow_web_search":false,"deep_thinking":false,"steps":[{"type":"assert","instruction":"Heading visible","enabled":true}]}\''],
+  },
+  "tests schedule-set": {
+    usage: "qa-army tests schedule-set --test tst_... --every-minutes N",
+    summary: "Run a saved Test on a repeating interval, replacing any existing schedule.",
+    flags: ["--test tst_...       Test to schedule", "--every-minutes N    Interval from 1 to 10080 minutes; the first Run is due one interval from now"],
+    examples: ["qa-army tests schedule-set --test tst_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --every-minutes 1440 --json"],
   },
   "tests run": {
-    usage: "qa-army tests run (--test tst_... | --group tgr_... [--project prj_...] [--request-key KEY]) [--wait] [--timeout MS] [--interval MS]",
-    summary: "Create and start a cloud Run for one Test or every enabled Test in a Test Group.",
+    usage: "qa-army tests run (--test tst_... [--platform web|ios|android|desktop|mac] | --group tgr_... [--project prj_...] | --project prj_... [--integration int_...]) [--parallel N] [--request-key KEY] [--wait] [--timeout MS] [--interval MS]",
+    summary: "Create and start cloud Runs for one Test, every enabled Test in a Test Group, or all enabled Tests across a Project / Regression Suite. --platform is sent on a single Test Run. The server reports plan and runner availability. ios, android, desktop, and mac currently return platform runner not yet available.",
     flags: [
       "--test tst_...         Run a single Test",
+      "--platform VALUE       web, ios, android, desktop, or mac. Single Test only",
       "--group tgr_...        Run all enabled Tests in a Test Group (1-20 Tests)",
-      "--project prj_...      Optional Project ID when using --group (inferred from group if omitted)",
-      "--request-key KEY      Optional stable idempotency key (8-128 chars) for --group",
-      "--wait                 Poll until terminal state and exit 0 only if all passed",
+      "--project prj_...      Run all enabled Tests in a Project (1-50 Tests), or scope --group",
+      "--integration int_...  With --project, filter to the integration's Regression deployment-watch Test Groups",
+      "--parallel N           Concurrent Run start fan-out for --group (1-20) or --project (1-50, default min(N, 25))",
+      "--request-key KEY      Optional stable idempotency key (8-128 chars) for --group or --project",
+      "--wait                 Poll all started Runs concurrently until terminal state and exit 0 only if all passed",
       "--timeout MS           Wait timeout in ms (1000..3600000, default 900000)",
       "--interval MS          Initial poll interval in ms (100..30000, default 1000)",
     ],
     examples: [
       "qa-army tests run --test tst_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --wait --json",
-      "qa-army tests run --group tgr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --wait --json",
+      "qa-army tests run --group tgr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --parallel 5 --wait --json",
+      "qa-army tests run --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --integration int_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --parallel 15 --wait --json",
     ],
   },
   "runs evidence": {
@@ -931,6 +1315,60 @@ const subcommandDocs: Readonly<Record<string, SubcommandDoc>> = {
       "qa-army runs evidence --run run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json",
       "qa-army runs evidence --run run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --open evd_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --json",
     ],
+  },
+  "runs share": {
+    usage: "qa-army runs share --run run_... [--days N]",
+    summary: "Create a link that opens one Run without signing in. Anyone with the link can view the Run until it expires or is turned off.",
+    flags: [
+      "--run run_...  Run ID (required)",
+      "--days N       Days until the link expires (1-30, default 30)",
+    ],
+    examples: ["qa-army runs share --run run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --days 7 --json"],
+  },
+  "runs unshare": {
+    usage: "qa-army runs unshare --link shl_...",
+    summary: "Turn off a share link now. Use the share_link_id that runs share returned.",
+    flags: ["--link shl_...  Share link ID (required)"],
+    examples: ["qa-army runs unshare --link shl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json"],
+  },
+  "runs create": {
+    usage: "qa-army runs create --test tst_... [--platform web|ios|android|desktop|mac]",
+    summary: "Create a Run for one saved Test. --platform must match the Test. The server applies plan and runner checks. ios, android, desktop, and mac currently return platform runner not yet available.",
+    flags: [
+      "--test tst_...    Test ID (required)",
+      "--platform VALUE  web, ios, android, desktop, or mac",
+    ],
+    examples: ["qa-army runs create --test tst_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --platform web --json"],
+  },
+  "screen-graph crawl": {
+    usage: "qa-army screen-graph crawl <https-url> --project prj_... [--depth 0-4] [--budget 1-12] [--request-key KEY] [--wait] [--timeout MS] [--interval MS] [--json]",
+    summary: "Start a screen-graph.v0 crawl of a public https URL. Release validation pending: the platform route is not merged, and it returns 503 until migration 189_screen_graphs is applied. Depth defaults to 2 (0-4). Page budget defaults to 8 (1-12). v0 crawls web only. The crawl run_id is not a metered Test Run. --wait polls until COMPLETED or FAILED.",
+    flags: [
+      "--project prj_...   Project id (required)",
+      "--depth 0-4         Crawl depth. Default 2. Depth 0 opens only the start URL",
+      "--budget 1-12       Pages opened. Default 8",
+      "--request-key KEY   Idempotency-Key. A repeat returns the stored crawl with duplicate: true",
+      "--wait               Poll until the graph completes or fails",
+      "--timeout MS        Wait timeout in ms (1000..3600000, default 900000)",
+      "--interval MS       Initial poll interval in ms (100..30000, default 1000)",
+      "--json              Print the screen graph and journey steps as JSON",
+    ],
+    examples: ["qa-army screen-graph crawl https://www.qa.army/ --project prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --depth 2 --budget 6 --wait"],
+  },
+  "screen-graph get": {
+    usage: "qa-army screen-graph get <sgr_...> [--screen scr_...] [--json]",
+    summary: "Read one screen graph, or one screen on that graph. Release validation pending.",
+    flags: [
+      "--screen scr_...  One screen id",
+      "--json           Print JSON",
+    ],
+    examples: ["qa-army screen-graph get sgr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json"],
+  },
+  "screen-graph journeys": {
+    usage: "qa-army screen-graph journeys <sgr_...> [--json]",
+    summary: "List journeys on a screen graph with each step path. A journey is an ordered list of edges. Release validation pending. This does not identify ICP or Personas.",
+    flags: ["--json  Print JSON"],
+    examples: ["qa-army screen-graph journeys sgr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
   },
   "evidence open": {
     usage: "qa-army evidence open --evidence evd_...",
@@ -1007,18 +1445,24 @@ function required(flags: ReadonlyMap<string, string>, name: string) {
   return value;
 }
 
-type ResourcePrefix = "wsp" | "prj" | "tgr" | "tst" | "run" | "key" | "mem" | "nbd" | "prv" | "int" | "evd" | "exp" | "hnt" | "per" | "sig";
-
-function rawId(flags: ReadonlyMap<string, string>, name: string, prefix: ResourcePrefix) {
+function rawId(flags: ReadonlyMap<string, string>, name: string, prefix: "wsp" | "prj" | "tgr" | "tst" | "run" | "key" | "mem" | "nbd" | "prv" | "int" | "evd" | "per" | "bug" | "shl") {
   return validateId(required(flags, name), prefix, name);
 }
 
-function id(flags: ReadonlyMap<string, string>, name: string, prefix: ResourcePrefix) {
+function id(flags: ReadonlyMap<string, string>, name: string, prefix: "wsp" | "prj" | "tgr" | "tst" | "run" | "key" | "mem" | "nbd" | "prv" | "int" | "evd" | "per" | "bug" | "shl") {
   return encodeURIComponent(rawId(flags, name, prefix));
 }
 
-function validateId(value: string, prefix: ResourcePrefix, label: string) {
+function validateId(value: string, prefix: "wsp" | "prj" | "tgr" | "tst" | "run" | "key" | "mem" | "nbd" | "prv" | "int" | "evd" | "per" | "bug" | "shl", label: string) {
   if (!new RegExp(`^${prefix}_[a-f0-9]{32}$`).test(value)) throw new Error(`${label} is invalid`);
+  return value;
+}
+
+function bugRef(flags: ReadonlyMap<string, string>): string {
+  const value = required(flags, "--bug");
+  if (!/^(?:bug_[a-f0-9]{32}|[A-Z0-9]{2,8}-[1-9][0-9]*)$/.test(value)) {
+    throw new Error("--bug must be a bug_<hex32> ID or project bug key (e.g. QAW-12)");
+  }
   return value;
 }
 
@@ -1106,3 +1550,4 @@ function requiredRunBinding(environment: Readonly<Record<string, string | undefi
   if (!value || !/^bnd_[a-f0-9]{32}$/.test(value)) throw new Error("Run-scoped Browser binding is unavailable");
   return value;
 }
+

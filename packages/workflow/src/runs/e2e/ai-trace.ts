@@ -40,9 +40,10 @@ function distinct(patterns: readonly RegExp[]): RegExp[] {
   return [...new Map(patterns.map((pattern) => [`${pattern.flags}/${pattern.source}`, pattern])).values()];
 }
 
-/** What to remove for secrets as [password, otp, email]: the email also by its local part and a prefix (emailPatterns). */
+/** What to remove for secrets: passcode/exact patterns plus email local-part/prefix patterns for any email in secrets. */
 function patternsFor(secrets: readonly (string | undefined)[]): RegExp[] {
-  return distinct([...secretPatterns(secrets), ...emailPatterns(secrets[2])]);
+  const emailPats = secrets.flatMap((secret) => (typeof secret === 'string' && secret.includes('@') ? emailPatterns(secret) : []));
+  return distinct([...secretPatterns(secrets), ...emailPats]);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

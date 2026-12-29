@@ -51,7 +51,7 @@ export async function prepareRelease({ tag, registration, destination, readGithu
       matching[0].status === "completed" && matching[0].conclusion === "success";
   }), "All required CLI Validate jobs must pass on the registered PR head.");
 
-  const filename = "qa-army-" + version + ".tgz";
+  const filename = "qa-army-cli-" + version + ".tgz";
   const url = `https://github.com/${repository}/releases/download/${tag}/${filename}`;
   const assets = release.assets.filter((asset) => asset.name === filename);
   requireMatch(assets.length === 1 && assets[0].state === "uploaded" &&
@@ -75,15 +75,15 @@ export async function prepareRelease({ tag, registration, destination, readGithu
   const manifest = JSON.parse(execFileSync("tar", ["-xzOf", archive, "package/package.json"], {
     encoding:"utf8",timeout:5000,maxBuffer:512 * 1024,stdio:["ignore","pipe","ignore"],
   }));
-  requireMatch(manifest.name === "qa-army" && manifest.version === version &&
+  requireMatch(manifest.name === "@qa-army/cli" && manifest.version === version &&
     ["qa-army","qa","venkat"].every((bin) => manifest.bin?.[bin] === "dist/src/index.js"),
     "The package identity or its released command aliases differ.");
 
-  const registry = await request("https://registry.npmjs.org/qa-army/" + version, {signal:AbortSignal.timeout(15000)});
+  const registry = await request(`https://registry.npmjs.org/${encodeURIComponent("@qa-army/cli")}/${version}`, {signal:AbortSignal.timeout(15000)});
   if (registry.status === 404) return {archive, publish:true};
   requireMatch(registry.ok, "Cannot verify current npm version.");
   const existing = await registry.json();
-  requireMatch(existing.name === "qa-army" && existing.version === version &&
+  requireMatch(existing.name === "@qa-army/cli" && existing.version === version &&
     existing.dist?.integrity === "sha512-" + createHash("sha512").update(bytes).digest("base64"),
     "The version on npm has a different identity or digest.");
   return {archive, publish:false};

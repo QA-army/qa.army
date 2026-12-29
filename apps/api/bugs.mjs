@@ -3,6 +3,14 @@
 import { randomBytes } from "node:crypto";
 import { validateContract } from "@qa-army/contracts";
 
+export class BugInputError extends Error {
+  constructor(message, code = "invalid_request", status = 422) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
 function deriveBugPrefix(projectName, projectId) {
   const words = String(projectName || "")
     .toUpperCase()
@@ -73,20 +81,25 @@ export async function ensureProjectBugSettings(db, workspaceId, projectId, proje
   ).rows[0];
 }
 
-export async function ingestBugCandidates(
+async function ingestBugCandidatesTx(
   db,
   { workspaceId, projectId, projectName = "", runId, attempt = 1, prNumber = null, commitSha = null, testId = null, source = "MAIN_RUN", candidates = [] },
 ) {
-  if (!Array.isArray(candidates) || candidates.length === 0) return [];
   await ensureProjectBugSettings(db, workspaceId, projectId, projectName);
+  // Serialize ingestion per (workspace_id, project_id) before the initial SELECTs so concurrent Runs
+  // reporting the same new bug fingerprint never race into duplicate inserts or 23505 aborts.
+  await db.query(
+    "SELECT 1 FROM qa_project_bug_counters WHERE workspace_id=$1 AND project_id=$2 FOR UPDATE",
+    [workspaceId, projectId],
+  );
   const ingested = [];
 
   for (const rawPacket of candidates) {
     const packet = validateContract("BugEvidencePacket", rawPacket);
     const active = (
       await db.query(
-        "SELECT * FROM qa_project_bugs WHERE project_id=$1 AND fingerprint=$2 AND state_group NOT IN ('RESOLVED','IGNORED') LIMIT 1",
-        [projectId, packet.fingerprint],
+        "SELECT * FROM qa_project_bugs WHERE workspace_id=$1 AND project_id=$2 AND fingerprint=$3 AND state_group NOT IN ('RESOLVED','IGNORED') LIMIT 1",
+        [workspaceId, projectId, packet.fingerprint],
       )
     ).rows[0];
 
@@ -94,9 +107,9 @@ export async function ingestBugCandidates(
       const updated = (
         await db.query(
           `UPDATE qa_project_bugs
-           SET occurrences_count=occurrences_count+1, last_seen_run_id=$2, latest_evidence=$3, pr_number=COALESCE($4,pr_number), updated_at=now()
-           WHERE id=$1 RETURNING *`,
-          [active.id, runId, JSON.stringify(packet), prNumber],
+           SET occurrences_count=occurrences_count+1, last_seen_run_id=$4, latest_evidence=$5, pr_number=COALESCE($6,pr_number), updated_at=now()
+           WHERE id=$1 AND workspace_id=$2 AND project_id=$3 RETURNING *`,
+          [active.id, workspaceId, projectId, runId, JSON.stringify(packet), prNumber],
         )
       ).rows[0];
       await db.query(
@@ -109,8 +122,8 @@ export async function ingestBugCandidates(
 
     const resolved = (
       await db.query(
-        "SELECT * FROM qa_project_bugs WHERE project_id=$1 AND fingerprint=$2 AND state_group='RESOLVED' ORDER BY updated_at DESC LIMIT 1",
-        [projectId, packet.fingerprint],
+        "SELECT * FROM qa_project_bugs WHERE workspace_id=$1 AND project_id=$2 AND fingerprint=$3 AND state_group='RESOLVED' ORDER BY updated_at DESC LIMIT 1",
+        [workspaceId, projectId, packet.fingerprint],
       )
     ).rows[0];
 
@@ -119,9 +132,9 @@ export async function ingestBugCandidates(
         await db.query(
           `UPDATE qa_project_bugs
            SET state_group='OPEN', regressed_count=regressed_count+1, occurrences_count=occurrences_count+1,
-               last_seen_run_id=$2, latest_evidence=$3, pr_number=COALESCE($4,pr_number), updated_at=now()
-           WHERE id=$1 RETURNING *`,
-          [resolved.id, runId, JSON.stringify(packet), prNumber],
+               last_seen_run_id=$4, latest_evidence=$5, pr_number=COALESCE($6,pr_number), updated_at=now()
+           WHERE id=$1 AND workspace_id=$2 AND project_id=$3 RETURNING *`,
+          [resolved.id, workspaceId, projectId, runId, JSON.stringify(packet), prNumber],
         )
       ).rows[0];
       await db.query(
@@ -134,8 +147,8 @@ export async function ingestBugCandidates(
 
     const ignored = (
       await db.query(
-        "SELECT * FROM qa_project_bugs WHERE project_id=$1 AND fingerprint=$2 AND state_group='IGNORED' ORDER BY updated_at DESC LIMIT 1",
-        [projectId, packet.fingerprint],
+        "SELECT * FROM qa_project_bugs WHERE workspace_id=$1 AND project_id=$2 AND fingerprint=$3 AND state_group='IGNORED' ORDER BY updated_at DESC LIMIT 1",
+        [workspaceId, projectId, packet.fingerprint],
       )
     ).rows[0];
 
@@ -143,9 +156,9 @@ export async function ingestBugCandidates(
       const updated = (
         await db.query(
           `UPDATE qa_project_bugs
-           SET occurrences_count=occurrences_count+1, last_seen_run_id=$2, latest_evidence=$3, pr_number=COALESCE($4,pr_number), updated_at=now()
-           WHERE id=$1 RETURNING *`,
-          [ignored.id, runId, JSON.stringify(packet), prNumber],
+           SET occurrences_count=occurrences_count+1, last_seen_run_id=$4, latest_evidence=$5, pr_number=COALESCE($6,pr_number), updated_at=now()
+           WHERE id=$1 AND workspace_id=$2 AND project_id=$3 RETURNING *`,
+          [ignored.id, workspaceId, projectId, runId, JSON.stringify(packet), prNumber],
         )
       ).rows[0];
       await db.query(
@@ -165,12 +178,14 @@ export async function ingestBugCandidates(
     const bugId = `bug_${randomBytes(16).toString("hex")}`;
     const projectKey = `${seqRow.bug_prefix}-${seqRow.seq}`;
     const initialState = packet.kind === "ASSERTION_FAILED" ? "OPEN" : "TRIAGE";
-    const inserted = (
+    let row = (
       await db.query(
         `INSERT INTO qa_project_bugs(
           id, workspace_id, project_id, project_key, fingerprint, kind, category, severity, title, summary,
           state_group, source, pr_number, test_id, assertion_step_id, first_seen_run_id, last_seen_run_id, latest_evidence
-        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        ON CONFLICT (workspace_id, project_id, fingerprint) WHERE state_group NOT IN ('RESOLVED', 'IGNORED') DO NOTHING
+        RETURNING *`,
         [
           bugId, workspaceId, projectId, projectKey, packet.fingerprint, packet.kind, packet.category, packet.severity,
           packet.title, packet.summary ?? null, initialState, source, prNumber, testId, packet.stepId ?? null,
@@ -178,13 +193,37 @@ export async function ingestBugCandidates(
         ],
       )
     ).rows[0];
+    if (!row) {
+      const winner = (
+        await db.query(
+          "SELECT * FROM qa_project_bugs WHERE workspace_id=$1 AND project_id=$2 AND fingerprint=$3 AND state_group NOT IN ('RESOLVED','IGNORED') LIMIT 1",
+          [workspaceId, projectId, packet.fingerprint],
+        )
+      ).rows[0];
+      row = (
+        await db.query(
+          `UPDATE qa_project_bugs
+           SET occurrences_count=occurrences_count+1, last_seen_run_id=$4, latest_evidence=$5, pr_number=COALESCE($6,pr_number), updated_at=now()
+           WHERE id=$1 AND workspace_id=$2 AND project_id=$3 RETURNING *`,
+          [winner.id, workspaceId, projectId, runId, JSON.stringify(packet), prNumber],
+        )
+      ).rows[0];
+    }
     await db.query(
       `INSERT INTO qa_project_bug_occurrences(id,bug_id,run_id,attempt,pr_number,commit_sha,evidence) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-      [`bgo_${randomBytes(16).toString("hex")}`, bugId, runId, attempt, prNumber, commitSha, JSON.stringify(packet)],
+      [`bgo_${randomBytes(16).toString("hex")}`, row.id, runId, attempt, prNumber, commitSha, JSON.stringify(packet)],
     );
-    ingested.push(rowToBug(inserted));
+    ingested.push(rowToBug(row));
   }
   return ingested;
+}
+
+export async function ingestBugCandidates(db, input) {
+  if (!Array.isArray(input?.candidates) || input.candidates.length === 0) return [];
+  if (typeof db.transaction === "function") {
+    return db.transaction((tx) => ingestBugCandidatesTx(tx, input));
+  }
+  return ingestBugCandidatesTx(db, input);
 }
 
 export async function listBugs(db, workspaceId, projectId, projectName, filters = {}) {
@@ -222,9 +261,12 @@ export async function listBugs(db, workspaceId, projectId, projectName, filters 
   };
 }
 
-export async function getBugDetail(db, projectId, bugIdOrKey) {
+export async function getBugDetail(db, workspaceId, projectId, bugIdOrKey) {
   const bugRow = (
-    await db.query("SELECT * FROM qa_project_bugs WHERE project_id=$1 AND (id=$2 OR project_key=$2) LIMIT 1", [projectId, bugIdOrKey])
+    await db.query(
+      "SELECT * FROM qa_project_bugs WHERE workspace_id=$1 AND project_id=$2 AND (id=$3 OR project_key=$3) LIMIT 1",
+      [workspaceId, projectId, bugIdOrKey],
+    )
   ).rows[0];
   if (!bugRow) return null;
   const occRows = (
@@ -245,9 +287,12 @@ export async function getBugDetail(db, projectId, bugIdOrKey) {
   };
 }
 
-export async function triageBug(db, projectId, bugIdOrKey, input) {
+export async function triageBug(db, workspaceId, projectId, bugIdOrKey, input) {
   const existing = (
-    await db.query("SELECT * FROM qa_project_bugs WHERE project_id=$1 AND (id=$2 OR project_key=$2) LIMIT 1", [projectId, bugIdOrKey])
+    await db.query(
+      "SELECT * FROM qa_project_bugs WHERE workspace_id=$1 AND project_id=$2 AND (id=$3 OR project_key=$3) LIMIT 1",
+      [workspaceId, projectId, bugIdOrKey],
+    )
   ).rows[0];
   if (!existing) return null;
 
@@ -273,11 +318,29 @@ export async function triageBug(db, projectId, bugIdOrKey, input) {
       ignoreReason = "SNOOZED";
       snoozedUntil = input.snoozedUntil || new Date(Date.now() + 7 * 86_400_000).toISOString();
       break;
-    case "mark_duplicate":
+    case "mark_duplicate": {
       nextState = "IGNORED";
       ignoreReason = "DUPLICATE";
-      duplicateOf = input.duplicateOfBugId || null;
+      const rawTarget = typeof input.duplicateOfBugId === "string" ? input.duplicateOfBugId.trim() : "";
+      if (!rawTarget) {
+        duplicateOf = null;
+      } else {
+        const target = (
+          await db.query(
+            "SELECT id FROM qa_project_bugs WHERE workspace_id=$1 AND project_id=$2 AND (id=$3 OR upper(project_key)=upper($3)) LIMIT 1",
+            [workspaceId, projectId, rawTarget],
+          )
+        ).rows[0];
+        if (!target) {
+          throw new BugInputError(`Duplicate target bug "${rawTarget}" was not found in this Project.`);
+        }
+        if (target.id === existing.id) {
+          throw new BugInputError("A bug cannot be marked as a duplicate of itself.");
+        }
+        duplicateOf = target.id;
+      }
       break;
+    }
     case "resolve":
       nextState = "RESOLVED";
       ignoreReason = null;
@@ -286,9 +349,9 @@ export async function triageBug(db, projectId, bugIdOrKey, input) {
 
   const updated = (
     await db.query(
-      `UPDATE qa_project_bugs SET state_group=$2, ignore_reason=$3, snoozed_until=$4, duplicate_of_bug_id=$5,
-       severity=COALESCE($6, severity), updated_at=now() WHERE id=$1 RETURNING *`,
-      [existing.id, nextState, ignoreReason, snoozedUntil, duplicateOf, input.severity ?? null],
+      `UPDATE qa_project_bugs SET state_group=$4, ignore_reason=$5, snoozed_until=$6, duplicate_of_bug_id=$7,
+       severity=COALESCE($8, severity), updated_at=now() WHERE id=$1 AND workspace_id=$2 AND project_id=$3 RETURNING *`,
+      [existing.id, workspaceId, projectId, nextState, ignoreReason, snoozedUntil, duplicateOf, input.severity ?? null],
     )
   ).rows[0];
   return rowToBug(updated);

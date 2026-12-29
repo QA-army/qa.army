@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 QA.army
-import { mkdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   browserbaseCloud,
   hyperbrowserCloud,
@@ -12,6 +15,101 @@ import {
 import { failureReason } from "./failure-reason.js";
 
 const SUPPORTED_CLOUD_PROVIDERS = new Set(["hyperbrowser", "kernel", "browserbase", "steel"]);
+const STATE_LOCK_STALE_MS = 30_000;
+const STATE_LOCK_TIMEOUT_MS = 15_000;
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function lockIsStale(lockDir) {
+  try {
+    const owner = JSON.parse(await readFile(join(lockDir, "owner.json"), "utf8"));
+    if (owner?.host === hostname() && typeof owner?.pid === "number" && !pidAlive(owner.pid)) {
+      return true;
+    }
+    if (typeof owner?.at === "number" && Date.now() - owner.at > STATE_LOCK_STALE_MS) {
+      return true;
+    }
+    return false;
+  } catch {
+    try {
+      const s = await stat(lockDir);
+      return Date.now() - s.mtimeMs > STATE_LOCK_STALE_MS;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function withStateLock(home, fn) {
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const lockDir = join(home, "state.lock");
+  const deadline = Date.now() + STATE_LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      await mkdir(lockDir);
+      await writeFile(
+        join(lockDir, "owner.json"),
+        JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() }),
+        { mode: 0o600 },
+      );
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      if (await lockIsStale(lockDir)) {
+        await rm(lockDir, { recursive: true, force: true }).catch(() => {});
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ODR state lock at ${lockDir}`);
+      }
+      await delay(5 + Math.floor(Math.random() * 20));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await rm(lockDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function loadExistingState(stateFile) {
+  let raw;
+  try {
+    raw = await readFile(stateFile, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { version: 2, connections: {}, usage: [], reservations: [], reconciliations: [] };
+    }
+    throw error;
+  }
+  const parsed = JSON.parse(raw);
+  if (parsed?.version === 1) {
+    return {
+      version: 2,
+      connections: parsed.connections && typeof parsed.connections === "object" ? parsed.connections : {},
+      usage: Array.isArray(parsed.usage) ? parsed.usage : [],
+      reservations: [],
+      reconciliations: [],
+    };
+  }
+  if (parsed?.version !== 2) {
+    throw new Error(`Unsupported ODR state version in ${stateFile}`);
+  }
+  return {
+    version: 2,
+    connections: parsed.connections && typeof parsed.connections === "object" ? parsed.connections : {},
+    usage: Array.isArray(parsed.usage) ? parsed.usage : [],
+    reservations: Array.isArray(parsed.reservations) ? parsed.reservations : [],
+    reconciliations: Array.isArray(parsed.reconciliations) ? parsed.reconciliations : [],
+  };
+}
 
 function safePoolDirName(id, index) {
   const cleaned = String(id || `pool-${index}`).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
@@ -90,17 +188,33 @@ async function prepareOdrPools(providerPools, scratchPath, spend) {
     };
 
     // Ledger stores only non-secret connection metadata; credentials stay in memory.
-    await writeFile(
-      join(poolHome, "state.json"),
-      `${JSON.stringify({
+    // Merge under state.lock so restarts preserve open reservations, usage history, and reconciliations.
+    const stateFile = join(poolHome, "state.json");
+    await withStateLock(poolHome, async () => {
+      const existing = await loadExistingState(stateFile);
+      const prevConnection = existing.connections?.[cloud.provider];
+      const mergedConnection = {
+        ...(prevConnection?.reconciliation_failed_at ? { reconciliation_failed_at: prevConnection.reconciliation_failed_at } : {}),
+        ...connection,
+        connected_at: prevConnection?.connected_at ?? connection.connected_at,
+      };
+      const mergedState = {
+        ...existing,
         version: 2,
-        connections: { [cloud.provider]: connection },
-        usage: [],
-        reservations: [],
-        reconciliations: [],
-      }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
+        connections: {
+          ...existing.connections,
+          [cloud.provider]: mergedConnection,
+        },
+      };
+      const tmpFile = join(poolHome, `.state.${process.pid}.${randomUUID()}.tmp`);
+      try {
+        await writeFile(tmpFile, `${JSON.stringify(mergedState, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+        await rename(tmpFile, stateFile);
+      } catch (error) {
+        await unlink(tmpFile).catch(() => {});
+        throw error;
+      }
+    });
 
     pools.push({
       id: poolId,

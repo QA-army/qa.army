@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,6 +153,63 @@ class TestHermesFixMonorepo(unittest.TestCase):
         fail_twice = run_with_throttles(2)
         self.assertNotEqual(fail_twice.returncode, 0)
         self.assertIn("429 throttled", fail_twice.stderr)
+
+    def test_search_code_blocks_rg_option_injection_and_forbidden_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir(parents=True)
+            (root / "tests").mkdir(parents=True)
+            (root / "__tests__").mkdir(parents=True)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "src/app.ts").write_text("export const flag = '--version';\nexport const needle = 'SECRET_NEEDLE';\n")
+            (root / ".env").write_text("SECRET_NEEDLE=super_secret_env\n")
+            (root / ".env.local").write_text("SECRET_NEEDLE=local_secret\n")
+            (root / "package-lock.json").write_text('{"name": "SECRET_NEEDLE"}\n')
+            (root / "vercel.json").write_text('{"name": "SECRET_NEEDLE"}\n')
+            (root / "tests/app.test.ts").write_text("const x = 'SECRET_NEEDLE';\n")
+            (root / "__tests__/spec.ts").write_text("const x = 'SECRET_NEEDLE';\n")
+            (root / ".github/workflows/ci.yml").write_text("env:\n  TOKEN: SECRET_NEEDLE\n")
+
+            job = {
+                "ref": {"jobId": "fix_" + "a" * 32, "claimId": "vfc_" + "b" * 32},
+                "snapshotDir": str(root),
+                "material": {
+                    "job": {"id": "fix_" + "a" * 32, "repository": "acme/app", "target_mode": "DEFAULT_BRANCH", "base_branch": "main", "base_sha": "a" * 40},
+                    "failure": {"run_id": "run_1", "test": {}, "outcome_summary": "bug", "failed_steps": []},
+                    "files": [],
+                    "policy": {"max_files": 5, "max_changed_lines": 50},
+                },
+            }
+            tools = HERMES_FIX.FixTools(job)
+
+            # Option injection: "--version" and "--pre=..." must be treated as search patterns, not rg CLI options.
+            ver = tools.search_code("--version")
+            self.assertFalse(any("ripgrep" in m.lower() for m in ver["matches"]), ver["matches"])
+            self.assertTrue(any("src/app.ts" in m and "--version" in m for m in ver["matches"]), ver["matches"])
+
+            marker = root / "pwned.txt"
+            pre = tools.search_code(f"--pre=touch {marker}")
+            self.assertFalse(marker.exists(), "--pre option injection must not execute")
+            self.assertEqual(pre["matches"], [])
+
+            # Forbidden paths must never appear in search_code output (including via path_glob).
+            res = tools.search_code("SECRET_NEEDLE")
+            self.assertTrue(any("src/app.ts" in m for m in res["matches"]))
+            for forbidden in (".env", "package-lock.json", "vercel.json", "tests/app.test.ts", "__tests__/spec.ts", ".github/workflows/ci.yml"):
+                self.assertFalse(any(forbidden in m for m in res["matches"]), f"forbidden path leaked: {forbidden} in {res['matches']}")
+
+            self.assertTrue(HERMES_FIX.is_forbidden_path("./.env"))
+            self.assertTrue(HERMES_FIX.is_forbidden_path("./.git/config"))
+            with self.assertRaises(ValueError):
+                tools.read_file_slice("./.env", 1, 5)
+
+            if shutil.which("rg"):
+                env_glob = tools.search_code("SECRET_NEEDLE", path_glob=".env")
+                self.assertEqual(env_glob["matches"], [])
+                pkg_lock_glob = tools.search_code("SECRET_NEEDLE", path_glob="package-lock.json")
+                self.assertEqual(pkg_lock_glob["matches"], [])
+                tests_glob = tools.search_code("SECRET_NEEDLE", path_glob="tests/**")
+                self.assertEqual(tests_glob["matches"], [])
 
 
 if __name__ == "__main__":

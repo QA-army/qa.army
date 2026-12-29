@@ -66,11 +66,16 @@ export async function verifiedFixWorkflow(ref: VerifiedFixRef): Promise<Verified
   if (!REF.test(ref?.jobId ?? "")) throw ApplicationFailure.nonRetryable("Invalid fix job", "INVALID_FIX_REF");
   let previewReady = false;
   let cancelled = false;
+  let cancelReason: string | undefined;
+  let activeVerifyRunId: string | null = null;
   let mergedPrNumber: number | null = null;
   let lastState = "STARTED";
 
   setHandler(previewDeployedSignal, () => { previewReady = true; });
-  setHandler(cancelFixSignal, () => { cancelled = true; });
+  setHandler(cancelFixSignal, (payload) => {
+    cancelled = true;
+    cancelReason = payload?.reason;
+  });
   setHandler(prMergedSignal, ({ prNumber }) => { mergedPrNumber = prNumber; });
   setHandler(fixStatusQuery, () => ({ jobId: ref.jobId, lastState, previewReady, cancelled, mergedPrNumber }));
 
@@ -78,7 +83,11 @@ export async function verifiedFixWorkflow(ref: VerifiedFixRef): Promise<Verified
     if (cancelled) {
       lastState = "CANCELLED";
       try {
-        await observeFixVerification({ ...ref, runId: null, item: { status: "CANCELLED", reason: "Cancelled via workflow signal" } });
+        await observeFixVerification({
+          ...ref,
+          runId: activeVerifyRunId,
+          item: { status: "CANCELLED", reason: cancelReason || "Cancelled via workflow signal" },
+        });
       } catch {
         // Best-effort hold/bug release when controller already settled.
       }
@@ -103,6 +112,7 @@ export async function verifiedFixWorkflow(ref: VerifiedFixRef): Promise<Verified
         await observeFixVerification({ ...ref, runId: null, item: { status: "ERROR", reason: `${admitted.error.code}: ${admitted.error.message}` } });
         continue;
       }
+      activeVerifyRunId = admitted.runId;
       let ended: "completed" | "failed" = "completed";
       try {
         const child = await startChild<typeof testRunWorkflow>(WORKFLOW_TYPE, {
@@ -118,6 +128,7 @@ export async function verifiedFixWorkflow(ref: VerifiedFixRef): Promise<Verified
       }
       const item = await runs.readPrCheckRun({ teamId: admit.check.teamId, runId: admitted.runId, testId: admit.test.testId, childEnded: ended });
       await observeFixVerification({ ...ref, runId: admitted.runId, item });
+      activeVerifyRunId = null;
       continue;
     }
     if (result?.state !== "WAIT") throw ApplicationFailure.nonRetryable("Controller returned an invalid checkpoint", "INVALID_FIX_CHECKPOINT");

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { WorkosAgentAccessTokenProvider } from "../src/agent-access-token.js";
 import type { AgentCredential, AgentCredentialStore } from "../src/agent-auth-store.js";
 import { VenkatApi } from "../src/api.js";
-import type { AgentRegistrationProtocol } from "../src/workos-agent-registration.js";
+import { AgentRegistrationError, type AgentRegistrationProtocol } from "../src/workos-agent-registration.js";
 
 const now = Date.parse("2026-09-09T13:00:00.000Z");
 
@@ -59,6 +59,144 @@ describe("WorkOS agent access tokens", () => {
     expect(workos.exchangeAssertion).toHaveBeenCalledWith(refreshed.assertion);
   });
 
+  it("exchanges a valid assertion in parallel processes without the credential lock", async () => {
+    const machine = sharedMachine(agentCredential());
+    let active = 0;
+    let peak = 0;
+    const exchangeAssertion = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      return { accessToken: "header.access.signature", expiresIn: 300 };
+    });
+    const refresh = vi.fn();
+    const providers = Array.from({ length: 8 }, () => machine.process({ exchangeAssertion, refresh }));
+
+    await expect(Promise.all(providers.map((provider) => provider.accessToken())))
+      .resolves.toEqual(Array(8).fill("header.access.signature"));
+    expect(peak).toBe(8);
+    expect(machine.lock).not.toHaveBeenCalled();
+    expect(machine.store.set).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("reads the initial credential once, then coalesces and caches in-process calls", async () => {
+    const machine = sharedMachine(agentCredential());
+    const exchangeAssertion = vi.fn().mockResolvedValue({ accessToken: "header.access.signature", expiresIn: 300 });
+    const provider = new WorkosAgentAccessTokenProvider(
+      machine.store, protocol({ exchangeAssertion }), () => now, agentCredential(),
+    );
+
+    await Promise.all([provider.accessToken(), provider.accessToken(), provider.reexchangeAfterUnauthorized()]);
+    await provider.accessToken();
+    expect(exchangeAssertion).toHaveBeenCalledOnce();
+    expect(machine.store.get).not.toHaveBeenCalled();
+  });
+
+  it("rotates once under the lock when parallel processes are all denied", async () => {
+    const machine = sharedMachine(agentCredential());
+    const rotated = agentCredential({ assertion: "rotated.assertion.signature" });
+    const { exchangeAssertion, refresh } = issuer(rotated);
+    const providers = Array.from({ length: 6 }, () => machine.process({ exchangeAssertion, refresh }));
+
+    await expect(Promise.all(providers.map((provider) => provider.accessToken())))
+      .resolves.toEqual(Array(6).fill("header.rotated.signature"));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(machine.store.set).toHaveBeenCalledOnce();
+    expect(machine.lock).toHaveBeenCalledTimes(6);
+    expect(machine.peakLockHolders()).toBe(1);
+    // Each process tries the denied assertion once and the rotated assertion once.
+    expect(exchangeAssertion).toHaveBeenCalledTimes(12);
+  });
+
+  it("rotates again when an assertion another process rotated is also denied", async () => {
+    const machine = sharedMachine(agentCredential());
+    const second = agentCredential({ assertion: "second.assertion.signature" });
+    const rotated = agentCredential({ assertion: "rotated.assertion.signature" });
+    const { exchangeAssertion, refresh } = issuer(rotated);
+    exchangeAssertion.mockImplementationOnce(async () => {
+      await machine.store.set(second);
+      throw new AgentRegistrationError("DENIED", 401);
+    });
+
+    await expect(machine.process({ exchangeAssertion, refresh }).accessToken()).resolves.toBe("header.rotated.signature");
+    expect(exchangeAssertion.mock.calls.map(([assertion]) => assertion)).toEqual([
+      "stored.assertion.signature", second.assertion, rotated.assertion,
+    ]);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("never rotates twice when the assertion it just rotated is denied", async () => {
+    const machine = sharedMachine(agentCredential());
+    const exchangeAssertion = vi.fn().mockRejectedValue(new AgentRegistrationError("DENIED", 401));
+    const refresh = vi.fn().mockResolvedValue(agentCredential({ assertion: "rotated.assertion.signature" }));
+
+    await expect(machine.process({ exchangeAssertion, refresh }).accessToken()).rejects.toMatchObject({ code: "DENIED" });
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(exchangeAssertion).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed when the credential is removed before the denied fallback", async () => {
+    const machine = sharedMachine(agentCredential());
+    const refresh = vi.fn();
+    const exchangeAssertion = vi.fn(async () => {
+      await machine.store.delete();
+      throw new AgentRegistrationError("DENIED", 401);
+    });
+
+    await expect(machine.process({ exchangeAssertion, refresh }).accessToken())
+      .rejects.toThrow("No QA.army credential is available");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(machine.store.set).not.toHaveBeenCalled();
+  });
+
+  it.each(["DEPENDENCY", "INVALID_RESPONSE", "EXPIRED"] as const)("propagates %s without retrying or locking", async (code) => {
+    const machine = sharedMachine(agentCredential());
+    const failure = new AgentRegistrationError(code, null);
+    const exchangeAssertion = vi.fn().mockRejectedValue(failure);
+    const refresh = vi.fn();
+
+    await expect(machine.process({ exchangeAssertion, refresh }).accessToken()).rejects.toBe(failure);
+    expect(exchangeAssertion).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(machine.lock).not.toHaveBeenCalled();
+  });
+
+  it("coalesces parallel processes with an expired assertion into one locked rotation", async () => {
+    // Inside the 30 second skew counts as expired.
+    const machine = sharedMachine(agentCredential({ assertionExpiresAt: "2026-09-09T13:00:30.000Z" }));
+    const rotated = agentCredential({ assertion: "rotated.assertion.signature" });
+    const { exchangeAssertion, refresh } = issuer(rotated);
+    const providers = Array.from({ length: 6 }, () => machine.process({ exchangeAssertion, refresh }));
+
+    await expect(Promise.all(providers.map((provider) => provider.accessToken())))
+      .resolves.toEqual(Array(6).fill("header.rotated.signature"));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(machine.lock).toHaveBeenCalledTimes(6);
+    expect(machine.peakLockHolders()).toBe(1);
+    expect(exchangeAssertion.mock.calls.every(([assertion]) => assertion === rotated.assertion)).toBe(true);
+  });
+
+  it("keeps the 401 re-exchange under the lock and never rotates on denial", async () => {
+    const machine = sharedMachine(agentCredential());
+    const exchangeAssertion = vi.fn()
+      .mockResolvedValueOnce({ accessToken: "header.first.signature", expiresIn: 300 })
+      .mockImplementationOnce(async () => {
+        expect(machine.lockHolders()).toBe(1);
+        return { accessToken: "header.second.signature", expiresIn: 300 };
+      })
+      .mockRejectedValueOnce(new AgentRegistrationError("DENIED", 401));
+    const refresh = vi.fn();
+    const provider = machine.process({ exchangeAssertion, refresh });
+
+    await provider.accessToken();
+    expect(machine.lock).not.toHaveBeenCalled();
+    await expect(provider.reexchangeAfterUnauthorized("header.first.signature")).resolves.toBe("header.second.signature");
+    await expect(provider.reexchangeAfterUnauthorized("header.second.signature")).rejects.toMatchObject({ code: "DENIED" });
+    expect(machine.lock).toHaveBeenCalledTimes(2);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("surfaces the machine-actionable 403 code and remediation without retrying", async () => {
     const provider = {
       accessToken: vi.fn().mockResolvedValue("header.access.signature"),
@@ -97,6 +235,50 @@ function agentStore(credential: AgentCredential): AgentCredentialStore {
     get: vi.fn().mockResolvedValue(credential),
     set: vi.fn().mockResolvedValue(undefined),
     delete: vi.fn().mockResolvedValue(false),
+  };
+}
+
+/** One persisted credential and one exclusive lock shared by several simulated processes. */
+function sharedMachine(initial: AgentCredential) {
+  let persisted: AgentCredential | undefined = initial;
+  let tail: Promise<unknown> = Promise.resolve();
+  let holders = 0;
+  let peak = 0;
+  const lock = vi.fn();
+  const store = {
+    location: { service: "qa.army.cli", account: "agent-identity" },
+    get: vi.fn(async () => persisted),
+    set: vi.fn(async (credential: AgentCredential) => { persisted = credential; }),
+    delete: vi.fn(async () => { persisted = undefined; return true; }),
+    withCredentialLock<T>(work: () => Promise<T>): Promise<T> {
+      lock();
+      const run = tail.then(async () => {
+        peak = Math.max(peak, ++holders);
+        try { return await work(); } finally { holders -= 1; }
+      });
+      tail = run.catch(() => undefined);
+      return run;
+    },
+  } satisfies AgentCredentialStore;
+  return {
+    store,
+    lock,
+    lockHolders: () => holders,
+    peakLockHolders: () => peak,
+    process: (overrides: Partial<AgentRegistrationProtocol>) =>
+      new WorkosAgentAccessTokenProvider(store, protocol(overrides), () => now),
+  };
+}
+
+/** Accepts only the rotated assertion and denies every other one. */
+function issuer(rotated: AgentCredential) {
+  return {
+    exchangeAssertion: vi.fn(async (assertion: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      if (assertion !== rotated.assertion) throw new AgentRegistrationError("DENIED", 401);
+      return { accessToken: "header.rotated.signature", expiresIn: 300 };
+    }),
+    refresh: vi.fn(async () => rotated),
   };
 }
 

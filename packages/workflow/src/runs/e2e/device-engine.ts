@@ -16,7 +16,7 @@ import type { BuildPin, FetchedBuild } from '../../qa-army/builds.ts';
 import { buildContains, type CommitGraph, type Containment, type Outcome, ProvenanceError, type ResolvedCommit, resolveBuildCommit } from '../../qa-army/provenance.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunBuildPin, type RunJob, type WebPlanCapturePolicy } from '../engine.ts';
-import type { EvidenceStore } from '../evidence.ts';
+import { type EvidenceStore, redactLogLine } from '../evidence.ts';
 import { startLiveActivityPublisher } from '../live-activity.ts';
 import { publishSessionLiveCapability, startDirLiveFrameForwarder } from '../live-frame.ts';
 import { isPlainLanguage, PLAIN_LANGUAGE_TEST, plainLanguagePlan, type PlainLanguagePlan, SCREENS_DIR, SETUP_FAILED_FILE } from '../plain-language.ts';
@@ -25,7 +25,7 @@ import { AI_TRACE_FILE, BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, keepAttemptFil
 import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
 import { readJudgedFrames, readSettledChecks, type SettledCheck, withJudgedFrames } from './judged.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
-import { scrubSecrets, scrubText, secretPatterns } from './substeps.ts';
+import { emailPatterns, scrubSecrets, scrubText, secretPatterns } from './substeps.ts';
 import { readWatches, withWatches } from './watch.ts';
 import { DEFAULT_GRACE_MS, LEASING, resolveTest, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
 import { withModelTier } from './model-tier.ts';
@@ -670,7 +670,15 @@ export class E2eDeviceEngine implements Engine {
 
     /** The test user's password, OTP, email, disposable inbox, preview bypass secret, and any CDP endpoint: scrubbed from everything that may quote them. */
     const secrets = [user?.password, user?.otp, user?.email, job.disposableInbox?.address, session.env.QAARMY_VERCEL_BYPASS_SECRET, session.env.QAARMY_CDP_ENDPOINT];
-    const ledgerPatterns = secretPatterns(secrets);
+    const ledgerPatterns = [
+      ...secretPatterns(secrets),
+      ...emailPatterns(user?.email),
+      ...emailPatterns(job.disposableInbox?.address),
+    ];
+    const scrubField = (value: string): string => {
+      const redacted = redactLogLine(value);
+      return ledgerPatterns.length > 0 ? scrubText(redacted, ledgerPatterns) : redacted;
+    };
     /** An attempt's steps (steps.json) with their screenshots, and e2e's own files: all of keep's evidence but the device session's. */
     const keepSteps = async (outDir: string, record: AttemptRecord, noVerdict: boolean) => {
       // e2e names an attempt's artifacts relative to <output>/results.
@@ -681,14 +689,19 @@ export class E2eDeviceEngine implements Engine {
       const executedSteps = plan ? resolveExecutedPlanSteps(plan) : undefined;
       const planned = plan && executedSteps ? withWatches(plainLanguageRows(record.steps, executedSteps), await readWatches(outDir), artifact) : record.steps;
       const judged = withJudgedFrames(planned, await readJudgedFrames(outDir), artifact);
-      const rows = plan ? withSettledChecks(foldExploreAsserts(foldSettleRetries(judged)), (await readSettledChecks(outDir)).map((c) => ({ ...c, reason: c.reason && scrubText(c.reason, ledgerPatterns) })), artifact) : judged;
+      const rows = plan ? withSettledChecks(foldExploreAsserts(foldSettleRetries(judged)), (await readSettledChecks(outDir)).map((c) => ({ ...c, reason: c.reason && scrubField(c.reason) })), artifact) : judged;
       return keepE2eEvidence(this.#o.evidence, job, {
         reportDir,
         flow,
         ...(executedSteps ? { plan: executedSteps } : {}),
         // The agent may describe a passcode it can see; the test user's secrets never reach the run page,
         // nor its email: the page names the account by its number (qa-army/users.ts).
-        steps: rows.map((step) => ({ ...step, activities: scrubSecrets(step.activities ?? [], secrets) })),
+        steps: rows.map((step) => ({
+          ...step,
+          label: scrubField(step.label),
+          ...(typeof step.error === 'string' ? { error: scrubField(step.error) } : step.error === null ? { error: null } : {}),
+          activities: scrubSecrets(step.activities ?? [], secrets),
+        })),
         video: disableVideo ? null : record.video,
         videoStartedAt: disableVideo ? null : record.videoStartedAt,
         attemptScreenshots: record.attemptScreenshots,
@@ -849,8 +862,8 @@ export class E2eDeviceEngine implements Engine {
           stallMs: this.#o.stallMs ?? 6 * 60_000,
           leaseMs: this.#o.leaseMs ?? 4 * 60_000,
           onLine: (line) => {
-            lastLine = line;
-            context.onProgress?.(line);
+            lastLine = scrubField(line);
+            context.onProgress?.(lastLine);
           },
         });
       } finally {

@@ -416,7 +416,7 @@ export async function attachPerfMemorySensor({ context, getPage, redactText, saf
   const seenFingerprints = new Set();
 
   return {
-    async beginStep({ consoleCount = 0, networkCount = 0 } = {}) {
+    async beginStep({ consoleCount = 0, networkCount = 0, consoleSeq, networkSeq } = {}) {
       const page = getPage?.();
       const drained = await drainPage(page);
       const startMetrics = await readCdp(page);
@@ -426,6 +426,8 @@ export async function attachPerfMemorySensor({ context, getPage, redactText, saf
         monotonicStartMs: Math.max(0, Date.now() - startedAtMs),
         consoleCount,
         networkCount,
+        consoleSeq,
+        networkSeq,
         startMetrics,
       };
     },
@@ -480,8 +482,14 @@ export async function attachPerfMemorySensor({ context, getPage, redactText, saf
           ? round2((endHeapBytes - startHeapBytes) / (1024 * 1024))
           : undefined;
 
-      const stepConsole = consoleLogs.slice(beginState?.consoleCount ?? 0);
-      const stepNetwork = networkLogs.slice(beginState?.networkCount ?? 0);
+      const sliceEntries = (entries, seqCursor, countCursor) => {
+        if (typeof seqCursor === "number" && entries.some((entry) => typeof entry?.sequence === "number")) {
+          return entries.filter((entry) => typeof entry?.sequence === "number" && entry.sequence > seqCursor);
+        }
+        return entries.slice(countCursor ?? 0);
+      };
+      const stepConsole = sliceEntries(consoleLogs, beginState?.consoleSeq, beginState?.consoleCount);
+      const stepNetwork = sliceEntries(networkLogs, beginState?.networkSeq, beginState?.networkCount);
 
       const consoleErrors = isProtectedAccount
         ? []

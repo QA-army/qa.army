@@ -122,6 +122,8 @@ jobs:
           npm run verify:runner
           npm run check:ui
           npm run build:ui
+          npm run validate --workspace packages/cli
+          npm run verify:cli-parity
           git diff --exit-code HEAD
 
   workflow-checks:

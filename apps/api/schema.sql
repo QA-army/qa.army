@@ -213,16 +213,57 @@ CREATE TABLE IF NOT EXISTS qa_project_bugs (
   draft_pr_url text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (project_id, project_key),
+  UNIQUE (workspace_id, project_id, project_key),
   FOREIGN KEY (workspace_id, project_id) REFERENCES qa_projects(workspace_id, id)
 );
 
+DO $$
+DECLARE c_name text;
+BEGIN
+  SELECT conname INTO c_name
+  FROM pg_constraint
+  WHERE conrelid = 'qa_project_bugs'::regclass
+    AND contype = 'u'
+    AND array_length(conkey, 1) = 2;
+  IF c_name IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE qa_project_bugs DROP CONSTRAINT %I', c_name);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'qa_project_bugs'::regclass
+      AND contype = 'u'
+      AND array_length(conkey, 1) = 3
+  ) THEN
+    ALTER TABLE qa_project_bugs ADD CONSTRAINT qa_project_bugs_workspace_project_key_uidx UNIQUE (workspace_id, project_id, project_key);
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE tablename = 'qa_project_bugs'
+      AND indexname = 'qa_project_bugs_active_fp_uidx'
+      AND indexdef NOT LIKE '%workspace_id%'
+  ) THEN
+    DROP INDEX qa_project_bugs_active_fp_uidx;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE tablename = 'qa_project_bugs'
+      AND indexname = 'qa_project_bugs_proj_fp_state_idx'
+      AND indexdef NOT LIKE '%workspace_id%'
+  ) THEN
+    DROP INDEX qa_project_bugs_proj_fp_state_idx;
+  END IF;
+END $$;
+
 CREATE UNIQUE INDEX IF NOT EXISTS qa_project_bugs_active_fp_uidx
-  ON qa_project_bugs (project_id, fingerprint)
+  ON qa_project_bugs (workspace_id, project_id, fingerprint)
   WHERE state_group NOT IN ('RESOLVED', 'IGNORED');
 
 CREATE INDEX IF NOT EXISTS qa_project_bugs_proj_fp_state_idx
-  ON qa_project_bugs (project_id, fingerprint, state_group, updated_at DESC);
+  ON qa_project_bugs (workspace_id, project_id, fingerprint, state_group, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS qa_project_bug_occurrences (
   id text PRIMARY KEY,

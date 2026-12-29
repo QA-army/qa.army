@@ -86,8 +86,12 @@ TOOLS = {
 }
 
 
+def normalize_rel_path(rel_path: str) -> str:
+    return re.sub(r"^(?:\./)+", "", str(rel_path or "").replace("\\", "/"))
+
+
 def is_forbidden_path(rel_path: str) -> bool:
-    norm = str(rel_path or "").replace("\\", "/").lstrip("./")
+    norm = normalize_rel_path(rel_path)
     if not norm or len(norm) > 300 or norm.startswith("/"):
         return True
     if any(part in ("", ".", "..") for part in norm.split("/")):
@@ -178,7 +182,7 @@ class FixTools:
         return sorted(paths)
 
     def _read_source(self, rel_path: str) -> str:
-        norm = str(rel_path or "").replace("\\", "/").lstrip("./")
+        norm = normalize_rel_path(rel_path)
         if is_forbidden_path(norm):
             raise ValueError("path is not eligible for inspection or modification")
         if norm in self.inline_files:
@@ -235,10 +239,19 @@ class FixTools:
                 cmd.extend(["--glob", path_glob])
             for exc in ("!.git/**", "!node_modules/**", "!.next/**", "!dist/**", "!*.lock"):
                 cmd.extend(["--glob", exc])
-            cmd.extend([q, "."])
+            cmd.extend(["--", q, "."])
             proc = subprocess.run(cmd, cwd=self.snapshot_dir, capture_output=True, text=True, timeout=8)
-            lines = [line[:280] for line in proc.stdout.splitlines()[:30]]
-            return {"matches": lines, "truncated": len(proc.stdout.splitlines()) > 30}
+            lines = []
+            truncated = False
+            for raw_line in proc.stdout.splitlines():
+                rel_path = raw_line.split(":", 1)[0]
+                if is_forbidden_path(rel_path):
+                    continue
+                if len(lines) >= 30:
+                    truncated = True
+                    break
+                lines.append(raw_line[:280])
+            return {"matches": lines, "truncated": truncated}
 
         out: list[str] = []
         for p in self._all_paths:
@@ -278,7 +291,7 @@ class FixTools:
     def stage_hunk(self, path: str, old_text: str, new_text: str):
         if self.result is not None:
             return {"status": 409, "detail": "Fix already submitted."}
-        norm = str(path or "").replace("\\", "/").lstrip("./")
+        norm = normalize_rel_path(path)
         base_content = self._read_source(norm)
         if not old_text or old_text == new_text:
             raise ValueError("old_text must be non-empty and differ from new_text")

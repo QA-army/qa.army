@@ -50,6 +50,7 @@
     const shotId = ev.screenshotEvidenceId ?? null;
     const vidId = ev.videoEvidenceId ?? null;
     const loader = openEvidence;
+    duplicateTarget = "";
     screenshotUrl = null;
     videoUrl = null;
     if (!loader || (!shotId && !vidId)) {
@@ -241,8 +242,15 @@
     </div>
 
     {#if bug.stateGroup !== "IGNORED"}
-      <form class="bug-dup-form" onsubmit={(e) => { e.preventDefault(); if (duplicateTarget.trim()) void onTriage(bug.id, { action: "mark_duplicate", duplicateOfBugId: duplicateTarget.trim() }); }}>
-        <input class="bug-input" type="text" placeholder="Duplicate of key (e.g. QAW-12)" bind:value={duplicateTarget} />
+      <form class="bug-dup-form" onsubmit={(e) => {
+        e.preventDefault();
+        const target = duplicateTarget.trim();
+        if (!target) return;
+        void onTriage(bug.id, { action: "mark_duplicate", duplicateOfBugId: target }).then(() => {
+          duplicateTarget = "";
+        });
+      }}>
+        <input class="bug-input" type="text" aria-label="Duplicate of bug key or ID" placeholder="Duplicate of key or ID (e.g. QAW-12 or bug_...)" bind:value={duplicateTarget} />
         <button type="submit" class="bug-btn bug-btn--ghost" disabled={busy || !duplicateTarget.trim()}>Mark Duplicate</button>
       </form>
     {/if}

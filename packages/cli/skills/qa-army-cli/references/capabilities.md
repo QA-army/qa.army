@@ -11,9 +11,12 @@ explains the intended mapping.
 | First setup | `setup`, `create test` |
 | Workspaces | `list`, `create`, `get`, `update` |
 | Projects | `list`, `create`, `star`, `unstar` |
-| Test Groups | `list`, `get`, `create`, `update`, `run` (explicit selection, 0.2.10+) |
-| Tests | `list`, `get`, `create`, `update`, `archive`, `delete`, `run` |
-| Runs | `list`, `create`, `get`, `start`, `watch`, `wait`, `cancel`, `evidence` (0.2.10+) |
+| Test Groups | `list`, `get`, `create`, `update`, `add-test`, `remove-test`, `run` (explicit selection, 0.2.10+) |
+| Tests | `list`, `get`, `create`, `update`, `archive`, `delete`, `run` (`--test`, `--group`, `--project`, `--integration`, `--parallel`, `--platform web\|ios\|android\|desktop\|mac` on a single Test) |
+| Runs | `list`, `create` (`--platform` optional), `get`, `start`, `watch`, `wait`, `cancel`, `evidence` (0.2.10+) |
+| Screen graph | `screen-graph crawl`, `screen-graph get`, `screen-graph journeys` (release validation pending; v0 crawls web) |
+| Signals & Bugs | `signals send`, `signals list`, `bugs list`, `bugs show`, `bugs triage`, `bugs fix`, `bugs settings` (0.2.14+) |
+| Builds & Desktop | `builds list`, `builds reserve`, `builds complete`, `builds import`, `builds sources`, `builds sources-connect`, `builds sources-disconnect`, `builds releases` (Firebase App Distribution, Apple TestFlight, `desktop-macos-arm64`, 0.2.15+) |
 | Account | `api-keys list`, `api-keys create`, `api-keys revoke` |
 
 `tests run` queues one durable saved Test in QA.army cloud. `--wait` returns the
@@ -31,7 +34,7 @@ variants remain unavailable.
 | Project credentials/files | `projects credentials`, `credentials-create`, `files` |
 | Test Groups | `groups delete`, `groups add-test`, `groups remove-test` |
 | Test toggles | `tests enable`, `tests disable` |
-| Group/mobile variants | `tests run --group`, platform/app/environment flags |
+| App and environment flags | `tests run --env`, `tests run --environment`, `tests run --app-id`, `tests run --device-model` |
 | Mobile artifacts | `upload-app` |
 | Automation | `ci`, `pr run-dynamic` |
 
@@ -67,8 +70,9 @@ applicable tests is not a pass. Proven on QA-army/landing-marketing PRs #37 and
    `repository_id`, `test_group_ids`, and `enabled`.
 4. Confirm sandbox safety before enabling. Planning is included; completed
    generated Tests and regression Runs consume the shared Workspace Run
-   allowance. Free is $0 with 10 tests total and 100 Runs total, no card and no
-   renewal. For more capacity, Upgrade or Get started.
+   allowance. Free is $0 with 10 Tests and 100 Cloud Runs/mo
+   (renews monthly, 30-day retention, 2 managed concurrent, uncapped BYOK), no
+   card required. Web, mobile, desktop, and Mac are on every plan. For more capacity, Upgrade or Get started.
 
 Configuration, usage, cancel, promote, `projects integrations`, and
 deployment-watch (`prs watch`, `prs watch-update`) accept a supported user

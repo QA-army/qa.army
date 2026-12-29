@@ -308,6 +308,25 @@ type ExtendedStepHandoffResolution = StepHandoffWorkflowResolution & {
   handoffMode?: WebPlanStepHandoff['handoffMode'];
 };
 
+const CAPTURE_POLICY_RANK: Readonly<Record<WebPlanCapturePolicy, number>> = {
+  STANDARD: 0,
+  SANITIZED_FULL_CHROME: 1,
+  ENTIRE_ATTEMPT_NO_VIDEO: 2,
+};
+
+function strictestCapturePolicy(
+  ...policies: readonly (WebPlanCapturePolicy | undefined)[]
+): WebPlanCapturePolicy | undefined {
+  let best: WebPlanCapturePolicy | undefined;
+  for (const policy of policies) {
+    if (!policy || !(policy in CAPTURE_POLICY_RANK)) continue;
+    if (!best || CAPTURE_POLICY_RANK[policy] > CAPTURE_POLICY_RANK[best]) {
+      best = policy;
+    }
+  }
+  return best;
+}
+
 function mergeAttemptStepHandoff(input: AttemptInput): RunJob {
   const resolution = input.stepHandoff as ExtendedStepHandoffResolution | undefined;
   const existing = input.job.stepHandoff;
@@ -322,11 +341,14 @@ function mergeAttemptStepHandoff(input: AttemptInput): RunJob {
 
   const mergedAuthContinuation =
     existing?.authContinuation ?? resolution?.authContinuation ?? baseHandoff?.authContinuation;
-  const mergedCapturePolicy =
-    resolution?.capturePolicy ??
-    existing?.capturePolicy ??
-    input.job.capturePolicy ??
-    mergedAuthContinuation?.capturePolicy;
+  const mergedCapturePolicy = strictestCapturePolicy(
+    resolution?.capturePolicy,
+    existing?.capturePolicy,
+    input.job.capturePolicy,
+    mergedAuthContinuation?.capturePolicy,
+    existing?.authContinuation?.capturePolicy,
+    resolution?.authContinuation?.capturePolicy,
+  );
 
   const resolvedMode: WebPlanStepHandoff['handoffMode'] | undefined =
     resolution?.handoffMode ??
