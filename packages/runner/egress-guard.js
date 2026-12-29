@@ -21,7 +21,7 @@ async function resolveHost(host) {
 
 /**
  * Starts the proxy. `allowAddress` sees each resolved IP address; one refusal refuses the host, as a public site
- * has no reason to resolve to a private address as well.
+ * has no reason to resolve to a private address as well. `onRefused` gets the host and its refused addresses.
  */
 export async function startEgressGuard({ allowAddress, resolve = resolveHost, onRefused = () => {} }) {
   const sockets = new Set();
@@ -30,8 +30,9 @@ export async function startEgressGuard({ allowAddress, resolve = resolveHost, on
     const name = unbracket(host);
     const addresses = await resolve(name);
     if (addresses.length === 0) throw new Error("no address");
-    if (!addresses.every(address => allowAddress(address))) {
-      onRefused(name);
+    const refused = addresses.filter(address => !allowAddress(address));
+    if (refused.length > 0) {
+      onRefused(name, refused);
       throw Object.assign(new Error("address refused"), { refused: true });
     }
     return addresses;
@@ -43,10 +44,11 @@ export async function startEgressGuard({ allowAddress, resolve = resolveHost, on
     for (const address of await pick(host)) {
       try {
         return await new Promise((done, fail) => {
-          const socket = connect({ host: address, port });
+          const socket = track(connect({ host: address, port }));
           const timer = setTimeout(() => socket.destroy(new Error("connect timeout")), CONNECT_TIMEOUT_MS);
-          socket.once("connect", () => { clearTimeout(timer); socket.removeListener("error", fail); done(socket); });
-          socket.once("error", error => { clearTimeout(timer); fail(error); });
+          socket.once("connect", () => { clearTimeout(timer); done(socket); });
+          socket.once("error", fail);
+          socket.once("close", () => { clearTimeout(timer); fail(new Error("closed")); });
         });
       } catch (error) { failure = error; }
     }
@@ -60,34 +62,53 @@ export async function startEgressGuard({ allowAddress, resolve = resolveHost, on
     return socket;
   }
 
+  // Everything a site or a browser sends ends up in these handlers. An error that leaves one of them would stop the
+  // whole process, with every other browser on it, so each one ends only the request that it belongs to.
   const server = createServer(async (req, res) => {
-    let upstream;
+    let socket;
+    const refuse = error => {
+      socket?.destroy();
+      if (res.headersSent) return res.destroy();
+      res.writeHead(error?.refused ? 403 : 502, { "content-type": "text/plain" });
+      res.end(error?.refused ? "This address is not on the public internet." : "The site could not be reached.");
+    };
+    req.on("error", () => {});
+    res.on("error", () => res.destroy());
     try {
       const url = new URL(req.url);
       if (url.protocol !== "http:") throw new Error("unsupported");
-      const socket = track(await open(url.hostname, Number(url.port || 80)));
+      socket = await open(url.hostname, Number(url.port || 80));
+      if (res.destroyed) return socket.destroy();
       const headers = { ...req.headers, host: url.host };
       for (const name of HOP_HEADERS) delete headers[name];
-      upstream = httpRequest({ createConnection: () => socket, method: req.method, path: url.pathname + url.search, headers }, answer => {
+      const upstream = httpRequest({ createConnection: () => socket, method: req.method, path: url.pathname + url.search, headers });
+      upstream.on("error", refuse);
+      // An upgrade nobody asked for closes the connection without an answer or an error.
+      upstream.once("close", () => { if (!res.headersSent) refuse(); });
+      upstream.once("response", answer => {
+        answer.on("error", () => res.destroy());
         const answerHeaders = { ...answer.headers };
         for (const name of HOP_HEADERS) delete answerHeaders[name];
-        res.writeHead(answer.statusCode, answerHeaders);
+        try {
+          res.writeHead(answer.statusCode, answerHeaders);
+        } catch (error) {
+          // A status or a header that Node reads but does not send.
+          return refuse(error);
+        }
         answer.pipe(res);
-        answer.once("error", () => res.destroy());
       });
-      upstream.once("error", () => res.headersSent ? res.destroy() : res.writeHead(502).end());
       res.once("close", () => upstream.destroy());
       req.pipe(upstream);
     } catch (error) {
-      if (!res.headersSent) res.writeHead(error.refused ? 403 : 502, { "content-type": "text/plain" });
-      res.end(error.refused ? "This address is not on the public internet." : "The site could not be reached.");
+      refuse(error);
     }
   });
+  server.on("error", () => {});
   server.on("connection", track);
   server.on("connect", async (req, client, head) => {
     try {
       const target = new URL("http://" + req.url);
-      const upstream = track(await open(target.hostname, Number(target.port || 80)));
+      const upstream = await open(target.hostname, Number(target.port || 80));
       if (client.destroyed) return upstream.destroy();
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length) upstream.write(head);

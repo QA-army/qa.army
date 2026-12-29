@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowserProvider } from '@e2e-dev/web';
 import { type BrowserContext, chromium } from 'playwright-core';
+import { notePageRequests } from '../../../src/devices/local-chromium/page-requests.ts';
 
 async function devToolsAddress(profile: string): Promise<string> {
   for (const until = Date.now() + 10_000; ; await delay(50)) {
@@ -15,7 +16,7 @@ async function devToolsAddress(profile: string): Promise<string> {
   }
 }
 
-export function guardedChromium(proxyServer: string): BrowserProvider {
+export function guardedChromium(proxyServer: string, unreachedFile = process.env.QAARMY_UNREACHED_FILE): BrowserProvider {
   const open = new Map<string, BrowserContext>();
   return {
     name: 'local-chromium',
@@ -31,6 +32,7 @@ export function guardedChromium(proxyServer: string): BrowserProvider {
           proxy: { server: proxyServer, bypass: '<-loopback>' },
           args: ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
         });
+        if (unreachedFile) notePageRequests(context, unreachedFile);
         const cdpEndpoint = await devToolsAddress(profile);
         open.set(profile, context);
         return { id: profile, cdpEndpoint };

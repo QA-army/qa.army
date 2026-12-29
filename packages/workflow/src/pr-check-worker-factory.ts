@@ -906,7 +906,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       ...(options.localSlots !== undefined ? { localSlots: options.localSlots } : {}),
       ...(options.odrRemoteSlots !== undefined ? { odrRemoteSlots: options.odrRemoteSlots } : {}),
       ...(ports.resolvePreviewHeaders ? { resolvePreviewHeaders: ports.resolvePreviewHeaders } : {}),
-      ...(runGuards ? { proxyServer: (runId: string) => runGuards.proxyServer(runId) } : {}),
+      ...(runGuards ? { guardEnv: (runId: string) => runGuards.env(runId) } : {}),
       log,
     });
     const e2eCache = ports.e2eCache ?? (!options.hosted ? createFileE2eCachePort(join(workDir, 'e2e-cache-bundles')) : undefined);

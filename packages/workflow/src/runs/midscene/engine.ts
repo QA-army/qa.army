@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import type { StepResult, TestOutput, TestStep } from '@qa-army-platform/contracts';
 import { chromium, PlaywrightAgent, type Browser, type BrowserContext, type Page } from '@qa-army/runner/midscene';
 import type { DeviceFarm, FarmSession } from '../../devices/farm.ts';
+import { notePageRequests } from '../../devices/local-chromium/page-requests.ts';
 import { previewBuild } from '../../devices/local-chromium/farm.ts';
 import type { EvidenceFacts } from '../../status/run-status.ts';
 import { type Engine, type EngineContext, EngineError, type EngineResult, type RunJob } from '../engine.ts';
@@ -372,6 +373,7 @@ export class MidsceneDeviceEngine implements Engine {
           ...(!disableVideo ? { recordVideo: { dir: videoDir, size: { width: 800, height: 450 } } } : {}),
           ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
         });
+        if (session.env.QAARMY_UNREACHED_FILE) notePageRequests(browserContext, session.env.QAARMY_UNREACHED_FILE);
         page = await browserContext.newPage();
       }
       if (!hideLiveView) {

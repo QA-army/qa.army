@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 // E2E journey for what a hosted Run's browser may connect to. The real worker, workflow, e2e runner and Chromium run
-// Tests against a small site on 127.0.0.1, which these workers are told is public. A second server on ::1 stands in
-// for the private network behind a hosted worker: nothing may ever reach it. The judge is a stand-in for the
+// Tests against a small site on 127.0.0.1, which these workers are told is public. A server on this machine's own network
+// address stands in for the private network behind a hosted worker, and one on ::1 for the worker's loopback: nothing may
+// ever reach them. The judge is a stand-in for the
 // Anthropic API on loopback that reads the page's own state, so no model is called.
 //
 //   TEMPORAL_ADDRESS (required), QA_ARMY_E2E_ARTIFACT_DIR (optional, for receipt.json)
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { connect, createServer as createTcpServer } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireBrowser } from "@qa-army/runner/local-chromium";
 import { startEgressGuard } from "@qa-army/runner/egress-guard";
 import { Connection, WorkflowClient } from "@temporalio/client";
+import { watchPageRequests } from "./src/devices/local-chromium/page-requests.ts";
 import { isPublicAddress, RunAddressGuards } from "./src/devices/local-chromium/run-address-guard.ts";
 import { createPrCheckWorker } from "./src/pr-check-worker-factory.ts";
 import { MemoryEvidenceStore } from "./src/runs/evidence.ts";
@@ -30,9 +33,42 @@ const BYPASS = "a".repeat(32);
 
 // The private network: every connection counts, whatever it asks for.
 let reached = 0;
-const internal = createServer((_req, res) => res.writeHead(200, { "access-control-allow-origin": "*", "content-type": "text/html" }).end("<h1>Internal</h1>"));
-internal.on("connection", () => { reached += 1; });
-const inside = `[::1]:${await listen(internal, "::1")}`;
+const privateServer = async (host) => {
+  const server = createServer((_req, res) => res.writeHead(200, { "access-control-allow-origin": "*", "content-type": "text/html" }).end("<h1>Internal</h1>"));
+  server.on("connection", () => { reached += 1; });
+  return { server, port: await listen(server, host) };
+};
+const internal = await privateServer("::1");
+const loopback = `[::1]:${internal.port}`;
+// A machine without a network has nothing to connect to there, and the address is refused all the same.
+const lanHost = Object.values(networkInterfaces()).flat().find((one) => one.family === "IPv4" && !one.internal)?.address;
+const lan = lanHost ? await privateServer(lanHost) : undefined;
+const insideHost = lanHost ?? "10.255.255.1";
+const inside = `${insideHost}:${lan?.port ?? 80}`;
+
+// A site whose replies Node reads but does not send on, or that ends without one.
+const replies = {
+  "/status": "HTTP/1.1 099 X\r\nContent-Length: 0\r\n\r\n",
+  "/high-status": "HTTP/1.1 9999 X\r\nContent-Length: 0\r\n\r\n",
+  "/header": "HTTP/1.1 200 OK\r\nX-Bad: a\x01b\r\nContent-Length: 2\r\n\r\nok",
+  "/upgrade": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n",
+  "/cut": "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort",
+  "/not-http": "nonsense\r\n\r\n",
+  "/nothing": "",
+};
+const asked = new Set();
+let allAsked;
+const everyReplySent = new Promise((done) => { allAsked = done; });
+const malformed = createTcpServer((socket) => {
+  socket.on("error", () => {});
+  socket.once("data", (data) => {
+    const path = data.toString("latin1").split(" ")[1];
+    socket.end(Buffer.from(replies[path] ?? "", "latin1"));
+    asked.add(path);
+    if (Object.keys(replies).every((one) => asked.has(one))) setTimeout(allAsked, 500);
+  });
+});
+const malformedPort = await listen(malformed, "127.0.0.1");
 
 const seen = { bypass: false, uploaded: 0 };
 const cart = (total, extra = "") => `<!doctype html><title>Cart</title><h1>Cart</h1><p id="total">Total ${total}</p>${extra}`;
@@ -43,6 +79,10 @@ const pages = {
   // A frame, an image, a script, a request and a WebSocket, none of which the check needs.
   "/parts": () => cart("$42.00", `<iframe src="http://${inside}/frame"></iframe><img src="http://${inside}/pixel"><script src="http://${inside}/tag.js"></script>
     <script>fetch("http://${inside}/data").catch(() => {}); new WebSocket("ws://${inside}/live")</script>`),
+  "/malformed": () => cart("$42.00", `<script>for (const path of ${JSON.stringify(Object.keys(replies))}) fetch("http://127.0.0.1:${malformedPort}" + path, { mode: "no-cors" }).catch(() => {})</script>`),
+  "/held": () => cart("$42.00"),
+  // A bug of the site on a page that also calls the visitor's own machine.
+  "/calls-loopback": () => cart("$0.00", `<p id="clock"></p><script>fetch("http://${loopback}/agent").catch(() => {}); fetch("http://localhost:${internal.port}/agent").catch(() => {}); new WebSocket("ws://${loopback}/live"); setInterval(() => { clock.textContent = Date.now() }, 50)</script>`),
   "/needs": () => cart("$0.00", `<script>fetch("http://${inside}/total").then(() => { total.textContent = "Total $42.00" })</script>`),
 };
 const site = createServer(async (req, res) => {
@@ -53,6 +93,8 @@ const site = createServer(async (req, res) => {
     return res.end("ok");
   }
   if (pathname === "/moved") return res.writeHead(302, { location: `http://${inside}/latest/meta-data/` }).end();
+  if (pathname === "/moved-loopback") return res.writeHead(302, { location: `http://${loopback}/admin` }).end();
+  if (pathname === "/held") await everyReplySent;
   if (!pages[pathname]) return res.writeHead(404).end();
   res.writeHead(200, { "content-type": "text/html" }).end(pages[pathname]());
 });
@@ -95,8 +137,8 @@ async function withWorker(name, { hosted, ports = {}, env = {} }, use) {
     },
     temporal: { address, namespace: "default" },
     workDir: join(state, name),
-    deviceSlots: 1,
-    localSlots: 1,
+    deviceSlots: 2,
+    localSlots: 2,
     env: {
       PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, QA_ARMY_WORKER_ID: `guard-${name}`, QA_ARMY_DB: join(state, `${name}-local.db`), QA_ARMY_EVIDENCE_DIR: join(state, `${name}-evidence`),
       QAARMY_SETTLE_MS: "3000", QAARMY_AGENT_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "loopback", ANTHROPIC_BASE_URL: `${judgeOrigin}/v1`, ...env,
@@ -104,19 +146,19 @@ async function withWorker(name, { hosted, ports = {}, env = {} }, use) {
     log: () => {},
   });
   const running = worker.run();
-  const run = async (path, { base = origin, shows = "$42.00" } = {}) => {
+  const run = async (path, { base = origin, shows = "$42.00", before: first = [] } = {}) => {
     total = shows;
     const before = reached;
     const runId = crypto.randomUUID();
     const testId = crypto.randomUUID();
     const url = `${base}${path}`;
-    const steps = [{ type: "act", title: `Open ${url}` }, { type: "assert", title: "The cart total is $42.00" }];
+    const steps = [...[...first, path].map((one) => ({ type: "act", title: `Open ${base}${one}` })), { type: "assert", title: "The cart total is $42.00" }];
     await store.createRun({
       teamId, id: runId, type: "test", status: "queued", source: "github_app", platform: "web", deviceModel: null, projectId: "project-guard", testId,
       userName: null, executionMode: "fast", autoRetryCount: null, input: { steps, testId, platform: "web", testTitle: path }, output: null, testPlan: null,
       error: null, stepResults: null, durationMs: null, webhookUrl: null, webhookStatus: null, externalRef: null, createdAt: new Date().toISOString(), startedAt: null, completedAt: null,
     });
-    const job = { runId, teamId, projectId: "project-guard", testId, testTitle: path, steps, platform: "web", deviceModel: null, executionMode: "fast", targetUrl: url };
+    const job = { runId, teamId, projectId: "project-guard", testId, testTitle: path, steps, platform: "web", deviceModel: null, executionMode: "fast", targetUrl: `${base}${first[0] ?? path}` };
     const handle = await client.start(WORKFLOW_TYPE, { taskQueue: RUNS_QUEUE, workflowId: `guard-${runId}`, args: [{ teamId, runId, job }] });
     await handle.result();
     const record = await store.getRun(teamId, runId);
@@ -138,16 +180,22 @@ async function withWorker(name, { hosted, ports = {}, env = {} }, use) {
 
 const blocked = (run, host, what) =>
   check(run.status === "ERROR" && run.connections === 0 && run.issues === 0 && run.why.includes(host), `${what}: ERROR naming ${host}, no bug, never connected (got ${run.status}, ${run.connections} connection(s), ${run.issues} bug(s): ${run.why})`);
+const isBug = (run, what) => check(run.status === "FAILED" && run.connections === 0, `${what}: FAILED, never connected (got ${run.status}, ${run.connections} connection(s): ${run.why})`);
 const sitePublic = { allowRunAddress: (ip) => ip === "127.0.0.1" };
 
 try {
   await withWorker("hosted", { hosted: true, ports: sitePublic }, async (run) => {
-    blocked(await run("/moved"), "::1", "a redirect to a private address");
+    blocked(await run("/moved"), insideHost, "a redirect to a private address");
+    blocked(await run("/moved-loopback"), "::1", "a redirect to loopback");
     const parts = await run("/parts");
     check(parts.status === "PASSED" && parts.connections === 0, `a frame, image, script, request and WebSocket to a private address never connect, and a check that needs none of them passes (got ${parts.status}, ${parts.connections}: ${parts.why})`);
-    blocked(await run("/needs", { shows: "$0.00" }), "::1", "a check that fails because the page's data is on a private address");
+    blocked(await run("/needs", { shows: "$0.00" }), insideHost, "a check that fails because the page's data is on a private address");
     const broken = await run("/broken", { shows: "$0.00" });
     check(broken.status === "FAILED", `a bug of the site is still a bug (got ${broken.status}: ${broken.why})`);
+    isBug(await run("/broken", { shows: "$0.00", before: ["/parts"] }), "a refused call on one page does not hide a bug on the next page");
+    isBug(await run("/calls-loopback", { shows: "$0.00" }), "a page that calls loopback, which fails for every visitor, does not hide its own bug");
+    const [odd, beside] = await Promise.all([run("/malformed"), run("/held")]);
+    check(asked.size === Object.keys(replies).length && odd.status === "PASSED" && beside.status === "PASSED", `replies that are not proper HTTP leave their Run and the one beside it alone (${asked.size} replies, got ${odd.status} and ${beside.status}: ${odd.why} ${beside.why})`);
     const cartRun = await run("/cart");
     check(cartRun.status === "PASSED", `an ordinary Run passes (got ${cartRun.status}: ${cartRun.why})`);
     for (const file of ["video.mp4", "console.ndjson", "network.ndjson"]) check(cartRun.files.includes(file), `its evidence has ${file}`);
@@ -158,7 +206,11 @@ try {
 
   // The older path, where e2e starts the browser itself.
   await withWorker("hosted-whole-run", { hosted: true, ports: sitePublic, env: { QA_ARMY_STEP_LEVEL_EXECUTION: "off" } }, async (run) => {
-    blocked(await run("/moved", { shows: "$0.00" }), "::1", "whole-Run path: a redirect to a private address");
+    blocked(await run("/moved", { shows: "$0.00" }), insideHost, "whole-Run path: a redirect to a private address");
+    blocked(await run("/moved-loopback", { shows: "$0.00" }), "::1", "whole-Run path: a redirect to loopback");
+    blocked(await run("/needs", { shows: "$0.00" }), insideHost, "whole-Run path: a check that fails because the page's data is on a private address");
+    isBug(await run("/broken", { shows: "$0.00", before: ["/parts"] }), "whole-Run path: a refused call on one page does not hide a bug on the next page");
+    isBug(await run("/calls-loopback", { shows: "$0.00" }), "whole-Run path: a page that calls loopback does not hide its own bug");
     const parts = await run("/parts");
     check(parts.status === "PASSED" && parts.connections === 0, `whole-Run path: parts of a page on a private address never connect (got ${parts.status}, ${parts.connections}: ${parts.why})`);
     const cartRun = await run("/cart");
@@ -186,7 +238,7 @@ try {
     const engine = guards.wrap(new MidsceneDeviceEngine({
       farm: {
         name: "local", async preflight() {}, async collect() {}, async sweep() {}, scrubEnv: (env) => env,
-        prepare: async () => ({ target: "web", env: { QAARMY_PROXY_SERVER: await guards.proxyServer(runId) }, device: { provider: "local", name: "Chromium", os: "any", kind: "simulator" }, appRef: origin }),
+        prepare: async () => ({ target: "web", env: await guards.env(runId), device: { provider: "local", name: "Chromium", os: "any", kind: "simulator" }, appRef: origin }),
       },
       evidence, workDir: join(state, runId), env: { ANTHROPIC_API_KEY: "loopback", GEMINI_API_KEY: "loopback" },
       createAgent: (page) => ({
@@ -200,7 +252,7 @@ try {
       { runId, teamId, projectId: "project-guard", testId: "t", testTitle: path, steps, platform: "web", deviceModel: null, executionMode: "fast", targetUrl: origin },
       { signal: new AbortController().signal, attempt: 1, onProgress() {}, heartbeat() {}, async onStepResult() {}, async record() {} },
     );
-    check(passes ? output.result === "PASS" : output.result === "BLOCKED" && output.issues.length === 0 && output.description.includes("::1") && reached === before,
+    check(passes ? output.result === "PASS" : output.result === "BLOCKED" && output.issues.length === 0 && output.description.includes(insideHost) && reached === before,
       `Midscene runner: ${passes ? "an ordinary page passes" : "a redirect to a private address is blocked by name and never connects"} (got ${output.result}, ${reached - before} connection(s): ${output.description})`);
   }
 
@@ -213,8 +265,32 @@ try {
     const before = reached;
     const page = await context.newPage();
     const first = await page.goto(`http://shop.example:${sitePort}/cart`);
-    const second = await page.goto(`http://shop.example:${inside.split(":").at(-1)}/`);
+    const second = await page.goto(`http://shop.example:${internal.port}/`);
     check(first.status() === 200 && second.status() === 403 && lookups >= 2 && reached === before, `a name that turns private after its first lookup is refused on the next connection (${first.status()}, ${second.status()}, ${reached - before} connection(s))`);
+
+    // An app that changes its route without loading a page. The first proxy lookup is spent, so this name is refused.
+    const requests = watchPageRequests(context);
+    const app = await context.newPage();
+    await app.route("http://app.example/**", (route) => route.fulfill({ contentType: "text/html", body: `<script>history.replaceState(0, "", "/home"); fetch("http://data.example/").catch(() => {})</script>` }));
+    await app.goto("http://app.example/");
+    for (const until = Date.now() + 5000; requests.current().length === 0 && Date.now() < until;) await app.waitForTimeout(50);
+    const missed = () => requests.current().map((one) => one.host).join();
+    const same = missed();
+    requests.nextStep();
+    const next = missed();
+    await app.evaluate(() => history.pushState(0, "", "/settings"));
+    await app.waitForTimeout(200);
+    check(same === "data.example" && next === "data.example" && missed() === "", `what a page missed counts in the next step on the same route and not on another route (${same}, ${next}, ${missed()})`);
+
+    // A browser that leaves while its site still answers, and a tunnel that is dropped half way.
+    for (const start of [`GET http://127.0.0.1:${sitePort}/cart HTTP/1.1\r\nHost: x\r\n\r\n`, `CONNECT 127.0.0.1:${sitePort} HTTP/1.1\r\n\r\n`, "CONNECT :::: HTTP/1.1\r\n\r\n", "GET /own HTTP/1.1\r\nHost: x\r\n\r\n"]) {
+      const socket = connect(Number(new URL(guard.url).port), "127.0.0.1");
+      socket.on("error", () => {});
+      socket.write(start);
+      setTimeout(() => socket.resetAndDestroy(), 5);
+      await new Promise((done) => socket.once("close", done));
+    }
+    await app.waitForTimeout(200);
   } finally {
     await browser.release("ok");
     await guard.close();
@@ -226,7 +302,8 @@ try {
   check(wrong.length === 0, `the rule tells public from private addresses (wrong: ${wrong.join(", ") || "none"})`);
 } finally {
   await connection.close();
-  for (const server of [site, internal, judge]) { server.closeAllConnections(); server.close(); }
+  for (const server of [site, internal.server, judge, ...(lan ? [lan.server] : [])]) { server.closeAllConnections(); server.close(); }
+  malformed.close();
   if (process.env.QA_ARMY_E2E_ARTIFACT_DIR) {
     await mkdir(process.env.QA_ARMY_E2E_ARTIFACT_DIR, { recursive: true });
     await writeFile(join(process.env.QA_ARMY_E2E_ARTIFACT_DIR, "receipt.json"), JSON.stringify({ journey: "run-address-guard", failures, runs: receipt }, null, 2));
