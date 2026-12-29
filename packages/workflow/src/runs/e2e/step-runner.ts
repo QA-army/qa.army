@@ -55,6 +55,7 @@ const VALID_STEP_TYPES: ReadonlySet<string> = new Set<PlainStepType>([
   'signup',
   'verify_otp',
   'verify_link',
+  'files',
 ]);
 
 const VALID_SUBSTEP_SOURCES: ReadonlySet<string> = new Set<StepSubstepSource>([
@@ -228,7 +229,7 @@ function toPlainStep(step: TestStep, job: StepAttemptInput['job'], stepOrdinal: 
   if (!VALID_STEP_TYPES.has(stepType)) {
     throw new EngineError(
       'STEP_UNSUPPORTED',
-      `Step "${step.type}" cannot run in E2eStepRunner (supported: act, assert, login, screenshot, signup, verify_otp, verify_link)`,
+      `Step "${step.type}" cannot run in E2eStepRunner (supported: act, assert, login, screenshot, signup, verify_otp, verify_link, files)`,
       { stage: 'dispatch' },
     );
   }

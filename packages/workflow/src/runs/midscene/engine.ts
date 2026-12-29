@@ -3,7 +3,8 @@
 // AgentCore or Nova Act. Writes the same `steps.json`, step PNGs, and `video.mp4` contract as `E2eDeviceEngine`.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { StepResult, TestOutput, TestStep } from '@qa-army-platform/contracts';
@@ -190,6 +191,94 @@ export function resolveMidsceneModelConfig(env: NodeJS.ProcessEnv = process.env)
     'Midscene vision runner requires MIDSCENE_MODEL_API_KEY+MIDSCENE_MODEL_NAME, QA_ARMY_LOCAL_MODEL_*, or GEMINI_API_KEY.',
     { stage: 'setup', retryable: false },
   );
+}
+
+const MIDSCENE_SAMPLE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAOklEQVR42mO45+NAEnLruUMSYhi1YNSCUQtGLRi1YEhYELAlhST04YQNSWjUglELRi0YtWDUgiFhAQCR4HRb8WkrnwAAAABJRU5ErkJggg==';
+const MIDSCENE_SAMPLE_JPEG_BYTES = Uint8Array.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+  0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08,
+  0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0a, 0x0c, 0x14, 0x0d, 0x0c, 0x0b, 0x0b, 0x0c, 0x19, 0x12,
+  0x13, 0x0f, 0x14, 0x1d, 0x1a, 0x1f, 0x1e, 0x1d, 0x1a, 0x1c, 0x1c, 0x20, 0x24, 0x2e, 0x27, 0x20,
+  0x22, 0x2c, 0x23, 0x1c, 0x1c, 0x28, 0x37, 0x29, 0x2c, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1f, 0x27,
+  0x39, 0x3d, 0x38, 0x32, 0x3c, 0x2e, 0x33, 0x34, 0x32, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01,
+  0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xff, 0xc4, 0x00, 0x14,
+  0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x7f, 0x00, 0xff, 0xd9,
+]);
+const MIDSCENE_SAMPLE_PDF_TEXT =
+  '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer << /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n';
+
+function buildMidsceneUploadSpec(instruction: string): { readonly filename: string; readonly bytes: Buffer } {
+  const lower = instruction.toLowerCase();
+  if (/\.csv\b|\bcsv\b|\bspreadsheet\b/.test(lower)) {
+    return { filename: 'sample.csv', bytes: Buffer.from('name,value\nsample,1\n', 'utf8') };
+  }
+  if (/\.json\b|\bjson\b/.test(lower)) {
+    return { filename: 'sample.json', bytes: Buffer.from('{"sample":true}\n', 'utf8') };
+  }
+  if (/\.pdf\b|\bpdf\b|\bdocument\b|\breceipt\b|\binvoice\b/.test(lower)) {
+    return { filename: 'sample.pdf', bytes: Buffer.from(MIDSCENE_SAMPLE_PDF_TEXT, 'utf8') };
+  }
+  if (/\.jpe?g\b|\bjpe?g\b/.test(lower)) {
+    return { filename: 'sample.jpg', bytes: Buffer.from(MIDSCENE_SAMPLE_JPEG_BYTES) };
+  }
+  if (/\.png\b|\bpng\b|\bimage\b|\bphoto\b|\bpicture\b|\bavatar\b|\blogo\b/.test(lower)) {
+    return { filename: 'sample.png', bytes: Buffer.from(MIDSCENE_SAMPLE_PNG_BASE64, 'base64') };
+  }
+  return { filename: 'sample.txt', bytes: Buffer.from('QA.army sample upload fixture\n', 'utf8') };
+}
+
+async function performMidsceneFileUpload(
+  page: Page,
+  agent: MidsceneAgentLike,
+  fixtureDir: string,
+  title: string,
+  selector: string | undefined,
+  abortSignal: AbortSignal | undefined,
+): Promise<{ readonly method: string; readonly filename: string }> {
+  const spec = buildMidsceneUploadSpec(title);
+  const fixturePath = join(fixtureDir, spec.filename);
+  await writeFile(fixturePath, spec.bytes);
+
+  if (selector) {
+    await page.locator(selector).setInputFiles(fixturePath);
+    return { method: 'midscene.setInputFiles', filename: spec.filename };
+  }
+
+  const chooserPromises: Promise<void>[] = [];
+  const onChooser = (chooser: { setFiles: (files: string | string[]) => Promise<void> }) => {
+    chooserPromises.push(Promise.resolve().then(() => chooser.setFiles(fixturePath)));
+  };
+  const pageEvents = page as unknown as {
+    on?: (event: string, listener: typeof onChooser) => void;
+    off?: (event: string, listener: typeof onChooser) => void;
+  };
+  pageEvents.on?.('filechooser', onChooser);
+  try {
+    await agent.aiAct(
+      `Trigger the file upload control for "${title}" (file "${spec.filename}" will be attached automatically).`,
+      { abortSignal },
+    );
+    if (chooserPromises.length > 0) {
+      await Promise.all(chooserPromises);
+    } else {
+      const inputs = page.locator('input[type="file"]');
+      if ((await inputs.count()) > 0) {
+        await inputs.first().setInputFiles(fixturePath);
+      } else {
+        throw new Error(`No file input or file chooser opened for "${title}"`);
+      }
+    }
+  } finally {
+    if (chooserPromises.length > 0) {
+      await Promise.allSettled(chooserPromises);
+    }
+    pageEvents.off?.('filechooser', onChooser);
+  }
+  await waitAfterNav(page);
+  return { method: chooserPromises.length > 0 ? 'midscene.filechooser' : 'midscene.setInputFiles', filename: spec.filename };
 }
 
 function scrubText(value: string, secrets: readonly (string | undefined)[]): string {
@@ -586,6 +675,36 @@ export class MidsceneDeviceEngine implements Engine {
             await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
             evidenceNames.push(screenshotName);
             summary = title || 'Captured screenshot.';
+          } else if (step.type === 'files') {
+            if (page.url() === 'about:blank' && job.targetUrl) {
+              await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+              await waitAfterNav(page);
+            }
+            const rawSelector = (step as { selector?: unknown }).selector;
+            const selector = typeof rawSelector === 'string' && rawSelector.trim() ? rawSelector.trim() : undefined;
+            if (!selector) modelCalls++;
+            const uploadRes = await performMidsceneFileUpload(
+              page,
+              agent,
+              attemptDir,
+              title,
+              selector,
+              context.signal,
+            );
+            const rawShot = await page.screenshot({ type: 'png' });
+            stepPngBuffers.push(rawShot);
+            screenshotName = `step-${position}-1.png`;
+            await this.#o.evidence.put(job.teamId, job.runId, screenshotName, rawShot, { mediaType: 'image/png' });
+            evidenceNames.push(screenshotName);
+            activities.push({
+              kind: 'action',
+              type: 'TYPE',
+              command: uploadRes.method,
+              summary: scrubText(title, secrets),
+              status: 'PASSED',
+              startedAtMs,
+              durationMs: Math.max(0, Date.now() - startedAtMs),
+            });
           } else if (step.type === 'assert') {
             if (page.url() === 'about:blank' && job.targetUrl) {
               await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
@@ -1278,6 +1397,41 @@ export class MidsceneStepRunner implements StepRunnerPort {
             liveActivity: 'observe',
             tookMs: Math.max(0, this.#now() - callStart),
             reasoning: 'Captured live page screenshot.',
+          });
+        } else if (step.type === 'files') {
+          await ensureLoadedIfBlank();
+          const actId = `${stepId}:a${attempt}:files`;
+          const rawSelector = (step as { selector?: unknown }).selector;
+          const selector = typeof rawSelector === 'string' && rawSelector.trim() ? rawSelector.trim() : undefined;
+          await emitSubstep({
+            id: actId,
+            kind: 'action',
+            type: 'TYPE',
+            phase: 'STARTED',
+            outcome: null,
+            summary: scrubText(title, secrets),
+            liveActivity: selector ? 'action' : 'model',
+          });
+          const callStart = this.#now();
+          const fixtureDir = await mkdtemp(join(tmpdir(), 'qa-midscene-files-'));
+          let uploadRes: { readonly method: string; readonly filename: string };
+          try {
+            if (!selector) modelCalls += 1;
+            uploadRes = await performMidsceneFileUpload(page, agent, fixtureDir, title, selector, signal);
+          } finally {
+            await rm(fixtureDir, { recursive: true, force: true }).catch(() => {});
+          }
+          screenshotKey = await captureEvidence('ok');
+          await emitSubstep({
+            id: actId,
+            kind: 'action',
+            type: 'TYPE',
+            phase: 'COMPLETED',
+            outcome: 'PASSED',
+            summary: scrubText(title, secrets),
+            liveActivity: 'action',
+            tookMs: Math.max(0, this.#now() - callStart),
+            reasoning: `Attached sandboxed fixture "${uploadRes.filename}" via ${uploadRes.method}.`,
           });
         } else if (step.type === 'assert') {
           await ensureLoadedIfBlank();
