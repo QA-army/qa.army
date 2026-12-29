@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Workspace_Packages-MIT-111111.svg" alt="Workspace Packages: MIT">
 </a>
 <!-- E2E_BENCH_BADGE:START -->
-<a href="#-benchmarks" title="Self-run dashboard track, not official leaderboard"><img src="https://img.shields.io/badge/e2e_bench-75.0%25_(self--run_dashboard)-ca8a04.svg" alt="e2e bench: 75.0% (self-run dashboard track, not official leaderboard)"></a><br><sub>e2e-bench: self-run dashboard track, not official leaderboard</sub>
+<a href="#-benchmarks" title="Self-run dashboard track, not official leaderboard"><img src="https://img.shields.io/badge/e2e_bench-77.5%25_(self--run_dashboard)-ca8a04.svg" alt="e2e bench: 77.5% (self-run dashboard track, not official leaderboard)"></a><br><sub>e2e-bench: self-run dashboard track, not official leaderboard</sub>
 <!-- E2E_BENCH_BADGE:END -->
 </p>
 
@@ -33,7 +33,7 @@
 
 <div align="center">
   <strong>
-    Self-hosted QA platform with a local web UI, durable Temporal workflows, deterministic <code>e2e</code> and Midscene runners, and SHA-256 Run receipts you can verify offline.
+    Self-hosted verification and Run-receipt layer above <code>e2e</code>, Playwright, Vercel, and AWS — with a local web UI, durable Temporal workflows, Midscene vision runners, and SHA-256 receipts you can verify offline.
   </strong>
 </div>
 
@@ -231,26 +231,26 @@ QA.army separates benchmark evidence into distinct tiers across the [Benchmarks 
 
 | Evidence Tier | Track | Runner & Model | Balanced Accuracy (95% CI) | Bugs Caught | Clean Passed | Decoys Passed | Attempts | Details |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| **Live `e2e-bench`** | Dashboard (10 cases) | `qa.army` (`e2e@0.26.1`, `gpt-6.3-astra:high`) | **75.0%** (32.0%–100.0%) | 70.0% | 80.0% | 80.0% | 90 (3×3) | [Report](bench/E2E_BENCH.md) · [JSON](bench/e2e-bench.results.json) |
+| **Live `e2e-bench`** | Dashboard (10 cases) | `qa.army` (`e2e@0.26.1`, `anthropic.claude-opus-4-6-v1`) | **77.5%** (34.5%–100.0%) | 80.0% | 70.0% | 80.0% | 90 (3×3) | [Report](bench/E2E_BENCH.md) · [JSON](bench/e2e-bench.results.json) |
 <!-- E2E_BENCH:END -->
 
 - **Live `$0`-Infra Execution & Verification (`bench/OPEN_BENCHMARKS.md`):**
-  - **Chromium `e2e` Run + WebM Replay ([script](bench/suites/chromium-e2e-run.mjs) · [JSON](bench/results/chromium-e2e-run.json)):** `308.1 ms` warm p50 (`735.6 ms` cold), `14,031` bytes WebM decoded (`800x450`), origin isolation & cleanup verified.
-  - **CDP Multi-Bug Passive Sensor ([script](bench/suites/cdp-multi-bug.mjs) · [JSON](bench/results/cdp-multi-bug.json)):** `3/3` seeded bug kinds (`HTTP_5XX`, `MEMORY_REGRESSION`, `ASSERTION_FAILED`) caught in 1 Run (`4,043 ms`), `2/2` multi-fail captured, `0` clean false positives.
-  - **`.e2e/cache/` 0-LLM Pack/Unpack ([script](bench/suites/e2e-cache-replay.mjs) · [JSON](bench/results/e2e-cache-replay.json)):** `254.6 ops/s` (`3.86 ms` p50), `256`-file LRU cap verified, `6/6` credential leaks blocked, `0` repeat LLM calls.
-  - **Offline SHA-256 Receipt Verification ([script](bench/suites/receipt-verify.mjs) · [JSON](bench/results/receipt-verify.json)):** `3,333 ops/s` directory verification (`116,279 ops/s` in-memory), `6/6` tamper vectors rejected.
-  - **Temporal + `PGlite` Durable Run ([script](bench/suites/temporal-durable-run.mjs) · [JSON](bench/results/temporal-durable-run.json)):** `432.8 ms` warm p50 (`535.5 ms` cold) end-to-end `testRunWorkflow` + Chromium + receipt verification + `PGlite` persistence.
+  - **Chromium `e2e` Run + WebM Replay ([script](bench/suites/chromium-e2e-run.mjs) · [JSON](bench/results/chromium-e2e-run.json)):** `319.7 ms` warm p50 (`516.3 ms` cold), `13,998` bytes WebM decoded (`800x450`), origin isolation & cleanup verified.
+  - **CDP Multi-Bug Passive Sensor ([script](bench/suites/cdp-multi-bug.mjs) · [JSON](bench/results/cdp-multi-bug.json)):** `3/3` seeded bug kinds (`HTTP_5XX`, `MEMORY_REGRESSION`, `ASSERTION_FAILED`) caught in 1 Run (`3,986 ms`), `2/2` multi-fail captured, `0` clean false positives.
+  - **`.e2e/cache/` 0-LLM Pack/Unpack ([script](bench/suites/e2e-cache-replay.mjs) · [JSON](bench/results/e2e-cache-replay.json)):** `238.5 ops/s` (`4.10 ms` p50), `256`-file LRU cap verified, `6/6` credential leaks blocked, `0` repeat LLM calls.
+  - **Offline SHA-256 Receipt Verification ([script](bench/suites/receipt-verify.mjs) · [JSON](bench/results/receipt-verify.json)):** `6,572 ops/s` directory verification (`115,207 ops/s` in-memory), `6/6` tamper vectors rejected.
+  - **Temporal + `PGlite` Durable Run ([script](bench/suites/temporal-durable-run.mjs) · [JSON](bench/results/temporal-durable-run.json)):** `468.1 ms` warm p50 (`532.2 ms` cold) end-to-end `testRunWorkflow` + Chromium + receipt verification + `PGlite` persistence.
 - **Deterministic Capability Model (`qa-bench`, modeled, not a live run):** Reproducible 12-scenario matrix ([`bench/runner.mjs`](bench/runner.mjs) · [JSON](bench/results/qa-bench.json)) comparing `qa-army-adr007` (`1.000` F1, `0` FP, `100%` 0-LLM repeat replay savings, `1`-wave 5,000-slot burst model, `Pinned + Receipt + Scrub`, Verified Fix) against `e2e-vanilla` and `vostride-agent-qa`. See [bench/README.md](bench/README.md).
 - **Hardware-Measured (`desktop-macos-arm64` Boot):** Recorded on Apple Silicon (`darwin/arm64`) across Temporal, Hermes Agent, `e2e` + Chromium, Midscene, and `odr sweep` — cutting stack iteration from `1,401.95 ms` cold to `774.70 ms` warm median p50 (`-44.7%`). See [bench/MACOS_BOOT_BENCH.md](bench/MACOS_BOOT_BENCH.md).
 - **CI-Verified Live Runs (`OpenDeviceRouter`):** `85` public GitHub Actions samples across mobile sessions (`48.0 s` Android, `162.4 s` iOS median to first frame, `0` dropped / `0` missed screenshots across `303` frames) and cold boots (`33.2 s` Android, `89.3 s` iOS). See [opendevicerouter.com/bench](https://opendevicerouter.com/bench).
 
 ### Public leaderboards
 
-How QA.army compares on the public benchmarks a technical reader will check us against. A QA.army cell reads **not yet measured** until a finished run's results are committed; we never fill it with a modeled number. The two filled cells both come from one recorded run (2026-12-19, GPT-6.3 Astra high, 90 attempts). Only the bug-detection rows are evidence that QA.army catches regressions. The device-layer rows measure whether [OpenDeviceRouter](https://github.com/QA-army/open-device-router) can drive real apps, which QA depends on but is not QA. Full caveats, corrections and sources: [bench/PUBLIC_BENCHMARKS.md](bench/PUBLIC_BENCHMARKS.md).
+How QA.army compares on the public benchmarks a technical reader will check us against. A QA.army cell reads **not yet measured** until a finished run's results are committed; we never fill it with a modeled number. The two filled cells both come from one recorded run (2026-12-29, Claude Opus 4.6 on Amazon Bedrock, 90 attempts). Only the bug-detection rows are evidence that QA.army catches regressions. The device-layer rows measure whether [OpenDeviceRouter](https://github.com/QA-army/open-device-router) can drive real apps, which QA depends on but is not QA. Full caveats, corrections and sources: [bench/PUBLIC_BENCHMARKS.md](bench/PUBLIC_BENCHMARKS.md).
 
 | Benchmark | What it proves | Bar to beat (holder) | QA.army |
 | :--- | :--- | :--- | :--- |
-| [e2e-bench](https://github.com/e2e-inc/e2e-bench) Dashboard track | Bug detection | 97.5% overall (Gemini Helium); same model as ours, GPT-6.3 Astra high, 93.7% overall | **75.0%** balanced accuracy, 95% CI 32.0–100.0%, 90 attempts, Dashboard track only ([report](bench/E2E_BENCH.md), 2026-12-19) |
+| [e2e-bench](https://github.com/e2e-inc/e2e-bench) Dashboard track | Bug detection | 97.5% overall (Gemini Helium); GPT-6.3 Astra high is 93.7% overall | **77.5%** balanced accuracy (**80.0%** bugs caught), 95% CI 34.5–100.0%, 90 attempts, Dashboard track only ([report](bench/E2E_BENCH.md), 2026-12-29) |
 | [QA-Bench](https://github.com/momentic-ai/qa-bench) recall @ 60 min | Bug detection | 19.3%, 269 of 1,396 bugs (Momentic Mo) | not yet measured |
 | QA-Bench precision @ 60 min | Bug detection | 86.0% (Codex + GPT-6.1 Sol + Playwright MCP) | not yet measured |
 | QA-Bench cost per matched bug | Bug detection | $0.27 (Codex + GPT-6.1 Terra + agent-browser) | not yet measured |
@@ -262,7 +262,7 @@ How QA.army compares on the public benchmarks a technical reader will check us a
 | [MobileWorld](https://tongyi-mai.github.io/MobileWorld/) success rate | Device layer (ODR), live board | 82.1% self-reported (Qwen-UI-Agent) | not yet measured |
 | [AndroidWorld](https://benchmarkingagents.com/androidworld/) pass@1 | Device layer (ODR), board closed | 100%, saturated and archived Nov 2026 | not yet measured |
 | [AppControlBench](https://github.com/software-mansion/app-control-bench) completion | Device layer (ODR), iOS only | 97.5% published (haiku-4.5 + argent) | not yet measured |
-| QA.army run reliability | Pass rate across repeats, flake rate, time and cost per Run | our own numbers, no public board | **76.7%** of 30 case variants right on all 3 repeats, 10.0% flaky, 36 s per attempt, cost not recorded ([details](bench/PUBLIC_BENCHMARKS.md#5-qaarmy-run-reliability-our-own-numbers), from the 2026-12-19 e2e-bench run) |
+| QA.army run reliability | Pass rate across repeats, flake rate, time and cost per Run | our own numbers, no public board | **76.7%** of 30 case variants right on all 3 repeats (**87.8%** single-attempt `79/90`, **0/30** always wrong), 23.3% flaky, 65 s per attempt ([details](bench/PUBLIC_BENCHMARKS.md#5-qaarmy-run-reliability-our-own-numbers), from the 2026-12-29 e2e-bench run) |
 
 ## Support QA.army
 
@@ -276,7 +276,7 @@ How QA.army compares on the public benchmarks a technical reader will check us a
 
 ## QA.army Cloud vs. Open-source
 
-Choose [QA.army Cloud](https://www.qa.army/) for a fully managed experience, or deploy QA.army Open-source on your own infrastructure. Both share the same core Test, Run, Memory, and Receipt contract.
+Choose [QA.army Cloud](https://www.qa.army/) as your managed verification layer above AWS and Vercel deploys, or deploy QA.army Open-source on your own infrastructure above `e2e` and Playwright. Both share the same core Test, Run, Memory, and SHA-256 Receipt contract.
 
 | Area | QA.army Cloud | QA.army Open-source (self-hosted) |
 |---|---|---|

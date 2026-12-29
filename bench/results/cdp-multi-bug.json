@@ -1,6 +1,6 @@
 {
   "schema": "qa.cdp-multi-bug-bench.v1",
-  "recordedAt": "2026-12-18T12:31:27.088Z",
+  "recordedAt": "2026-12-29T15:59:18.463Z",
   "environment": {
     "platform": "darwin",
     "arch": "arm64",
@@ -18,9 +18,9 @@
   "multiFailExpected": 2,
   "cleanFalsePositives": 0,
   "timingsMs": {
-    "multiBugRunMs": 4043.48,
-    "continueRunMs": 7469.52,
-    "cleanRunMs": 328.99,
-    "totalMs": 11841.99
+    "multiBugRunMs": 3986.22,
+    "continueRunMs": 7531.54,
+    "cleanRunMs": 300.7,
+    "totalMs": 11818.46
   }
 }

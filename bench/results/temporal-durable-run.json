@@ -1,42 +1,42 @@
 {
   "schema": "qa.temporal-durable-run-bench.v1",
-  "recordedAt": "2026-12-18T12:31:30.389Z",
+  "recordedAt": "2026-12-29T15:59:23.534Z",
   "environment": {
     "platform": "darwin",
     "arch": "arm64",
     "nodeVersion": "v26.8.1"
   },
   "bootstrapMs": {
-    "pgliteBootMs": 751.1,
-    "temporalLocalServerBootMs": 364.85,
-    "temporalWorkflowBundleMs": 492.23
+    "pgliteBootMs": 748.86,
+    "temporalLocalServerBootMs": 2067.76,
+    "temporalWorkflowBundleMs": 489.02
   },
   "cold": {
     "tag": "cold",
-    "totalMs": 535.53,
-    "executeMs": 345.12,
-    "receiptMs": 0.32
+    "totalMs": 532.21,
+    "executeMs": 363.59,
+    "receiptMs": 0.33
   },
   "warm": [
     {
       "tag": "warm-1",
-      "totalMs": 434.36,
-      "executeMs": 311.78,
-      "receiptMs": 0.24
+      "totalMs": 493.47,
+      "executeMs": 366.3,
+      "receiptMs": 0.25
     },
     {
       "tag": "warm-2",
-      "totalMs": 431.24,
-      "executeMs": 306.27,
-      "receiptMs": 0.23
+      "totalMs": 442.79,
+      "executeMs": 317.68,
+      "receiptMs": 0.21
     }
   ],
   "warmSummary": {
     "samples": 2,
-    "minMs": 431.24,
-    "medianMs": 432.8,
-    "p95Ms": 434.36,
-    "maxMs": 434.36
+    "minMs": 442.79,
+    "medianMs": 468.13,
+    "p95Ms": 493.47,
+    "maxMs": 493.47
   },
   "pgliteVerified": true,
   "receiptsVerified": 3

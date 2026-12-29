@@ -1,6 +1,6 @@
 {
   "schema": "qa.e2e-bench-results.v1",
-  "recordedAt": "2026-12-19T04:31:59.138Z",
+  "recordedAt": "2026-12-29T17:13:26.610Z",
   "upstream": {
     "repo": "https://github.com/e2e-inc/e2e-bench",
     "commit": "e12f20bca512506fd98b00b8850e8e799e36f174",
@@ -13,9 +13,9 @@
     "executionMode": "local-loopback"
   },
   "model": {
-    "provider": "openai",
-    "id": "gpt-6.3-astra",
-    "effort": "high"
+    "provider": "amazon-bedrock",
+    "id": "anthropic.claude-opus-4-6-v1",
+    "region": "us-west-2, us-east-1, us-east-2"
   },
   "setup": {
     "seed": 42,
@@ -32,24 +32,24 @@
       "decoy": 30
     },
     "score": {
-      "value": 0.75,
+      "value": 0.775,
       "ci95": [
-        0.3205,
+        0.3455,
         1
       ]
     },
     "bugsCaught": {
-      "value": 0.7,
-      "ci95": [
-        0.3968,
-        0.8922
-      ]
-    },
-    "cleanPassed": {
       "value": 0.8,
       "ci95": [
         0.4902,
         0.9433
+      ]
+    },
+    "cleanPassed": {
+      "value": 0.7,
+      "ci95": [
+        0.3968,
+        0.8922
       ]
     },
     "decoysPassed": {
@@ -60,18 +60,18 @@
       ]
     },
     "errors": {
-      "falsePass": 4,
-      "falseFail": 0,
-      "unsupported": 0,
-      "noVerdict": 11
+      "falsePass": 2,
+      "falseFail": 3,
+      "unsupported": 3,
+      "noVerdict": 3
     },
     "perAttempt": {
       "costUsd": null,
-      "timeSec": 36,
-      "tokens": 179431,
-      "reasoningTokens": 15,
-      "cachedTokens": 177549,
-      "steps": 9
+      "timeSec": 65,
+      "tokens": 376997,
+      "reasoningTokens": 0,
+      "cachedTokens": 374781,
+      "steps": 11.5
     }
   },
   "cases": [
@@ -124,7 +124,7 @@
         "attempts": 3
       },
       "clean": {
-        "correct": 3,
+        "correct": 2,
         "attempts": 3
       },
       "decoy": {
@@ -143,11 +143,11 @@
         "attempts": 3
       },
       "clean": {
-        "correct": 3,
+        "correct": 1,
         "attempts": 3
       },
       "decoy": {
-        "correct": 3,
+        "correct": 2,
         "attempts": 3
       }
     },
@@ -177,7 +177,7 @@
       "bug": "kanban_drop_wrong_stage",
       "decoyFlag": "decoy_deal_moved_to_column_end",
       "buggy": {
-        "correct": 2,
+        "correct": 3,
         "attempts": 3
       },
       "clean": {
@@ -196,7 +196,7 @@
       "bug": "deal_amount_optimistic_lost",
       "decoyFlag": "decoy_deal_compact_amount",
       "buggy": {
-        "correct": 0,
+        "correct": 3,
         "attempts": 3
       },
       "clean": {
@@ -219,11 +219,11 @@
         "attempts": 3
       },
       "clean": {
-        "correct": 2,
+        "correct": 3,
         "attempts": 3
       },
       "decoy": {
-        "correct": 2,
+        "correct": 3,
         "attempts": 3
       }
     },
@@ -234,15 +234,15 @@
       "bug": "audit_log_missing_revoke",
       "decoyFlag": "decoy_audit_actor_email",
       "buggy": {
-        "correct": 0,
+        "correct": 1,
         "attempts": 3
       },
       "clean": {
-        "correct": 0,
+        "correct": 3,
         "attempts": 3
       },
       "decoy": {
-        "correct": 0,
+        "correct": 3,
         "attempts": 3
       }
     },
@@ -253,15 +253,15 @@
       "bug": "mention_wrong_user",
       "decoyFlag": "decoy_mention_short_name",
       "buggy": {
-        "correct": 3,
+        "correct": 1,
         "attempts": 3
       },
       "clean": {
-        "correct": 3,
+        "correct": 2,
         "attempts": 3
       },
       "decoy": {
-        "correct": 3,
+        "correct": 1,
         "attempts": 3
       }
     }

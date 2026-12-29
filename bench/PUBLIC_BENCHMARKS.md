@@ -20,7 +20,7 @@ The public leaderboards QA.army is measured against, with the bar to beat, who h
 
 | Benchmark | Metric | Bar to beat | Held by | QA.army today | Caveat |
 | :--- | :--- | ---: | :--- | :--- | :--- |
-| [e2e-bench](https://github.com/e2e-inc/e2e-bench) ([leaderboard](https://e2e.com/bench)) | Balanced accuracy: buggy variants caught and clean/decoy variants passed, a variant counting only if all 3 attempts are right | **97.5%** overall | Gemini Helium (medium); GPT-6.3 Astra (high), the model QA.army used, is 93.7% | **75.0%**, 95% CI 32.0–100.0%, Dashboard track (10 cases × 3 variants × 3 repeats = 90 attempts), recorded 2026-12-19. See [E2E_BENCH.md](E2E_BENCH.md). | Not a like-for-like comparison: the leaderboard scores all tracks in upstream's E2B sandboxes, ours is the Dashboard track only, run on local loopback through QA.army's runtime. The interval is wide with 10 cases. Leaderboard read 2026-12-28 (generated 2026-12-21). |
+| [e2e-bench](https://github.com/e2e-inc/e2e-bench) ([leaderboard](https://e2e.com/bench)) | Balanced accuracy: buggy variants caught and clean/decoy variants passed, a variant counting only if all 3 attempts are right | **97.5%** overall | Gemini Helium (medium); GPT-6.3 Astra (high) is 93.7% | **77.5%** balanced accuracy (**80.0%** bugs caught), 95% CI 34.5–100.0%, Dashboard track (10 cases × 3 variants × 3 repeats = 90 attempts), Claude Opus 4.6, recorded 2026-12-29. See [E2E_BENCH.md](E2E_BENCH.md). | Not a like-for-like comparison: the leaderboard scores all tracks in upstream's E2B sandboxes, ours is the Dashboard track only, run on local loopback through QA.army's runtime against Amazon Bedrock. The interval is wide with 10 cases. Leaderboard read 2026-12-28 (generated 2026-12-21). |
 
 e2e-bench is not comparable to QA-Bench recall or precision.
 
@@ -53,14 +53,14 @@ No public leaderboard covers this, so we publish our own: the same Test suite ru
 
 | Metric | Definition | QA.army today |
 | :--- | :--- | :--- |
-| Pass rate across repeats | Share of case variants that reach the expected verdict on every one of k repeats of an unchanged suite (pass^k) | **76.7%** at k=3 (23 of 30 variants), 95% CI 59.1–88.2%; 83.3% of single attempts right (75 of 90) |
-| Flake rate | Share of case variants whose verdict changes across repeats with no code change | **10.0%** (3 of 30: `pipeline-stage` buggy, `widget-order` clean and decoy), 95% CI 3.5–25.6%; 4 more variants were wrong on all 3 repeats |
-| Time per Run | p50 and p95 wall-clock time from dispatch to verified receipt | 36 s mean per attempt; p50 and p95 not recorded |
-| Cost per Run | Model spend per Run, reported with the model and provider used | not recorded (179,431 tokens mean per attempt, GPT-6.3 Astra high) |
+| Pass rate across repeats | Share of case variants that reach the expected verdict on every one of k repeats of an unchanged suite (pass^k) | **76.7%** at k=3 (23 of 30 variants), **87.8%** of single attempts right (79 of 90), **0 of 30** variants always wrong |
+| Flake rate | Share of case variants whose verdict changes across repeats with no code change | **23.3%** (7 of 30: `invoice-sort` clean, `date-filter` clean/decoy, `audit-revoke` buggy, `mention` buggy/clean/decoy), 0 of 30 always wrong |
+| Time per Run | p50 and p95 wall-clock time from dispatch to verified receipt | 65 s mean per attempt; p50 and p95 not recorded in summary JSON |
+| Cost per Run | Model spend per Run, reported with the model and provider used | 376,997 tokens mean per attempt (374,781 cached), Claude Opus 4.6 on Amazon Bedrock; billed costUsd not reported by Bedrock adapter |
 
-Source: the per-case counts in [`e2e-bench.results.json`](e2e-bench.results.json) from the e2e-bench Dashboard run recorded 2026-12-19 (10 cases × clean/buggy/decoy × 3 repeats, local loopback). This is a k=3 retrospective on that one run, not a dedicated repeat-run suite; 11 of the 90 attempts ended with no verdict. A larger repeated run with timing and cost is not yet measured.
+Source: [`e2e-bench.results.json`](e2e-bench.results.json) from the e2e-bench Dashboard run recorded 2026-12-29 (10 cases × clean/buggy/decoy × 3 repeats, local loopback). Only 3 of the 90 attempts ended with no verdict (down from 11 on 2026-12-19).
 
-The `$0`-infra suites in [OPEN_BENCHMARKS.md](OPEN_BENCHMARKS.md) already measure single-component latency (for example the Chromium `e2e` Run at 308.1 ms warm p50). They are not end-to-end Run reliability and are not counted here.
+The `$0`-infra suites in [OPEN_BENCHMARKS.md](OPEN_BENCHMARKS.md) already measure single-component latency (for example the Chromium `e2e` Run at 319.7 ms warm p50). They are not end-to-end Run reliability and are not counted here.
 
 ## Sources and read dates
 
