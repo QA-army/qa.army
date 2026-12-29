@@ -172,12 +172,31 @@ jobs:
             npm exec -- playwright install --with-deps --only-shell chromium
           fi
           command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+      - name: Restore Temporal CLI cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/tools
+          key: temporal-cli-1.6.0-linux-amd64-055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b
+      - name: First exploration on real Temporal and Chromium
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tools"
+          if [ ! -x "$RUNNER_TEMP/tools/temporal" ]; then
+            curl -fsSL https://github.com/temporalio/cli/releases/download/v1.6.0/temporal_cli_1.6.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/tools/temporal.tar.gz"
+            echo "055cc2d8cb91f91730448544fe2643a89fd5d9ebaae1d431811c62ccd9ca422b  $RUNNER_TEMP/tools/temporal.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/tools/temporal.tar.gz" -C "$RUNNER_TEMP/tools" temporal
+            rm -f "$RUNNER_TEMP/tools/temporal.tar.gz"
+          fi
+          npm run build:packages
+          PATH="$RUNNER_TEMP/tools:$PATH" npm run verify:first-run --workspace @qa-army/workflow
       - name: Workflow verification suites
         working-directory: candidate
         run: |
           set -euo pipefail
           npm run build:packages
           npm run verify:link-target-checks --workspace @qa-army/workflow
+          npm run verify:field-checks --workspace @qa-army/workflow
           npm run verify:unsettled-checks --workspace @qa-army/workflow
           npm run verify:provider-fallback --workspace @qa-army/workflow
           npm run verify:live-view-policy --workspace @qa-army/workflow

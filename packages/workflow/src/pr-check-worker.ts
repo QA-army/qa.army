@@ -28,7 +28,8 @@
 //   QA_ARMY_ODR_SPILLOVER_ENABLED  enable instant ODR cloud browser spillover when local slots are busy (default true)
 //   QA_ARMY_ODR_BROWSER_POOLS  optional JSON pool config (hyperbrowser, browserbase, steel, kernel)
 //   QA_ARMY_WORKFLOW_BUNDLE    a prebuilt workflow bundle (bundleWorkflowCode output); unset: bundled at start
-//   QAARMY_AGENT_MODEL, QAARMY_JUDGE_MODEL, QAARMY_FAST_MODEL, QAARMY_STEP_ROUTING, QAARMY_PROMPT_CACHING,
+//   QAARMY_AGENT_MODEL, QAARMY_AGENT_EFFORT, QAARMY_EXPLORE_EFFORT, QAARMY_BREAKER_FILE,
+//   QAARMY_JUDGE_MODEL, QAARMY_FAST_MODEL, QAARMY_STEP_ROUTING, QAARMY_PROMPT_CACHING,
 //   QAARMY_AGENT_REGION and the AWS default credential chain: the reference agent's Bedrock/Anthropic/Gemini
 //                              models (e2e/web/lib/agent.ts), read only by the e2e child
 //

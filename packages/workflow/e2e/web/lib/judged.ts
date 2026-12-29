@@ -22,7 +22,8 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from 'ai';
-import { WaitGate } from './wait-gate.ts';
+import { withoutPrivateValues } from './page-fields.ts';
+import { type Judgment, WaitGate } from './wait-gate.ts';
 
 export const JUDGED_DIR = 'judged';
 export const JUDGED_LEDGER = `${JUDGED_DIR}/ledger.jsonl`;
@@ -115,17 +116,35 @@ export function writeSettledCheck(outDir: string, check: Omit<SettledCheck, 'ver
   }
 }
 
+type Generated = Awaited<ReturnType<NonNullable<LanguageModelMiddleware['wrapGenerate']>>>;
+
+/** A judgment whose explanation quotes no private field: e2e puts it into its report, its errors and its logs. */
+async function withoutPrivate(answer: Generated): Promise<Generated> {
+  const content = await Promise.all(answer.content.map(async (part) => {
+    if (part.type !== 'text') return part;
+    let said: Partial<Judgment> | null;
+    try {
+      said = JSON.parse(part.text) as Partial<Judgment> | null;
+    } catch {
+      return part;
+    }
+    return typeof said?.explanation === 'string' ? { ...part, text: JSON.stringify({ ...said, explanation: await withoutPrivateValues(said.explanation) }) } : part;
+  }));
+  return { ...answer, content };
+}
+
 /** The middleware: each call's image is written before the call goes out, then the call runs as it was. */
 export function judgedFramesMiddleware(outDir: string, { now = Date.now }: { now?: () => number } = {}): LanguageModelMiddleware {
   return {
     wrapGenerate: async ({ doGenerate, params, model }) => {
       const format = params.responseFormat as { type?: string; name?: string } | undefined;
       const schema = format?.type === 'json' && typeof format.name === 'string' ? format.name : null;
-      const ask = (png?: Uint8Array) => {
+      const ask = async (png?: Uint8Array) => {
         const asked = png ? { ...params, prompt: withPicture(params.prompt, png) } : params;
         const image = judgedImage(asked);
         if (image) writeFrame(outDir, image, now(), schema);
-        return png ? model.doGenerate(asked) : doGenerate();
+        const answer = await (png ? model.doGenerate(asked) : doGenerate());
+        return schema === 'agent-judgment-2' ? await withoutPrivate(answer) : answer;
       };
       const gate = schema === 'agent-judgment-2' ? WaitGate.current() : undefined;
       return gate ? gate.through(ask, judgedImage(params)?.bytes ?? null, params.abortSignal) : ask();
