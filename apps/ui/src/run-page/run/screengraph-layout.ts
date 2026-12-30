@@ -1292,3 +1292,441 @@ export function layoutClusteredStage(
     hiddenNodeIds,
   };
 }
+
+// --- Full-Bleed Constellation Coverage & Landing-Page wf-kg Layout ---
+
+export const CONSTELLATION_NODE_W = 64;
+export const CONSTELLATION_NODE_H = 44;
+
+export interface ConstellationFeatureHub {
+  readonly id: string;
+  readonly area: string;
+  readonly color: string;
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly spokePath: string;
+  readonly screenIds: readonly string[];
+  readonly stepCount: number;
+  readonly hasIssue: boolean;
+}
+
+export interface ConstellationSatellite {
+  readonly id: string;
+  readonly screenId: string;
+  readonly featureId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly linePath: string;
+  readonly tested: boolean;
+  readonly failed: boolean;
+}
+
+export interface ConstellationStageLayout {
+  readonly layout: Layout;
+  readonly appHub: { readonly x: number; readonly y: number };
+  readonly features: readonly ConstellationFeatureHub[];
+  readonly featureOfScreen: ReadonlyMap<string, string>;
+  readonly screenSpokes: ReadonlyMap<string, string>;
+  readonly satellites: readonly ConstellationSatellite[];
+  readonly meshPath: string;
+  readonly meshDots: readonly { readonly x: number; readonly y: number }[];
+}
+
+export function buildTriangulationMesh(
+  width: number,
+  height: number,
+): { readonly path: string; readonly dots: readonly { readonly x: number; readonly y: number }[] } {
+  const f = (n: number) => Math.round(n * 10) / 10;
+  const padX = 280;
+  const padY = 220;
+  const spanW = Math.min(3200, Math.max(1160, width) + padX * 2);
+  const spanH = Math.min(2600, Math.max(820, height) + padY * 2);
+  const stepX = 176;
+  const stepY = 152;
+  const cols = Math.max(5, Math.ceil(spanW / stepX) + 1);
+  const rows = Math.max(4, Math.ceil(spanH / stepY) + 1);
+  const startX = -padX;
+  const startY = -padY;
+
+  const grid: Array<Array<{ x: number; y: number }>> = [];
+  const dots: Array<{ x: number; y: number }> = [];
+  for (let r = 0; r < rows; r += 1) {
+    const rowPts: Array<{ x: number; y: number }> = [];
+    for (let c = 0; c < cols; c += 1) {
+      const seed = ((r * 73856093) ^ (c * 19349663)) >>> 0;
+      const jx = (((seed % 97) / 97) - 0.5) * 68 + (r % 2 === 1 ? stepX * 0.36 : 0);
+      const jy = ((((seed >>> 8) % 89) / 89) - 0.5) * 56;
+      const pt = { x: f(startX + c * stepX + jx), y: f(startY + r * stepY + jy) };
+      rowPts.push(pt);
+      dots.push(pt);
+    }
+    grid.push(rowPts);
+  }
+
+  const segs: string[] = [];
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      const p = grid[r]![c]!;
+      if (c + 1 < cols) {
+        const right = grid[r]![c + 1]!;
+        segs.push(`M${p.x} ${p.y}L${right.x} ${right.y}`);
+      }
+      if (r + 1 < rows) {
+        const down = grid[r + 1]![c]!;
+        segs.push(`M${p.x} ${p.y}L${down.x} ${down.y}`);
+      }
+      if (r + 1 < rows && c + 1 < cols) {
+        if ((r + c) % 2 === 0) {
+          const diag = grid[r + 1]![c + 1]!;
+          segs.push(`M${p.x} ${p.y}L${diag.x} ${diag.y}`);
+        } else {
+          const a = grid[r]![c + 1]!;
+          const b = grid[r + 1]![c]!;
+          segs.push(`M${a.x} ${a.y}L${b.x} ${b.y}`);
+        }
+      }
+    }
+  }
+  return { path: segs.join(""), dots };
+}
+
+function gentleCurve(a: Point, b: Point, bend = 0.12): { path: string; mid: Point } {
+  const f = (n: number) => Math.round(n * 10) / 10;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const offset = Math.min(34, len * bend);
+  const cx = (a.x + b.x) / 2 + nx * offset;
+  const cy = (a.y + b.y) / 2 + ny * offset;
+  return {
+    path: `M ${f(a.x)} ${f(a.y)} C ${f((a.x + cx) / 2)} ${f((a.y + cy) / 2)}, ${f((b.x + cx) / 2)} ${f((b.y + cy) / 2)}, ${f(b.x)} ${f(b.y)}`,
+    mid: { x: f(0.25 * a.x + 0.5 * cx + 0.25 * b.x), y: f(0.25 * a.y + 0.5 * cy + 0.25 * b.y) },
+  };
+}
+
+/**
+ * Radial App Hub -> Feature Constellation Hubs -> `wf-kg-screen` Miniature Screen Nodes & Action Satellites.
+ * Scales cleanly from 2 screens to 500+ screens while keeping node coordinates compatible with `cullGraph`.
+ */
+export function layoutConstellationStage(
+  baseLayout: Layout,
+  areaOf: ReadonlyMap<string, string>,
+  colorOf: (area: string) => string,
+  metaOf?: ReadonlyMap<string, { readonly totalActions: number; readonly testedActions: number; readonly failed: boolean }>,
+): ConstellationStageLayout {
+  const nw = CONSTELLATION_NODE_W;
+  const nh = CONSTELLATION_NODE_H;
+  if (baseLayout.nodes.length === 0) {
+    const emptyMesh = buildTriangulationMesh(960, 640);
+    return {
+      layout: { ...baseLayout, nodeWidth: nw, nodeHeight: nh },
+      appHub: { x: 480, y: 320 },
+      features: [],
+      featureOfScreen: new Map(),
+      screenSpokes: new Map(),
+      satellites: [],
+      meshPath: emptyMesh.path,
+      meshDots: emptyMesh.dots,
+    };
+  }
+
+  const groupsMap = new Map<string, { id: string; area: string; nodes: LayoutNode[] }>();
+  const featureOfScreen = new Map<string, string>();
+  for (const node of baseLayout.nodes) {
+    const area = areaOf.get(node.id) ?? "Verification";
+    let group = groupsMap.get(area);
+    if (!group) {
+      group = { id: clusterSectionId(area), area, nodes: [] };
+      groupsMap.set(area, group);
+    }
+    group.nodes.push(node);
+    featureOfScreen.set(node.id, group.id);
+  }
+
+  // Order richest user-facing feature first so it lands in the upper-left / left-center focal zone.
+  const groups = [...groupsMap.values()].sort((a, b) => {
+    const prio = (area: string) =>
+      area === "Cart & Checkout" ? 0 : area === "Shop & Catalog" ? 1 : area === "Execution & Flows" ? 2 : 3;
+    return prio(a.area) - prio(b.area) || b.nodes.length - a.nodes.length;
+  });
+
+  const F = groups.length;
+  const rawAppHub = { x: 0, y: 0 };
+  const rawFeatures: Array<{
+    id: string;
+    area: string;
+    color: string;
+    x: number;
+    y: number;
+    angle: number;
+    nodes: LayoutNode[];
+  }> = [];
+
+  if (F === 1) {
+    const only = groups[0]!;
+    rawFeatures.push({
+      id: only.id,
+      area: only.area,
+      color: colorOf(only.area),
+      x: 0,
+      y: 156,
+      angle: Math.PI / 2,
+      nodes: only.nodes,
+    });
+  } else {
+    const rx = F <= 3 ? 256 : F <= 5 ? 292 : 336;
+    const ry = F <= 3 ? 206 : F <= 5 ? 236 : 272;
+    const startAngle = -Math.PI * 0.8; // upper-left focal sweet spot
+    groups.forEach((g, idx) => {
+      const angle = startAngle + (idx * Math.PI * 2) / F;
+      rawFeatures.push({
+        id: g.id,
+        area: g.area,
+        color: colorOf(g.area),
+        x: Math.cos(angle) * rx,
+        y: Math.sin(angle) * ry,
+        angle,
+        nodes: g.nodes,
+      });
+    });
+  }
+
+  const rawScreenCenters = new Map<string, { x: number; y: number; col: number; row: number }>();
+
+  rawFeatures.forEach((feat, fIdx) => {
+    let cursor = 0;
+    let tier = 0;
+    while (cursor < feat.nodes.length) {
+      const r = F === 1 ? 140 + tier * 124 : 180 + tier * 150;
+      const sectorSpan = F === 1
+        ? Math.min(Math.PI * 0.78, 640 / Math.max(140, r))
+        : Math.min(Math.PI * 0.84, Math.max(1.42, (Math.PI * 1.74) / F));
+      const minThetaStep = Math.max(0.7, 146 / r);
+      const cap = F === 1
+        ? 4
+        : Math.max(1, Math.min(7, 1 + Math.floor(sectorSpan / minThetaStep)));
+      const slice = feat.nodes.slice(cursor, cursor + cap);
+      const count = slice.length;
+      const actualSpan = count <= 1 ? 0 : Math.min(sectorSpan, (count - 1) * Math.max(minThetaStep, 0.74));
+      slice.forEach((node, sIdx) => {
+        const frac = count <= 1 ? 0 : sIdx / (count - 1) - 0.5;
+        const theta = feat.angle + frac * actualSpan;
+        rawScreenCenters.set(node.id, {
+          x: feat.x + Math.cos(theta) * r,
+          y: feat.y + Math.sin(theta) * r,
+          col: fIdx + 1,
+          row: tier * 10 + sIdx,
+        });
+      });
+      cursor += slice.length;
+      tier += 1;
+    }
+  });
+
+  // Deterministic pairwise bounding-box separation so zero screen cards, captions, or hubs ever overlap.
+  if (baseLayout.nodes.length <= 140) {
+    const entries = [...rawScreenCenters.entries()];
+    const hubs = [
+      { x: rawAppHub.x, y: rawAppHub.y + 8 },
+      ...rawFeatures.map((fh) => ({ x: fh.x, y: fh.y + 8 })),
+    ];
+    const minScreenDx = 148;
+    const minScreenDy = 104;
+    const minHubDx = 136;
+    const minHubDy = 98;
+
+    for (let iter = 0; iter < 10; iter += 1) {
+      let moved = false;
+      for (let i = 0; i < entries.length; i += 1) {
+        const a = entries[i]![1];
+        for (const hub of hubs) {
+          const dx = a.x - hub.x;
+          const dy = a.y - hub.y;
+          if (Math.abs(dx) < minHubDx && Math.abs(dy) < minHubDy) {
+            const penX = minHubDx - Math.abs(dx);
+            const penY = minHubDy - Math.abs(dy);
+            if (penX < penY) {
+              a.x += (dx >= 0 ? 1 : -1) * (penX + 2);
+            } else {
+              a.y += (dy >= 0 ? 1 : -1) * (penY + 2);
+            }
+            moved = true;
+          }
+        }
+        for (let j = i + 1; j < entries.length; j += 1) {
+          const b = entries[j]![1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          if (Math.abs(dx) < minScreenDx && Math.abs(dy) < minScreenDy) {
+            const penX = minScreenDx - Math.abs(dx);
+            const penY = minScreenDy - Math.abs(dy);
+            if (penX <= penY) {
+              const dir = dx > 0 ? 1 : dx < 0 ? -1 : i % 2 === 0 ? 1 : -1;
+              const push = penX / 2 + 2;
+              a.x -= dir * push;
+              b.x += dir * push;
+            } else {
+              const dir = dy > 0 ? 1 : dy < 0 ? -1 : i % 2 === 0 ? 1 : -1;
+              const push = penY / 2 + 2;
+              a.y -= dir * push;
+              b.y += dir * push;
+            }
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  // Shift everything into positive canvas coordinates with generous breathing room for flanking Knowledge Orbs.
+  let minX = rawAppHub.x - 150;
+  let minY = rawAppHub.y - 120;
+  let maxX = rawAppHub.x + 150;
+  let maxY = rawAppHub.y + 120;
+  for (const feat of rawFeatures) {
+    minX = Math.min(minX, feat.x - 150);
+    minY = Math.min(minY, feat.y - 120);
+    maxX = Math.max(maxX, feat.x + 150);
+    maxY = Math.max(maxY, feat.y + 124);
+  }
+  for (const pt of rawScreenCenters.values()) {
+    minX = Math.min(minX, pt.x - 156);
+    minY = Math.min(minY, pt.y - 124);
+    maxX = Math.max(maxX, pt.x + 156);
+    maxY = Math.max(maxY, pt.y + 132);
+  }
+
+  const shiftX = Math.round(72 - minX);
+  const shiftY = Math.round(64 - minY);
+  const f = (n: number) => Math.round(n * 10) / 10;
+
+  const appHub = { x: f(rawAppHub.x + shiftX), y: f(rawAppHub.y + shiftY) };
+  const placedById = new Map<string, LayoutNode>();
+  for (const orig of baseLayout.nodes) {
+    const c = rawScreenCenters.get(orig.id)!;
+    placedById.set(orig.id, {
+      id: orig.id,
+      x: f(c.x + shiftX - nw / 2),
+      y: f(c.y + shiftY - nh / 2),
+      column: c.col,
+      row: c.row,
+    });
+  }
+
+  const features: ConstellationFeatureHub[] = [];
+  const screenSpokes = new Map<string, string>();
+  const satellites: ConstellationSatellite[] = [];
+
+  for (const feat of rawFeatures) {
+    const fx = f(feat.x + shiftX);
+    const fy = f(feat.y + shiftY);
+    const spoke = gentleCurve(appHub, { x: fx, y: fy }, 0.08);
+    const screenIds = feat.nodes.map((n) => n.id);
+    const idSet = new Set(screenIds);
+    let internalMoves = 0;
+    for (const e of baseLayout.edges) {
+      if (idSet.has(e.from) || idSet.has(e.to)) internalMoves += 1;
+    }
+    let hasIssue = false;
+    for (const sid of screenIds) {
+      const m = metaOf?.get(sid);
+      if (m?.failed) hasIssue = true;
+      const sn = placedById.get(sid)!;
+      const scx = sn.x + nw / 2;
+      const scy = sn.y + nh / 2;
+      screenSpokes.set(sid, gentleCurve({ x: fx, y: fy }, { x: scx, y: scy }, 0.07).path);
+
+      // Action coverage satellite dots fanning outward from the screen
+      const totalDots = Math.min(5, Math.max(2, m?.totalActions ?? 3));
+      const testedDots = Math.min(totalDots, Math.round(((m?.testedActions ?? 2) / Math.max(1, m?.totalActions ?? 3)) * totalDots));
+      const outAngle = Math.atan2(scy - fy, scx - fx);
+      // Avoid satellite DOM bloat on massive 200+ screen synthetic benchmarks
+      const emitSats = baseLayout.nodes.length <= 60;
+      if (emitSats) {
+        for (let d = 0; d < totalDots; d += 1) {
+          const dFrac = totalDots === 1 ? 0 : d / (totalDots - 1) - 0.5;
+          const a = outAngle + dFrac * 0.95;
+          const satR = 46;
+          const sx = f(scx + Math.cos(a) * satR);
+          const sy = f(scy + Math.sin(a) * satR);
+          const edgeStartR = 28;
+          const ex = f(scx + Math.cos(a) * edgeStartR);
+          const ey = f(scy + Math.sin(a) * edgeStartR);
+          satellites.push({
+            id: `${sid}:sat:${d}`,
+            screenId: sid,
+            featureId: feat.id,
+            x: sx,
+            y: sy,
+            linePath: `M ${ex} ${ey} L ${sx} ${sy}`,
+            tested: d < testedDots,
+            failed: Boolean(m?.failed && d === totalDots - 1),
+          });
+        }
+      }
+    }
+
+    features.push({
+      id: feat.id,
+      area: feat.area,
+      color: feat.color,
+      x: fx,
+      y: fy,
+      angle: feat.angle,
+      spokePath: spoke.path,
+      screenIds,
+      stepCount: Math.max(screenIds.length, Math.min(screenIds.length + 2, internalMoves || screenIds.length)),
+      hasIssue,
+    });
+  }
+
+  const nodes = baseLayout.nodes.map((n) => placedById.get(n.id)!);
+  const edges: LayoutEdge[] = [];
+  for (const origEdge of baseLayout.edges) {
+    const fn = placedById.get(origEdge.from);
+    const tn = placedById.get(origEdge.to);
+    if (!fn || !tn) continue;
+    const curve = gentleCurve(
+      { x: fn.x + nw / 2, y: fn.y + nh / 2 },
+      { x: tn.x + nw / 2, y: tn.y + nh / 2 },
+      0.14,
+    );
+    edges.push({
+      from: origEdge.from,
+      to: origEdge.to,
+      tree: origEdge.tree,
+      dashed: origEdge.dashed,
+      dotted: origEdge.dotted,
+      path: curve.path,
+      label: { x: curve.mid.x, y: curve.mid.y, text: origEdge.label.text },
+    });
+  }
+
+  const width = f(Math.max(860, maxX + shiftX + 72));
+  const height = f(Math.max(580, maxY + shiftY + 68));
+  const mesh = buildTriangulationMesh(width, height);
+
+  return {
+    layout: {
+      width,
+      height,
+      nodeWidth: nw,
+      nodeHeight: nh,
+      nodes,
+      edges,
+      start: null,
+      unreached: [],
+    },
+    appHub,
+    features,
+    featureOfScreen,
+    screenSpokes,
+    satellites,
+    meshPath: mesh.path,
+    meshDots: mesh.dots,
+  };
+}

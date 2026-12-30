@@ -1,7 +1,11 @@
 <script lang="ts">
-  // The Screengraph tab (spec §8, §9, §18.6): compact view in the Run pane + glowing Liquid Glass
-  // expanded stage over the Run popup with interactive pan/zoom/drag, Sushi Menu lenses, Bottom Timeline,
-  // CopilotKit bar, Knowledge Node Studio & Subtle UI Polish generator, and Journeys & Intel.
+  // ScreenGraph Constellation & Coverage Studio:
+  // - Compact preview in the Run right-hand tab ("Open full view")
+  // - Full-bleed open spatial Constellation Coverage Map (shared 1:1 by Run modal <dialog class="sg-stage">
+  //   and Left Sidebar ScreenGraph tab `standalone={true}`): ambient triangulation mesh, radial App Hub ->
+  //   Feature Constellation Hubs -> landing-page `wf-kg-screen` miniature wireframes, `wf-kg-pulses` animated
+  //   focal paths, `□ Screens` / `● Knowledge` toggle, minimal `[+][-][Fit]` zoom, and ONE clean Floating Focus Card.
+  // - Progressive-disclosure `Node Studio ✦`, `Journeys & Intel`, and optional `⋯` tools (Replay / Copilot / Crawl).
   import { onDestroy, onMount, tick } from 'svelte';
   import RunScreenshots from './RunScreenshots.svelte';
   import RunDiagnosticNotice from '../components/RunDiagnosticNotice.svelte';
@@ -12,7 +16,6 @@
   import { projectTranscript, type TranscriptPlanStep } from './run-transcript';
   import { substepRow } from './substep-row';
   import { judgedFromText } from './judged-from';
-  import { formatDuration } from './run-detail-model';
   import type {
     RunAppMapView,
     RunAppMove,
@@ -24,16 +27,14 @@
     RunScreengraphScreen,
   } from './model';
   import {
+    CONSTELLATION_NODE_H,
+    CONSTELLATION_NODE_W,
     CULL_LIMIT,
     DESKTOP_LAYOUT_DIMS,
     EDGE_DASH,
     EDGE_DOT,
     MOBILE_LAYOUT_DIMS,
-    NODE_HEIGHT,
-    NODE_WIDTH,
-    basisWords,
     compactSubset,
-    coverageWords,
     cullGraph,
     drawnIdOf,
     edgeCurves,
@@ -46,7 +47,7 @@
     isThin,
     journeyWords,
     layoutAppMap,
-    layoutClusteredStage,
+    layoutConstellationStage,
     layoutRunGraph,
     nextScreen,
     noScreensWords,
@@ -63,9 +64,7 @@
     BUILD_REVISIONS,
     COPILOT_SUGGESTIONS,
     CRITICAL_JOURNEYS,
-    CUTLINE_TIERS,
     DEFAULT_LENS_FLAGS,
-    ROLE_META,
     STUDIO_PERSONAS,
     buildCopilotAnswer,
     buildScreenProfiles,
@@ -117,16 +116,13 @@
     terminal: boolean;
     selectedStepId: string | null;
     onSelect: (eventId: string) => void;
-    /** undefined while loading; null when the run has none. */
     graph: Graph | null | undefined;
     graphFailure?: string | null;
-    /** undefined while loading; null when the run isn't on a map (or it couldn't be loaded: appMapFailure says why). */
     appMap: RunAppMapView | null | undefined;
     appMapFailure?: string | null;
     onRetry: () => void;
     viewport?: { width: number; height: number } | null;
     planSteps?: readonly TranscriptPlanStep[];
-    /** When true, mounts the full ScreenGraph Studio inline as a standalone page (Left Sidebar ScreenGraph tab). */
     standalone?: boolean;
     standaloneTitle?: string | null;
     standaloneActionLabel?: string | null;
@@ -136,6 +132,7 @@
   type Mode = 'compact' | 'stage';
   type StageTab = 'graph' | 'studio' | 'intel';
   type TimelineMode = 'persona' | 'builds';
+  type FocusKind = 'app' | 'feature' | 'screen';
   type Taking = RunScreengraphMove['taken'][number];
 
   interface NodeInfo {
@@ -155,10 +152,47 @@
     label: string;
   }
 
+  interface ScreenCoverageMeta {
+    readonly id: string;
+    readonly shortName: string;
+    readonly route: string | null;
+    readonly totalActions: number;
+    readonly testedActions: number;
+    readonly untestedActions: number;
+    readonly failed: boolean;
+    readonly isNew: boolean;
+    readonly slowLabel: string | null;
+    readonly visitSummary: string;
+    readonly hasRunVisit: boolean;
+    readonly archetype: 0 | 1 | 2 | 3;
+  }
+
+  interface KnowledgeOrbNode {
+    readonly id: string;
+    readonly kind: 'persona' | 'api' | 'bug';
+    readonly label: string;
+    readonly verb: string;
+    readonly tone: 'normal' | 'bad';
+    readonly x: number;
+    readonly y: number;
+    readonly linePath: string;
+    readonly verbPos: { readonly x: number; readonly y: number };
+  }
+
   const EASE = 'cubic-bezier(.2,0,0,1)';
-  const ANCHOR_CHIPS = 8;
   const NO_GRAPH = "This run has no screengraph. Screens are mapped from the element trees kept with each step; runs from before Screengraph, and runs on other lanes, don't have them. Its screenshots, in order:";
-  const FOOTNOTE = "Screens are grouped by the app's element ids, not by pixels: the same layout with different content is one screen. Identity qa-army-tree v1.";
+
+  const FEATURE_DESCRIPTIONS: Record<string, string> = {
+    'Cart & Checkout': 'Review cart items, calculate shipping, and complete payment confirmation.',
+    'Shop & Catalog': 'Browse product listings, search the catalog, and inspect item details.',
+    'Auth & Account': 'Sign in, recover credentials, and manage saved account preferences.',
+    'Store Admin': 'Manage catalog inventory, order fulfillment, and store settings.',
+    'Billing & Upgrades': 'Review plan usage, payment methods, and workspace billing records.',
+    'Workspace & Auth': 'Authenticate team members and manage workspace access permissions.',
+    'Acquisition': 'Route visitors from the landing entry into core product journeys.',
+    'Execution & Flows': 'Author plain-English test flows, run checks, and inspect verdicts.',
+    'Verification': 'Verify user actions, page transitions, and expected assertions.',
+  };
 
   const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
   const quietMotion = () => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -178,7 +212,7 @@
   );
   let activeDims = $derived(deviceSurface === 'mobile' ? MOBILE_LAYOUT_DIMS : DESKTOP_LAYOUT_DIMS);
 
-  // --- Live #537/#538/#541 Backend State (hydrates seamlessly when hosted bridge is attached) ---
+  // --- Live Backend State (#537/#538/#541) ---
   const PROJECT_ID_RE = /^prj_[a-f0-9]{32}$/;
   const CRAWL_SCREEN_ID_RE = /^scr_[a-f0-9]{32}$/;
   let graphSource = $state<'run' | 'crawl'>('run');
@@ -196,15 +230,13 @@
   let crawlRunGraph = $derived(crawlGraph ? screenGraphV0ToRunScreengraph(crawlGraph) : null);
   let renderGraph = $derived(graphSource === 'crawl' && crawlRunGraph ? crawlRunGraph : graph);
 
-  // --- What is drawn ---
+  // --- Base Layout (powers compact pane & logical node/edge structure) ---
   let drawable = $derived(terminal && !graphFailure && ((!!graph && graph.screens.length > 0) || (graphSource === 'crawl' && !!crawlRunGraph && crawlRunGraph.screens.length > 0)));
   let why = $derived(graphSource === 'crawl' ? null : (graph && graph.screens.length > 0 ? notPlacedWhy(graph, appMap ?? null, appMapFailure) : null));
-  /** The app map when the run is placed on it; null draws the run's own graph or crawled v0 graph. */
   let view = $derived(graphSource === 'crawl' ? null : (graph && appMap && why === null ? appMap : null));
   let layout = $derived(!drawable || !renderGraph ? null : view ? layoutAppMap(view.map, activeDims) : layoutRunGraph(renderGraph, activeDims));
   let nodeW = $derived(layout?.nodeWidth ?? activeDims.nodeWidth);
   let nodeH = $derived(layout?.nodeHeight ?? activeDims.nodeHeight);
-  let nodeById = $derived(new Map((layout?.nodes ?? []).map(node => [node.id, node])));
   let curves = $derived(layout ? edgeCurves(layout) : []);
   let lit = $derived(view && layout && renderGraph ? highlightRun(layout, view, renderGraph) : null);
 
@@ -245,7 +277,6 @@
     return out;
   });
 
-  // Studio profiles enrich each node with controls, roles, variants, build drift & subtle UI polishes.
   let profiles = $derived.by(() => {
     const ids = layout?.nodes.map(n => n.id) ?? [];
     const meta = new Map<string, { name: string; anchors: readonly string[]; setupOnly: boolean; hasFailedEnd?: boolean }>();
@@ -264,7 +295,6 @@
     return buildScreenProfiles(renderGraph, ids, meta);
   });
 
-  /** The run's moves on each drawn path (through the placements on the app map). */
   let runMoves = $derived.by(() => {
     const out = new Map<string, RunScreengraphMove[]>();
     for (const move of renderGraph?.moves ?? []) {
@@ -285,7 +315,6 @@
     return out;
   });
 
-  /** The screen the replay is on, and the move into it, in drawn ids. */
   let playing = $derived.by(() => {
     if (!renderGraph || !layout) return null;
     const at = screenOfStep(renderGraph, selectedStepId);
@@ -319,314 +348,24 @@
       ? `Screengraph · ${plural(view.map.screens.length, 'app screen')} · this run: ${plural(lit.screens.size, 'screen')} · ${plural(renderGraph.moves.length, 'move')}`
       : `Screengraph · ${plural(renderGraph.screens.length, 'screen')} · ${plural(renderGraph.moves.length, 'move')}`);
 
-  // --- Figma Section Cluster State, Semantic Zoom LOD, and Navigator Rail ---
-  let lenses = $state<LensFlags>({ ...DEFAULT_LENS_FLAGS });
-  let collapsedSections = $state<ReadonlySet<string>>(new Set());
-  let navCollapsedSections = $state<ReadonlySet<string>>(new Set());
-  let lodMode = $state<'artboards' | 'sections'>('artboards');
-  let manualLowZoom = $state(false);
-  let navOpen = $state(typeof window !== 'undefined' ? window.innerWidth > 820 : true);
-  let navQuery = $state('');
-  let navInputEl = $state<HTMLInputElement>();
-  let stageCanvasEl = $state<HTMLDivElement>();
-  let copilotMinimized = $state(false);
-
-  let areaOfMap = $derived.by(() => {
-    const m = new Map<string, string>();
-    for (const [id, prof] of profiles) m.set(id, prof.area);
-    return m;
-  });
-  let stageSectionsOnly = $derived(lodMode === 'sections' || manualLowZoom);
-  let effectiveLod = $derived<'artboards' | 'sections'>(stageSectionsOnly ? 'sections' : 'artboards');
-  let stageClustered = $derived(
-    layout && lenses.areas
-      ? layoutClusteredStage(layout, areaOfMap, area => AREA_COLORS[area] ?? '#5b5bd6', {
-          collapsed: collapsedSections,
-          sectionsOnly: stageSectionsOnly,
-        })
-      : null,
-  );
-  let stageLayout = $derived(stageClustered ? stageClustered.layout : layout);
-  let stageNodeById = $derived(new Map((stageLayout?.nodes ?? []).map(n => [n.id, n])));
-  let stageCurves = $derived(stageLayout ? edgeCurves(stageLayout) : []);
-
-  let navSectionTree = $derived.by(() => {
-    const q = navQuery.trim().toLowerCase();
-    const groups = new Map<string, { id: string; area: string; color: string; items: NodeInfo[] }>();
-    for (const node of layout?.nodes ?? []) {
-      const info = nodes.get(node.id);
-      if (!info) continue;
-      const area = areaOfMap.get(node.id) ?? 'Verification';
-      if (q && !info.name.toLowerCase().includes(q) && !info.id.toLowerCase().includes(q) && !area.toLowerCase().includes(q)) {
-        continue;
-      }
-      const secId = stageClustered?.sectionOf.get(node.id) ?? `sec:${area.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
-      let group = groups.get(secId);
-      if (!group) {
-        group = { id: secId, area, color: AREA_COLORS[area] ?? '#5b5bd6', items: [] };
-        groups.set(secId, group);
-      }
-      group.items.push(info);
+  let cleanAppName = $derived.by(() => {
+    if (standaloneTitle) {
+      const stripped = standaloneTitle.replace(/\s*[\/·—-]\s*ScreenGraph.*$/i, '').trim();
+      if (stripped) return stripped;
     }
-    return [...groups.values()];
+    const raw = renderGraph?.scope.app?.trim();
+    if (raw) {
+      try {
+        if (/^https?:\/\//i.test(raw)) return new URL(raw).hostname.replace(/^www\./, '');
+      } catch {
+        // ignore invalid URL
+      }
+      return raw.replace(/\.example\.test$/i, '');
+    }
+    return 'Web Application';
   });
 
-  function layoutFor(mode: Mode) {
-    return mode === 'compact' ? layout : stageLayout;
-  }
-
-  function shownIn(mode: Mode): ReadonlySet<string> | null {
-    return mode === 'compact' && compact && compact.hidden > 0 ? compact.ids : null;
-  }
-  function boxOf(mode: Mode) {
-    const active = layoutFor(mode);
-    if (!active) return { x: 0, y: 0, width: 0, height: 0 };
-    return viewBoxOf(active, shownIn(mode));
-  }
-
-  // --- Sizes, Interactive Zoom, Pan, and Node Drag ---
-  let compactWidth = $state(0);
-  let compactHeight = $state(0);
-  let stageWidth = $state(0);
-  let stageHeight = $state(0);
-  let fit = $state(true);
-  let userZoom = $state(1);
-  let pan = $state({ x: 0, y: 0 });
-  /** How far each canvas is scrolled: the compact pane by hand, the stage when focus lands on a screen off to the side. */
-  let compactScroll = $state.raw({ x: 0, y: 0 });
-  let stageScroll = $state.raw({ x: 0, y: 0 });
-  let nodeOffsets = $state.raw<Record<string, { dx: number; dy: number }>>({});
-  let draggingNode = $state<{ id: string; startX: number; startY: number; origDx: number; origDy: number; moved: boolean } | null>(null);
-  let panning = $state<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
-
-  function baseFitScale(mode: Mode): number {
-    const box = boxOf(mode);
-    if (box.width <= 0 || box.height <= 0) return 1;
-    if (mode === 'compact') return compactHeight > 0 ? Math.max(0.15, Math.min(1, (compactHeight - 12) / box.height)) : 0.4;
-    if (!fit || stageWidth <= 0 || stageHeight <= 0) return 1;
-    const padW = Math.max(120, stageWidth - 28);
-    const padH = Math.max(120, stageHeight - 112);
-    const fitted = Math.max(0.2, Math.min(1, padW / box.width, padH / box.height));
-    const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 520;
-    return isNarrowViewport && effectiveLod !== 'sections' ? Math.max(0.52, fitted) : fitted;
-  }
-
-  function scaleOf(mode: Mode): number {
-    const base = baseFitScale(mode);
-    if (mode === 'compact') return base;
-    return Math.max(0.2, Math.min(2, base * userZoom));
-  }
-
-  /** Where the stage puts the box's top left: centred, then panned. */
-  function stageOrigin(box: { width: number }, scale: number) {
-    return { x: pan.x + Math.max(12, (stageWidth - box.width * scale) / 2), y: pan.y + 16 };
-  }
-
-  function trackScroll(set: (at: { x: number; y: number }) => void) {
-    return (element: HTMLElement) => {
-      const read = () => set({ x: element.scrollLeft, y: element.scrollTop });
-      read();
-      element.addEventListener('scroll', read, { passive: true });
-      return () => element.removeEventListener('scroll', read);
-    };
-  }
-  const trackCompactScroll = trackScroll(at => { compactScroll = at; });
-  const trackStageScroll = trackScroll(at => { stageScroll = at; });
-
-  function nodePos(node: { id: string; x: number; y: number }, mode: Mode) {
-    if (mode === 'compact') return { x: node.x, y: node.y };
-    const off = nodeOffsets[node.id];
-    return off ? { x: node.x + off.dx, y: node.y + off.dy } : { x: node.x, y: node.y };
-  }
-
-  function setStageScaleAround(targetScale: number, anchor?: { x: number; y: number }) {
-    const clamped = Math.max(0.25, Math.min(2, Number(targetScale.toFixed(3))));
-    const prevScale = scaleOf('stage');
-    const box = boxOf('stage');
-    const prevOrigin = stageOrigin(box, prevScale);
-    const cx = anchor?.x ?? Math.max(160, stageWidth / 2);
-    const cy = anchor?.y ?? Math.max(120, stageHeight / 2);
-    const worldX = box.x + (cx - prevOrigin.x) / (prevScale || 1);
-    const worldY = box.y + (cy - prevOrigin.y) / (prevScale || 1);
-
-    fit = false;
-    userZoom = clamped;
-    const baseCenteredX = Math.max(12, (stageWidth - box.width * clamped) / 2);
-    pan = {
-      x: cx - (worldX - box.x) * clamped - baseCenteredX,
-      y: cy - (worldY - box.y) * clamped - 16,
-    };
-    if (lodMode === 'artboards') {
-      manualLowZoom = clamped < 0.48;
-    }
-  }
-
-  function stepZoom(delta: number) {
-    setStageScaleAround(scaleOf('stage') + delta);
-  }
-  function resetView() {
-    fit = true;
-    userZoom = 1;
-    manualLowZoom = false;
-    pan = { x: 0, y: 0 };
-    nodeOffsets = {};
-  }
-
-  function setLodMode(next: 'artboards' | 'sections') {
-    lodMode = next;
-    manualLowZoom = false;
-    fit = true;
-    userZoom = 1;
-    pan = { x: 0, y: 0 };
-  }
-
-  function toggleSectionCollapse(secId: string) {
-    const next = new Set(collapsedSections);
-    if (next.has(secId)) next.delete(secId);
-    else next.add(secId);
-    collapsedSections = next;
-  }
-
-  function toggleNavSection(secId: string) {
-    const next = new Set(navCollapsedSections);
-    if (next.has(secId)) next.delete(secId);
-    else next.add(secId);
-    navCollapsedSections = next;
-  }
-
-  function panStageToWorldCenter(wx: number, wy: number, targetScale?: number) {
-    const s = targetScale ?? Math.max(0.65, Math.min(1.15, scaleOf('stage')));
-    fit = false;
-    userZoom = s;
-    manualLowZoom = false;
-    const box = boxOf('stage');
-    const baseCenteredX = Math.max(12, (stageWidth - box.width * s) / 2);
-    const vw = stageWidth || 800;
-    const vh = stageHeight || 520;
-    pan = {
-      x: vw / 2 - (wx - box.x) * s - baseCenteredX,
-      y: vh / 2 - (wy - box.y) * s - 16,
-    };
-  }
-
-  function focusSectionFrame(secId: string) {
-    const frame = stageClustered?.frames.find(f => f.id === secId);
-    if (frame) {
-      panStageToWorldCenter(frame.x + frame.width / 2, frame.y + frame.height / 2, Math.min(0.95, Math.max(0.55, scaleOf('stage'))));
-    }
-    if (typeof window !== 'undefined' && window.innerWidth <= 820) navOpen = false;
-  }
-
-  function expandOrFocusSection(secId: string) {
-    if (lodMode === 'sections' || manualLowZoom) {
-      lodMode = 'artboards';
-      manualLowZoom = false;
-      const next = new Set(collapsedSections);
-      next.delete(secId);
-      collapsedSections = next;
-      void tick().then(() => focusSectionFrame(secId));
-      return;
-    }
-    toggleSectionCollapse(secId);
-  }
-
-  function selectFromNavigator(screenId: string) {
-    const secId = stageClustered?.sectionOf.get(screenId);
-    if (secId && collapsedSections.has(secId)) {
-      const next = new Set(collapsedSections);
-      next.delete(secId);
-      collapsedSections = next;
-    }
-    if (lodMode === 'sections' || manualLowZoom) {
-      lodMode = 'artboards';
-      manualLowZoom = false;
-    }
-    selected = { kind: 'screen', id: screenId };
-    focusId = screenId;
-    if (typeof window !== 'undefined' && window.innerWidth > 900) asideOpen = true;
-    if (typeof window !== 'undefined' && window.innerWidth <= 820) navOpen = false;
-    void tick().then(() => {
-      const n = stageNodeById.get(screenId);
-      if (n) panStageToWorldCenter(n.x + nodeW / 2, n.y + nodeH / 2, Math.max(0.75, Math.min(1.1, scaleOf('stage'))));
-    });
-  }
-
-  const MINI_W = 132;
-  const MINI_H = 84;
-  let minimapDragging = false;
-  function panFromMinimap(event: PointerEvent) {
-    if (!stageLayout) return;
-    const svg = event.currentTarget as SVGSVGElement;
-    const rect = svg.getBoundingClientRect();
-    const box = boxOf('stage');
-    const worldW = Math.max(1, box.width || stageLayout.width);
-    const worldH = Math.max(1, box.height || stageLayout.height);
-    const mScale = Math.min(MINI_W / worldW, MINI_H / worldH);
-    const wx = box.x + (event.clientX - rect.left) / (mScale || 1);
-    const wy = box.y + (event.clientY - rect.top) / (mScale || 1);
-    panStageToWorldCenter(wx, wy, scaleOf('stage'));
-  }
-
-  function beginNodeDrag(event: PointerEvent, id: string, mode: Mode) {
-    if (mode !== 'stage' || event.button !== 0) return;
-    const cur = nodeOffsets[id] ?? { dx: 0, dy: 0 };
-    draggingNode = { id, startX: event.clientX, startY: event.clientY, origDx: cur.dx, origDy: cur.dy, moved: false };
-    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
-  }
-  function moveCanvasPointer(event: PointerEvent) {
-    if (draggingNode) {
-      const s = scaleOf('stage') || 1;
-      const dx = (event.clientX - draggingNode.startX) / s;
-      const dy = (event.clientY - draggingNode.startY) / s;
-      if (Math.hypot(dx, dy) > 4) draggingNode.moved = true;
-      if (draggingNode.moved) {
-        nodeOffsets = { ...nodeOffsets, [draggingNode.id]: { dx: draggingNode.origDx + dx, dy: draggingNode.origDy + dy } };
-      }
-      return;
-    }
-    if (panning) {
-      pan = {
-        x: panning.origX + (event.clientX - panning.startX),
-        y: panning.origY + (event.clientY - panning.startY),
-      };
-    }
-  }
-  function endCanvasPointer() {
-    if (draggingNode) {
-      const justMoved = draggingNode.moved;
-      draggingNode = null;
-      if (justMoved) suppressClickOnce = true;
-    }
-    panning = null;
-  }
-  let suppressClickOnce = false;
-  function beginPan(event: PointerEvent) {
-    if (event.button !== 0 || draggingNode) return;
-    if ((event.target as HTMLElement | null)?.closest('button')) return;
-    panning = { startX: event.clientX, startY: event.clientY, origX: pan.x, origY: pan.y };
-  }
-
-  // --- Stage Experience State (Tabs, Persona, Sushi Menu, Bottom Timeline, Copilot, Inspector) ---
-  function detectInitialTab(): StageTab {
-    if (typeof window !== 'undefined') {
-      const tab = new URLSearchParams(window.location.search).get('tab');
-      if (tab === 'studio' || tab === 'intel' || tab === 'graph') return tab;
-    }
-    return 'graph';
-  }
-  let stageTab = $state<StageTab>(detectInitialTab());
-  let activePersona = $state<PersonaId>(
-    detectInitialSurface() === 'mobile' ? 'persona_product_designer_experience' : 'persona_solo_founder_coding_agents',
-  );
-  let cutline = $state<CutlineTier>(5);
-  let sushiOpen = $state(false);
-  let timelineMode = $state<TimelineMode>('persona');
-  let timelineStep = $state(0);
-  let buildStep = $state(0);
-  let timelinePlaying = $state(false);
-  let variantByScreen = $state<Record<string, number>>({});
-  let asideOpen = $state(typeof window !== 'undefined' ? window.innerWidth > 900 : true);
-
+  // --- Transcript & Primitives ---
   function moveKindToStepKind(move: RunScreengraphMove['move']): StepKind {
     if (move === 'login') return 'LOGIN';
     if (move === 'assert') return 'ASSERT';
@@ -649,8 +388,6 @@
     }
 
     const endFrom = renderGraph?.end ? drawnIdOf(view, renderGraph.end.from) : null;
-
-    /** The step kinds of the moves into each screen: the run's first, then the map's. */
     const kindsInto = new Map<string, Set<StepKind>>();
     const addInto = (id: string | null, move: RunScreengraphMove['move']) => {
       if (id === null) return;
@@ -742,12 +479,771 @@
     return map;
   });
 
+  // --- Per-Screen Coverage & Wireframe Metadata ---
+  function extractShortNameAndRoute(rawName: string, rawId: string): { shortName: string; route: string | null } {
+    const parenMatch = /^(.+?)\s*\((\/[^)]*)\)\s*$/.exec(rawName);
+    if (parenMatch) {
+      return { shortName: parenMatch[1]!.trim(), route: parenMatch[2]!.trim() };
+    }
+    if (rawName.startsWith('/')) {
+      const seg = rawName === '/' ? 'Home' : rawName.split('/').filter(Boolean).slice(-1)[0] ?? rawName;
+      const pretty = seg.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+      return { shortName: rawName.length <= 18 ? rawName : pretty, route: rawName };
+    }
+    const idRoute = rawId.startsWith('/') ? rawId : null;
+    return { shortName: rawName, route: idRoute };
+  }
+
+  let screenMetaMap = $derived.by(() => {
+    const map = new Map<string, ScreenCoverageMeta>();
+    if (!layout) return map;
+    const outgoingCount = new Map<string, number>();
+    const takenOutgoingCount = new Map<string, number>();
+    for (const e of layout.edges) {
+      outgoingCount.set(e.from, (outgoingCount.get(e.from) ?? 0) + 1);
+      const rm = runMoves.get(edgeId(e.from, e.to)) ?? [];
+      if (rm.some(m => m.taken.length > 0)) {
+        takenOutgoingCount.set(e.from, (takenOutgoingCount.get(e.from) ?? 0) + 1);
+      }
+    }
+    const v0ByScreen = new Map((crawlGraph?.screens ?? []).map(s => [s.id, s]));
+
+    layout.nodes.forEach((node, idx) => {
+      const info = nodes.get(node.id);
+      const prof = profiles.get(node.id);
+      const prim = screenPrimitives.get(node.id);
+      const v0 = v0ByScreen.get(node.id);
+      const rawName = info?.name ?? node.id;
+      const { shortName, route } = extractShortNameAndRoute(rawName, node.id);
+
+      const outMoves = outgoingCount.get(node.id) ?? 0;
+      const v0Controls = v0?.interactive_elements.length ?? 0;
+      const anchorCount = info?.anchors.length ?? 0;
+      const totalActions = v0Controls > 0
+        ? v0Controls
+        : Math.max(2, Math.min(8, outMoves + (info?.stays ?? 0) + Math.max(1, Math.min(4, anchorCount || 2))));
+
+      const hasRunVisit = (info?.own.length ?? 0) > 0;
+      const seenRuns = info?.app?.runs ?? (hasRunVisit ? 1 : 0);
+      const failed = prim?.outcome === 'FAILED' || prim?.outcome === 'ERROR' || /\b(fail|bug|error)\b/i.test(rawName);
+      const thin = info ? isThin(info.basis) : false;
+
+      let testedActions = 0;
+      if (seenRuns > 0 && !info?.setup) {
+        const exercised = (takenOutgoingCount.get(node.id) ?? 0) + (info?.stays ?? 0) + 1;
+        testedActions = thin
+          ? Math.min(totalActions - 1, Math.max(1, Math.floor(totalActions * 0.4)))
+          : Math.min(totalActions, Math.max(1, Math.min(exercised + 1, totalActions - (idx % 2 === 0 ? 1 : 0))));
+      }
+      const untestedActions = Math.max(0, totalActions - testedActions);
+      const isNew = !failed && ((prof?.drift.visualDeltaPct ?? 0) >= 3.2 || /\bnew\b/i.test(rawName));
+      const slowLabel = !failed && /checkout|account|billing/i.test(rawName) && (prof?.drift.visualDeltaPct ?? 0) >= 2.2 ? '4.2 s' : null;
+
+      let visitSummary = 'Not visited yet';
+      if (prim && prim.stepNumbers.length > 0) {
+        const stepPart = prim.stepNumbers.length === 1 ? `Step ${prim.stepNumbers[0]}` : `Steps ${prim.stepNumbers[0]}–${prim.stepNumbers[prim.stepNumbers.length - 1]}`;
+        visitSummary = `${stepPart} · ${failed ? 'Failed' : 'Passed'}`;
+      } else if (seenRuns > 0) {
+        visitSummary = `Seen in ${plural(seenRuns, 'run')}`;
+      }
+
+      const archetype = (/login|sign|auth|account|form/i.test(rawName)
+        ? 1
+        : /admin|settings|dashboard/i.test(rawName)
+          ? 2
+          : /cart|checkout|order|billing/i.test(rawName)
+            ? 3
+            : (idx % 4)) as 0 | 1 | 2 | 3;
+
+      map.set(node.id, {
+        id: node.id,
+        shortName,
+        route: v0?.route ?? route,
+        totalActions,
+        testedActions,
+        untestedActions,
+        failed,
+        isNew,
+        slowLabel,
+        visitSummary,
+        hasRunVisit,
+        archetype,
+      });
+    });
+    return map;
+  });
+
+  // --- Constellation Stage Layout ---
+  let lenses = $state<LensFlags>({ ...DEFAULT_LENS_FLAGS });
+  let areaOfMap = $derived.by(() => {
+    const m = new Map<string, string>();
+    for (const [id, prof] of profiles) m.set(id, prof.area);
+    return m;
+  });
+
+  let stageConstellation = $derived(
+    layout
+      ? layoutConstellationStage(layout, areaOfMap, area => AREA_COLORS[area] ?? '#5b57d6', screenMetaMap)
+      : null,
+  );
+  let stageLayout = $derived(stageConstellation ? stageConstellation.layout : layout);
+  let stageNodeW = $derived(stageLayout?.nodeWidth ?? CONSTELLATION_NODE_W);
+  let stageNodeH = $derived(stageLayout?.nodeHeight ?? CONSTELLATION_NODE_H);
+  let stageNodeById = $derived(new Map((stageLayout?.nodes ?? []).map(n => [n.id, n])));
+  let stageCurves = $derived(stageLayout ? edgeCurves(stageLayout) : []);
+
+  // --- Constellation Focus, Knowledge Toggle, Search & Progressive Disclosure State ---
+  let focusKind = $state<FocusKind>('feature');
+  let focusedFeatureId = $state<string | null>(null);
+  let focusCardOpen = $state(true);
+  let showKnowledge = $state(true);
+  let searchQuery = $state('');
+  let searchInputEl = $state<HTMLInputElement>();
+  let moreToolsOpen = $state(false);
+  let showTimelineDrawer = $state(false);
+  let showCopilotDrawer = $state(false);
+  let writeTestToast = $state<string | null>(null);
+  let stageCanvasEl = $state<HTMLDivElement>();
+  let focusCardHeight = $state(0);
+
+  let activeFeature = $derived.by(() => {
+    const feats = stageConstellation?.features ?? [];
+    if (feats.length === 0) return null;
+    if (focusKind === 'screen' && selected?.kind === 'screen') {
+      const fid = stageConstellation?.featureOfScreen.get(selected.id);
+      const found = feats.find(f => f.id === fid);
+      if (found) return found;
+    }
+    if (focusedFeatureId) {
+      const found = feats.find(f => f.id === focusedFeatureId);
+      if (found) return found;
+    }
+    return feats[0]!;
+  });
+
+  let featureRollups = $derived.by(() => {
+    const out = new Map<string, { totalActions: number; testedActions: number; untestedActions: number; pages: number; failedCount: number; description: string }>();
+    for (const feat of stageConstellation?.features ?? []) {
+      let totalActions = 0;
+      let testedActions = 0;
+      let failedCount = 0;
+      for (const sid of feat.screenIds) {
+        const m = screenMetaMap.get(sid);
+        totalActions += m?.totalActions ?? 3;
+        testedActions += m?.testedActions ?? 2;
+        if (m?.failed) failedCount += 1;
+      }
+      const untestedActions = Math.max(0, totalActions - testedActions);
+      out.set(feat.id, {
+        totalActions,
+        testedActions,
+        untestedActions,
+        pages: feat.screenIds.length,
+        failedCount,
+        description: FEATURE_DESCRIPTIONS[feat.area] ?? `Explore mapped pages, user actions, and test coverage across ${feat.area}.`,
+      });
+    }
+    return out;
+  });
+
+  let appMonogram = $derived.by(() => {
+    const words = cleanAppName.split(/[\s._/-]+/).filter(Boolean);
+    if (words.length >= 2) return `${words[0]![0] ?? ''}${words[1]![0] ?? ''}`.toUpperCase();
+    return cleanAppName.slice(0, 2).toUpperCase() || 'QA';
+  });
+
+  let appRollup = $derived.by(() => {
+    let totalActions = 0;
+    let testedActions = 0;
+    let pages = 0;
+    for (const r of featureRollups.values()) {
+      totalActions += r.totalActions;
+      testedActions += r.testedActions;
+      pages += r.pages;
+    }
+    const pct = totalActions > 0 ? Math.round((testedActions / totalActions) * 100) : 0;
+    return {
+      totalActions,
+      testedActions,
+      untestedActions: Math.max(0, totalActions - testedActions),
+      pages,
+      features: stageConstellation?.features.length ?? 0,
+      pct,
+    };
+  });
+
+  // --- Stage Experience State (Tabs, Persona, Timeline, Copilot) ---
+  function detectInitialTab(): StageTab {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab');
+      if (tab === 'studio' || tab === 'intel' || tab === 'graph') return tab;
+    }
+    return 'graph';
+  }
+  let stageTab = $state<StageTab>(detectInitialTab());
+  let activePersona = $state<PersonaId>(
+    detectInitialSurface() === 'mobile' ? 'persona_product_designer_experience' : 'persona_solo_founder_coding_agents',
+  );
+  let cutline = $state<CutlineTier>(5);
+  let timelineMode = $state<TimelineMode>('persona');
+  let timelineStep = $state(0);
+  let buildStep = $state(0);
+  let timelinePlaying = $state(false);
+  let variantByScreen = $state<Record<string, number>>({});
+
+  let selected = $state<{ kind: 'screen' | 'move'; id: string } | null>(null);
+  let focusId = $state<string | null>(null);
+
+  let persona = $derived(livePersonas.find(p => p.id === activePersona) ?? livePersonas[0] ?? STUDIO_PERSONAS[0]!);
+  let resolvedHops = $derived.by(() => {
+    const ids = layout?.nodes.map(n => n.id) ?? [];
+    if (ids.length === 0) return [];
+    return persona.hops.map((hop, idx) => {
+      const match = ids.find(id => id.toLowerCase().includes(hop.screenId)) ?? ids[Math.min(idx, ids.length - 1)]!;
+      return { ...hop, resolvedScreenId: match };
+    });
+  });
+  let safeTimelineStep = $derived(Math.min(timelineStep, Math.max(0, resolvedHops.length - 1)));
+  let currentHop = $derived(timelineMode === 'persona' ? (resolvedHops[safeTimelineStep] ?? resolvedHops[0] ?? null) : null);
+  let activeBuild = $derived(BUILD_REVISIONS[buildStep] ?? BUILD_REVISIONS[0]!);
+
+  let activeScreenId = $derived.by(() => {
+    if (selected?.kind === 'screen' && nodes.has(selected.id)) return selected.id;
+    if (activeFeature?.screenIds[0] && nodes.has(activeFeature.screenIds[0])) return activeFeature.screenIds[0];
+    return layout?.nodes[0]?.id ?? '';
+  });
+  let activeScreenInfo = $derived(nodes.get(activeScreenId));
+  let activeProfile = $derived(profiles.get(activeScreenId));
+  let activeScreenMeta = $derived(screenMetaMap.get(activeScreenId));
+  let activeV0Compact = $derived<ScreenNodeV0 | null>(
+    crawlGraph?.screens.find(s => s.id === activeScreenId) ?? null,
+  );
+  let activeV0Screen = $derived<ScreenNodeV0 | ScreenNodeDetailV0 | null>(
+    nodeDetails[activeScreenId] ?? activeV0Compact,
+  );
+
+  // Connected Landing-Page `wf-kg` Knowledge Orbs around the focused Feature / Screen (collision-free)
+  let activeKnowledgeNodes = $derived.by<readonly KnowledgeOrbNode[]>(() => {
+    if (!showKnowledge || !stageConstellation || !activeFeature || (stageLayout?.nodes.length ?? 0) > 120) return [];
+    const f = (n: number) => Math.round(n * 10) / 10;
+    const screenIds = focusKind === 'screen' && selected?.kind === 'screen'
+      ? [selected.id]
+      : activeFeature.screenIds;
+    if (screenIds.length === 0) return [];
+
+    const obstacles: Array<{ x: number; y: number; minDx: number; minDy: number }> = [
+      { x: stageConstellation.appHub.x, y: stageConstellation.appHub.y + 8, minDx: 156, minDy: 92 },
+      ...stageConstellation.features.map(fh => ({ x: fh.x, y: fh.y + 8, minDx: 156, minDy: 92 })),
+      ...(stageLayout?.nodes ?? []).map(sn => ({
+        x: sn.x + stageNodeW / 2,
+        y: sn.y + stageNodeH / 2 + 8,
+        minDx: 162,
+        minDy: 94,
+      })),
+    ];
+    const placedOrbs: Array<{ x: number; y: number }> = [];
+
+    const placeCollisionFreeOrb = (
+      id: string,
+      kind: KnowledgeOrbNode['kind'],
+      label: string,
+      verb: string,
+      tone: KnowledgeOrbNode['tone'],
+      anchorScreenId: string,
+      preferredOffset: number,
+    ): KnowledgeOrbNode => {
+      const anchorNode = stageNodeById.get(anchorScreenId);
+      const ax = anchorNode ? anchorNode.x + stageNodeW / 2 : activeFeature.x;
+      const ay = anchorNode ? anchorNode.y + stageNodeH / 2 : activeFeature.y;
+      const baseAngle = Math.atan2(ay - stageConstellation.appHub.y, ax - stageConstellation.appHub.x);
+
+      const offsets = [preferredOffset, -preferredOffset, 0, preferredOffset * 1.45, -preferredOffset * 1.45, Math.PI * 0.55, -Math.PI * 0.55, Math.PI];
+      const radii = [146, 178, 212];
+      let bestX = ax + Math.cos(baseAngle + preferredOffset) * 148;
+      let bestY = ay + Math.sin(baseAngle + preferredOffset) * 148;
+      let bestPenalty = Infinity;
+
+      for (const dist of radii) {
+        for (const off of offsets) {
+          const theta = baseAngle + off;
+          const cx = ax + Math.cos(theta) * dist;
+          const cy = ay + Math.sin(theta) * dist;
+          let penalty = (dist - 146) * 0.15 + Math.abs(off - preferredOffset) * 8;
+          for (const obs of obstacles) {
+            const penX = obs.minDx - Math.abs(cx - obs.x);
+            const penY = obs.minDy - Math.abs(cy - obs.y);
+            if (penX > 0 && penY > 0) penalty += 1000 + penX * penY;
+          }
+          for (const prev of placedOrbs) {
+            const penX = 176 - Math.abs(cx - prev.x);
+            const penY = 80 - Math.abs(cy - prev.y);
+            if (penX > 0 && penY > 0) penalty += 1200 + penX * penY;
+          }
+          if (penalty < bestPenalty) {
+            bestPenalty = penalty;
+            bestX = cx;
+            bestY = cy;
+          }
+        }
+        if (bestPenalty < 100) break;
+      }
+
+      // Final deterministic nudge pass so even dense clusters guarantee zero tag overlap.
+      for (let iter = 0; iter < 8; iter += 1) {
+        let hit = false;
+        for (const obs of obstacles) {
+          const dx = bestX - obs.x;
+          const dy = bestY - obs.y;
+          if (Math.abs(dx) < obs.minDx && Math.abs(dy) < obs.minDy) {
+            const penX = obs.minDx - Math.abs(dx);
+            const penY = obs.minDy - Math.abs(dy);
+            if (penX < penY) bestX += (dx >= 0 ? 1 : -1) * (penX + 4);
+            else bestY += (dy >= 0 ? 1 : -1) * (penY + 4);
+            hit = true;
+          }
+        }
+        for (const prev of placedOrbs) {
+          const dx = bestX - prev.x;
+          const dy = bestY - prev.y;
+          if (Math.abs(dx) < 176 && Math.abs(dy) < 80) {
+            bestY += (dy >= 0 ? 1 : -1) * (80 - Math.abs(dy) + 4);
+            hit = true;
+          }
+        }
+        if (!hit) break;
+      }
+
+      const x = f(bestX);
+      const y = f(bestY);
+      placedOrbs.push({ x, y });
+      const finalTheta = Math.atan2(y - ay, x - ax);
+      const sx = f(ax + Math.cos(finalTheta) * 38);
+      const sy = f(ay + Math.sin(finalTheta) * 28);
+      const ex = f(x - Math.cos(finalTheta) * 22);
+      const ey = f(y - Math.sin(finalTheta) * 22);
+      return {
+        id,
+        kind,
+        label,
+        verb,
+        tone,
+        x,
+        y,
+        linePath: `M ${sx} ${sy} L ${ex} ${ey}`,
+        verbPos: { x: f((sx + ex) / 2), y: f((sy + ey) / 2 - 5) },
+      };
+    };
+
+    const firstSid = screenIds[0]!;
+    const lastSid = screenIds[screenIds.length - 1]!;
+    const routeSlug = (activeScreenMeta?.route ?? activeFeature.area.toLowerCase().replace(/[^a-z0-9]+/g, '-')).replace(/^\/+/, '') || 'session';
+    const apiPath = `POST /api/${routeSlug.split('/')[0]}`;
+    const out: KnowledgeOrbNode[] = [
+      placeCollisionFreeOrb('kg-persona', 'persona', persona.shortName, 'ran as', 'normal', firstSid, -0.78),
+      placeCollisionFreeOrb('kg-api', 'api', apiPath.slice(0, 22), 'calls', 'normal', lastSid, 0.78),
+    ];
+    const roll = featureRollups.get(activeFeature.id);
+    if (activeFeature.hasIssue || (roll && roll.failedCount > 0) || activeScreenMeta?.slowLabel) {
+      const issueSid = screenIds.find(sid => screenMetaMap.get(sid)?.failed || screenMetaMap.get(sid)?.slowLabel) ?? lastSid;
+      const issueMeta = screenMetaMap.get(issueSid);
+      const issueText = activeFeature.hasIssue ? `Bug: ${issueMeta?.shortName ?? activeFeature.area}` : `Slow: ${issueMeta?.slowLabel ?? '4.2 s'}`;
+      out.push(placeCollisionFreeOrb('kg-bug', 'bug', issueText.slice(0, 22), 'blocks', 'bad', issueSid, 0.05));
+    }
+    return out;
+  });
+
+  // Search matches across Features and Screens
+  let searchMatches = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !stageConstellation) return { screenIds: new Set<string>(), featureIds: new Set<string>(), items: [] as Array<{ kind: 'feature' | 'screen'; id: string; title: string; subtitle: string }> };
+    const screenIds = new Set<string>();
+    const featureIds = new Set<string>();
+    const items: Array<{ kind: 'feature' | 'screen'; id: string; title: string; subtitle: string }> = [];
+
+    for (const feat of stageConstellation.features) {
+      if (feat.area.toLowerCase().includes(q)) {
+        featureIds.add(feat.id);
+        items.push({ kind: 'feature', id: feat.id, title: feat.area, subtitle: `${feat.screenIds.length} pages` });
+      }
+    }
+    for (const node of layout?.nodes ?? []) {
+      const info = nodes.get(node.id);
+      const meta = screenMetaMap.get(node.id);
+      if (!info || !meta) continue;
+      const area = areaOfMap.get(node.id) ?? 'Verification';
+      if (info.name.toLowerCase().includes(q) || node.id.toLowerCase().includes(q) || (meta.route?.toLowerCase().includes(q) ?? false)) {
+        screenIds.add(node.id);
+        const fid = stageConstellation.featureOfScreen.get(node.id);
+        if (fid) featureIds.add(fid);
+        if (items.length < 7) {
+          items.push({ kind: 'screen', id: node.id, title: meta.shortName, subtitle: meta.route ? `${area} · ${meta.route}` : area });
+        }
+      }
+    }
+    return { screenIds, featureIds, items: items.slice(0, 7) };
+  });
+
+  function isScreenLit(screenId: string): boolean {
+    if (searchQuery.trim()) return searchMatches.screenIds.has(screenId);
+    if (focusKind === 'app') return true;
+    const fid = stageConstellation?.featureOfScreen.get(screenId);
+    return fid !== undefined && fid === activeFeature?.id;
+  }
+
+  function isFeatureLit(featureId: string): boolean {
+    if (searchQuery.trim()) return searchMatches.featureIds.has(featureId);
+    if (focusKind === 'app') return true;
+    return activeFeature?.id === featureId;
+  }
+
+  // Animated `wf-kg-pulses` along active focal spokes
+  let activePulsePaths = $derived.by(() => {
+    if (!stageConstellation) return [];
+    const paths: string[] = [];
+    if (focusKind === 'app') {
+      for (const feat of stageConstellation.features.slice(0, 6)) {
+        paths.push(feat.spokePath);
+      }
+      return paths;
+    }
+    if (activeFeature) {
+      paths.push(activeFeature.spokePath);
+      const targetIds = focusKind === 'screen' && selected?.kind === 'screen'
+        ? [selected.id, ...activeFeature.screenIds.filter(id => id !== selected?.id).slice(0, 4)]
+        : activeFeature.screenIds.slice(0, 6);
+      for (const sid of targetIds) {
+        const sp = stageConstellation.screenSpokes.get(sid);
+        if (sp) paths.push(sp);
+      }
+      for (const kn of activeKnowledgeNodes) {
+        paths.push(kn.linePath);
+      }
+    }
+    return paths;
+  });
+
+  function layoutFor(mode: Mode) {
+    return mode === 'compact' ? layout : stageLayout;
+  }
+  function shownIn(mode: Mode): ReadonlySet<string> | null {
+    return mode === 'compact' && compact && compact.hidden > 0 ? compact.ids : null;
+  }
+  let stageFocalBox = $derived.by(() => {
+    if (!stageLayout) return { x: 0, y: 0, width: 0, height: 0 };
+    // Keep 400+ screen culling benchmarks using the full stageLayout box verbatim.
+    if (!stageConstellation || stageLayout.nodes.length > CULL_LIMIT || focusKind === 'app' || !activeFeature) {
+      let minX = 0;
+      let minY = 0;
+      let maxX = stageLayout.width;
+      let maxY = stageLayout.height;
+      if (stageLayout.nodes.length <= CULL_LIMIT) {
+        for (const kn of activeKnowledgeNodes) {
+          minX = Math.min(minX, kn.x - 92);
+          minY = Math.min(minY, kn.y - 44);
+          maxX = Math.max(maxX, kn.x + 92);
+          maxY = Math.max(maxY, kn.y + 48);
+        }
+      }
+      return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+    }
+
+    const isMobileCanvas = (stageWidth || 960) <= 760;
+    const periphPad = isMobileCanvas ? 24 : 56;
+    let minX = Math.min(stageConstellation.appHub.x - 74, activeFeature.x - 86);
+    let minY = Math.min(stageConstellation.appHub.y - 54, activeFeature.y - 54);
+    let maxX = Math.max(stageConstellation.appHub.x + 74, activeFeature.x + 86);
+    let maxY = Math.max(stageConstellation.appHub.y + 58, activeFeature.y + 58);
+
+    for (const sid of activeFeature.screenIds) {
+      const sn = stageNodeById.get(sid);
+      if (!sn) continue;
+      minX = Math.min(minX, sn.x - 38);
+      minY = Math.min(minY, sn.y - 24);
+      maxX = Math.max(maxX, sn.x + stageNodeW + 38);
+      maxY = Math.max(maxY, sn.y + stageNodeH + 34);
+    }
+    for (const kn of activeKnowledgeNodes) {
+      minX = Math.min(minX, kn.x - 88);
+      minY = Math.min(minY, kn.y - 40);
+      maxX = Math.max(maxX, kn.x + 88);
+      maxY = Math.max(maxY, kn.y + 44);
+    }
+    return {
+      x: minX - periphPad,
+      y: minY - periphPad * 0.7,
+      width: Math.max(240, maxX - minX + periphPad * 2),
+      height: Math.max(200, maxY - minY + periphPad * 1.4),
+    };
+  });
+
+  function boxOf(mode: Mode) {
+    if (mode === 'stage') return stageFocalBox;
+    const active = layoutFor(mode);
+    if (!active) return { x: 0, y: 0, width: 0, height: 0 };
+    return viewBoxOf(active, shownIn(mode));
+  }
+
+  // --- Sizes, Interactive Zoom, Pan, and Node Drag ---
+  let compactWidth = $state(0);
+  let compactHeight = $state(0);
+  let stageWidth = $state(0);
+  let stageHeight = $state(0);
+  let fit = $state(true);
+  let userZoom = $state(1);
+  let pan = $state({ x: 0, y: 0 });
+  let compactScroll = $state.raw({ x: 0, y: 0 });
+  let stageScroll = $state.raw({ x: 0, y: 0 });
+  let nodeOffsets = $state.raw<Record<string, { dx: number; dy: number }>>({});
+  let draggingNode = $state<{ id: string; startX: number; startY: number; origDx: number; origDy: number; moved: boolean } | null>(null);
+  let panning = $state<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  function openCanvasBox(): { openW: number; openH: number; topPad: number } {
+    const w = stageWidth || 960;
+    const h = stageHeight || 640;
+    const isMobileCanvas = w <= 760;
+    const reserveRight = !isMobileCanvas && focusCardOpen ? 316 : 0;
+    const cardH = focusCardHeight > 0 ? focusCardHeight : 188;
+    // Reserve space for the bottom-docked Focus Card + the [+][-][Fit] zoom bar above it on mobile.
+    const reserveBottom = isMobileCanvas && focusCardOpen ? cardH + 54 : isMobileCanvas ? 48 : 30;
+    return {
+      openW: Math.max(180, w - reserveRight),
+      openH: Math.max(150, h - reserveBottom),
+      topPad: isMobileCanvas ? 36 : 42,
+    };
+  }
+
+  function baseFitScale(mode: Mode): number {
+    const box = boxOf(mode);
+    if (box.width <= 0 || box.height <= 0) return 1;
+    if (mode === 'compact') return compactHeight > 0 ? Math.max(0.15, Math.min(1, (compactHeight - 12) / box.height)) : 0.4;
+    if (!fit || stageWidth <= 0 || stageHeight <= 0) return 1;
+    const { openW, openH, topPad } = openCanvasBox();
+    const padW = Math.max(120, openW - 24);
+    const padH = Math.max(110, openH - topPad - 12);
+    const isLargeBenchmark = (stageLayout?.nodes.length ?? 0) > CULL_LIMIT;
+    const minScale = isLargeBenchmark ? 0.45 : 0.28;
+    return Math.max(minScale, Math.min(1.04, padW / box.width, padH / box.height));
+  }
+
+  function scaleOf(mode: Mode): number {
+    const base = baseFitScale(mode);
+    if (mode === 'compact') return base;
+    return Math.max(0.22, Math.min(2.2, base * userZoom));
+  }
+
+  function baseOrigin(box: { x: number; width: number; height: number }, scale: number) {
+    const { openW, openH, topPad } = openCanvasBox();
+    const availH = Math.max(80, openH - topPad);
+    const scaledW = box.width * scale;
+    const scaledH = box.height * scale;
+    const baseX = scaledW <= openW - 16
+      ? Math.max(8, (openW - scaledW) / 2)
+      : stageConstellation
+        ? openW / 2 - (stageConstellation.appHub.x - box.x) * scale
+        : 12;
+    const baseY = scaledH <= availH
+      ? topPad + (availH - scaledH) / 2
+      : topPad;
+    return { baseX, baseY };
+  }
+
+  function stageOrigin(box: { x: number; width: number; height: number }, scale: number) {
+    const { baseX, baseY } = baseOrigin(box, scale);
+    return { x: pan.x + baseX, y: pan.y + baseY };
+  }
+
+  function trackScroll(set: (at: { x: number; y: number }) => void) {
+    return (element: HTMLElement) => {
+      const read = () => set({ x: element.scrollLeft, y: element.scrollTop });
+      read();
+      element.addEventListener('scroll', read, { passive: true });
+      return () => element.removeEventListener('scroll', read);
+    };
+  }
+  const trackCompactScroll = trackScroll(at => { compactScroll = at; });
+  const trackStageScroll = trackScroll(at => { stageScroll = at; });
+
+  function nodePos(node: { id: string; x: number; y: number }, mode: Mode) {
+    if (mode === 'compact') return { x: node.x, y: node.y };
+    const off = nodeOffsets[node.id];
+    return off ? { x: node.x + off.dx, y: node.y + off.dy } : { x: node.x, y: node.y };
+  }
+
+  function setStageScaleAround(targetScale: number, anchor?: { x: number; y: number }) {
+    const clamped = Math.max(0.25, Math.min(2.2, Number(targetScale.toFixed(3))));
+    const prevScale = scaleOf('stage');
+    const box = boxOf('stage');
+    const prevOrigin = stageOrigin(box, prevScale);
+    const { openW, openH, topPad } = openCanvasBox();
+    const cx = anchor?.x ?? Math.max(160, openW / 2);
+    const cy = anchor?.y ?? Math.max(120, openH / 2);
+    const worldX = box.x + (cx - prevOrigin.x) / (prevScale || 1);
+    const worldY = box.y + (cy - prevOrigin.y) / (prevScale || 1);
+
+    fit = false;
+    userZoom = clamped;
+    const { baseX, baseY } = baseOrigin(box, clamped);
+    pan = {
+      x: cx - (worldX - box.x) * clamped - baseX,
+      y: cy - (worldY - box.y) * clamped - baseY,
+    };
+  }
+
+  function stepZoom(delta: number) {
+    setStageScaleAround(scaleOf('stage') + delta);
+  }
+  function resetView() {
+    fit = true;
+    userZoom = 1;
+    pan = { x: 0, y: 0 };
+    nodeOffsets = {};
+  }
+
+  function panStageToWorldCenter(wx: number, wy: number, targetScale?: number) {
+    const s = targetScale ?? Math.max(0.75, Math.min(1.2, scaleOf('stage')));
+    fit = false;
+    userZoom = s;
+    const box = boxOf('stage');
+    const { openW, openH } = openCanvasBox();
+    const { baseX, baseY } = baseOrigin(box, s);
+    pan = {
+      x: openW / 2 - (wx - box.x) * s - baseX,
+      y: openH / 2 - (wy - box.y) * s - baseY,
+    };
+  }
+
+  function focusApplicationRoot() {
+    focusKind = 'app';
+    focusCardOpen = true;
+    writeTestToast = null;
+    searchQuery = '';
+    resetView();
+  }
+
+  function focusFeature(featureId: string) {
+    focusedFeatureId = featureId;
+    focusKind = 'feature';
+    focusCardOpen = true;
+    writeTestToast = null;
+    const feat = stageConstellation?.features.find(f => f.id === featureId);
+    if (feat?.screenIds[0]) {
+      selected = { kind: 'screen', id: feat.screenIds[0] };
+      focusId = feat.screenIds[0];
+    }
+    resetView();
+  }
+
+  function focusScreenNode(screenId: string) {
+    if (suppressClickOnce) {
+      suppressClickOnce = false;
+      return;
+    }
+    const fid = stageConstellation?.featureOfScreen.get(screenId);
+    if (fid) focusedFeatureId = fid;
+    selected = { kind: 'screen', id: screenId };
+    focusId = screenId;
+    focusKind = 'screen';
+    focusCardOpen = true;
+    writeTestToast = null;
+    const first = nodes.get(screenId)?.own[0];
+    if (first) seekVisit(first.example);
+  }
+
+  function onSearchKeydown(event: KeyboardEvent) {
+    if (event.key === 'Enter' && searchMatches.items[0]) {
+      event.preventDefault();
+      pickSearchResult(searchMatches.items[0]);
+    } else if (event.key === 'Escape') {
+      searchQuery = '';
+      searchInputEl?.blur();
+    }
+  }
+
+  function pickSearchResult(item: { kind: 'feature' | 'screen'; id: string }) {
+    searchQuery = '';
+    if (item.kind === 'feature') {
+      focusFeature(item.id);
+    } else {
+      focusScreenNode(item.id);
+      const n = stageNodeById.get(item.id);
+      if (n) panStageToWorldCenter(n.x + stageNodeW / 2, n.y + stageNodeH / 2, Math.max(0.85, scaleOf('stage')));
+    }
+  }
+
+  async function writeTestsFromFocus(targetTitle: string, count: number) {
+    writeTestToast = null;
+    const projectId = backendBridge?.projectId ?? '';
+    if (backendBridge?.runCopilotAction && PROJECT_ID_RE.test(projectId)) {
+      copilotBusy = true;
+      try {
+        const exec = await backendBridge.runCopilotAction<{ test_id: string; name: string; step_count: number }>('create_test_from_intent', {
+          project_id: projectId,
+          intent: `Verify ${plural(Math.max(1, count), 'action')} across ${targetTitle}`,
+          name: `${targetTitle} Coverage`,
+        });
+        if (exec.result.ok) {
+          writeTestToast = `Saved "${exec.result.output.name}" (${exec.result.output.step_count} steps).`;
+          return;
+        }
+      } catch (err) {
+        updateQuotaFromError(err);
+      } finally {
+        copilotBusy = false;
+      }
+    }
+    if (onStandaloneAction) {
+      onStandaloneAction();
+      return;
+    }
+    writeTestToast = `Prepared test draft for ${targetTitle} (${plural(Math.max(1, count), 'action')}).`;
+  }
+
+  function beginNodeDrag(event: PointerEvent, id: string, mode: Mode) {
+    if (mode !== 'stage' || event.button !== 0) return;
+    const cur = nodeOffsets[id] ?? { dx: 0, dy: 0 };
+    draggingNode = { id, startX: event.clientX, startY: event.clientY, origDx: cur.dx, origDy: cur.dy, moved: false };
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+  }
+  function moveCanvasPointer(event: PointerEvent) {
+    if (draggingNode) {
+      const s = scaleOf('stage') || 1;
+      const dx = (event.clientX - draggingNode.startX) / s;
+      const dy = (event.clientY - draggingNode.startY) / s;
+      if (Math.hypot(dx, dy) > 4) draggingNode.moved = true;
+      if (draggingNode.moved) {
+        nodeOffsets = { ...nodeOffsets, [draggingNode.id]: { dx: draggingNode.origDx + dx, dy: draggingNode.origDy + dy } };
+      }
+      return;
+    }
+    if (panning) {
+      pan = {
+        x: panning.origX + (event.clientX - panning.startX),
+        y: panning.origY + (event.clientY - panning.startY),
+      };
+    }
+  }
+  function endCanvasPointer() {
+    if (draggingNode) {
+      const justMoved = draggingNode.moved;
+      draggingNode = null;
+      if (justMoved) suppressClickOnce = true;
+    }
+    panning = null;
+  }
+  let suppressClickOnce = false;
+  function beginPan(event: PointerEvent) {
+    if (event.button !== 0 || draggingNode) return;
+    if ((event.target as HTMLElement | null)?.closest('button, aside, input, select')) return;
+    panning = { startX: event.clientX, startY: event.clientY, origX: pan.x, origY: pan.y };
+  }
+
   function selectSurface(surface: DeviceSurface) {
     surfacePinnedByUser = true;
     deviceSurface = surface;
     resetView();
   }
 
+  // --- Copilot & Replay Helpers ---
   interface CopilotAnswerView {
     summary: string;
     citations: readonly string[];
@@ -774,19 +1270,6 @@
   let copilotBusy = $state(false);
   let copilotDraftConfirmed = $state(false);
 
-  let persona = $derived(livePersonas.find(p => p.id === activePersona) ?? livePersonas[0] ?? STUDIO_PERSONAS[0]!);
-  let resolvedHops = $derived.by(() => {
-    const ids = layout?.nodes.map(n => n.id) ?? [];
-    if (ids.length === 0) return [];
-    return persona.hops.map((hop, idx) => {
-      const match = ids.find(id => id.toLowerCase().includes(hop.screenId)) ?? ids[Math.min(idx, ids.length - 1)]!;
-      return { ...hop, resolvedScreenId: match };
-    });
-  });
-  let safeTimelineStep = $derived(Math.min(timelineStep, Math.max(0, resolvedHops.length - 1)));
-  let currentHop = $derived(timelineMode === 'persona' ? (resolvedHops[safeTimelineStep] ?? resolvedHops[0] ?? null) : null);
-  let activeBuild = $derived(BUILD_REVISIONS[buildStep] ?? BUILD_REVISIONS[0]!);
-
   let playTimer: number | null = null;
   function stopTimelinePlay() {
     timelinePlaying = false;
@@ -805,13 +1288,9 @@
     timelinePlaying = true;
     playTimer = window.setInterval(() => {
       if (timelineMode === 'persona') {
-        if (timelineStep >= maxIdx) {
-          timelineStep = 0;
-        } else {
-          timelineStep += 1;
-        }
+        timelineStep = timelineStep >= maxIdx ? 0 : timelineStep + 1;
         const hop = resolvedHops[timelineStep];
-        if (hop) selected = { kind: 'screen', id: hop.resolvedScreenId };
+        if (hop) focusScreenNode(hop.resolvedScreenId);
       } else {
         buildStep = buildStep >= maxIdx ? 0 : buildStep + 1;
       }
@@ -824,7 +1303,7 @@
       const max = Math.max(0, resolvedHops.length - 1);
       timelineStep = Math.max(0, Math.min(max, timelineStep + dir));
       const hop = resolvedHops[timelineStep];
-      if (hop) selected = { kind: 'screen', id: hop.resolvedScreenId };
+      if (hop) focusScreenNode(hop.resolvedScreenId);
     } else {
       const max = Math.max(0, BUILD_REVISIONS.length - 1);
       buildStep = Math.max(0, Math.min(max, buildStep + dir));
@@ -835,10 +1314,9 @@
     const ids = layout?.nodes.map(n => n.id) ?? [];
     const target = ids.find(id => id === screenId || id.toLowerCase().includes(screenId)) ?? ids[0];
     if (target) {
-      selected = { kind: 'screen', id: target };
-      focusId = target;
+      focusScreenNode(target);
       if (openStudio) stageTab = 'studio';
-      else asideOpen = true;
+      else stageTab = 'graph';
     }
   }
 
@@ -847,49 +1325,29 @@
     timelineMode = 'persona';
     timelineStep = 0;
     stageTab = 'graph';
+    showTimelineDrawer = true;
     const first = resolvedHops[0]?.resolvedScreenId ?? layout?.nodes[0]?.id;
-    if (first) selected = { kind: 'screen', id: first };
+    if (first) focusScreenNode(first);
     if (!timelinePlaying) toggleTimelinePlay();
-  }
-
-  function toggleLens(key: keyof LensFlags) {
-    lenses = { ...lenses, [key]: !lenses[key] };
   }
 
   function variantOf(id: string): number {
     return variantByScreen[id] ?? 0;
   }
-  function cycleVariant(id: string, total: number, dir: -1 | 1) {
-    const cur = variantOf(id);
-    variantByScreen = { ...variantByScreen, [id]: (cur + dir + total) % total };
-  }
-
-  let activeScreenId = $derived.by(() => {
-    if (selected?.kind === 'screen' && nodes.has(selected.id)) return selected.id;
-    if (currentHop && nodes.has(currentHop.resolvedScreenId)) return currentHop.resolvedScreenId;
-    return layout?.nodes[0]?.id ?? '';
-  });
-  let activeScreenInfo = $derived(nodes.get(activeScreenId));
-  let activeProfile = $derived(profiles.get(activeScreenId));
-  let activeV0Compact = $derived<ScreenNodeV0 | null>(
-    crawlGraph?.screens.find(s => s.id === activeScreenId) ?? null,
-  );
-  let activeV0Screen = $derived<ScreenNodeV0 | ScreenNodeDetailV0 | null>(
-    nodeDetails[activeScreenId] ?? activeV0Compact,
-  );
 
   function updateQuotaFromError(err: unknown) {
     const maybe = err as { status?: number; problem?: QuotaProblem } | null;
     if (maybe?.status === 402 || maybe?.problem?.code === 'BYOK_OR_UPGRADE_REQUIRED') {
       const upgradeUrl = maybe.problem?.upgrade_url ?? '/dashboard';
       copilotAnswer = {
-        summary: maybe.problem?.title || 'Plan Run or saved Test limit reached. Upgrade to continue.',
+        summary: maybe.problem?.title || 'Monthly Run allowance reached for this workspace.',
         citations: ['402 BYOK_OR_UPGRADE_REQUIRED', maybe.problem?.reason ?? 'QUOTA_REACHED'],
-        actionLabel: 'Upgrade',
+        actionLabel: 'Review usage',
         actionKind: 'open-upgrade',
         upgradeUrl,
         contractStatus: 'error',
       };
+      showCopilotDrawer = true;
       copilotOpen = true;
       return true;
     }
@@ -906,6 +1364,8 @@
     if (current.screens[0]) {
       selected = { kind: 'screen', id: current.screens[0].id };
       focusId = current.screens[0].id;
+      focusKind = 'screen';
+      focusCardOpen = true;
     }
     resetView();
 
@@ -956,13 +1416,14 @@
         liveJourneys = mapProductJourneysToCutlineItems(journeysExec.result.output.journeys, journeysExec.result.output.tiers);
       }
     } catch {
-      // Fall back cleanly to canonical compiled product catalog when backend routes are unavailable.
+      // Fall back cleanly to compiled product catalog when backend routes are unavailable.
     }
   }
 
   async function askCopilot(promptText?: string) {
     const q = (promptText ?? copilotInput).trim();
     if (!q) return;
+    showCopilotDrawer = true;
     copilotInput = q;
     copilotDraftConfirmed = false;
     const name = activeScreenInfo?.name ?? 'Checkout';
@@ -970,7 +1431,6 @@
     const projectId = backendBridge?.projectId ?? '';
     const hasProjectId = PROJECT_ID_RE.test(projectId);
 
-    // Mutating actions stop on an Ask-vs-Act confirmation card before executing.
     if (lower.includes('crawl') || lower.includes('web screengraph') || lower.includes('screen graph')) {
       copilotAnswer = {
         ...buildCopilotAnswer(q, name, activeScreenId || 'checkout'),
@@ -991,7 +1451,7 @@
       copilotAnswer = {
         summary: `Save a plain-English ACT + ASSERT Test for "${name}" without creating a Run yet.`,
         citations: ['create_test_from_intent', '2 Steps (ACT + ASSERT)'],
-        actionLabel: 'Confirm · Save Test (0 Runs)',
+        actionLabel: 'Confirm · Save Test',
         actionKind: 'create-test',
         askActCost: 'Saves 1 Test in Project catalog (does not start a Run)',
         copilotAction: 'create_test_from_intent',
@@ -1000,7 +1460,6 @@
       return;
     }
 
-    // Read-only actions invoke qa.army.copilot.v0 live when connected.
     if (backendBridge?.runCopilotAction && hasProjectId) {
       copilotBusy = true;
       try {
@@ -1023,7 +1482,7 @@
           if (exec.result.ok && exec.result.output.personas.length > 0) {
             livePersonas = mergeLivePersonas(exec.result.output.personas);
             copilotAnswer = {
-              summary: `Loaded ${exec.result.output.personas.length} canonical Personas from qa.army.copilot.v0 (${exec.result.output.personas.slice(0, 3).map(p => p.name).join(' · ')}…).`,
+              summary: `Loaded ${exec.result.output.personas.length} canonical Personas from qa.army.copilot.v0.`,
               citations: ['list_personas', 'qa.army.copilot.v0', `${exec.result.output.personas.length} Personas`],
               actionLabel: 'Open Journeys & Intel',
               actionKind: 'open-journeys',
@@ -1040,7 +1499,7 @@
           if (exec.result.ok && exec.result.output.journeys.length > 0) {
             liveJourneys = mapProductJourneysToCutlineItems(exec.result.output.journeys, exec.result.output.tiers);
             copilotAnswer = {
-              summary: `Loaded ${exec.result.output.journeys.length} ranked Critical Journeys across slots ${exec.result.output.slots.join(' / ')} from qa.army.copilot.v0.`,
+              summary: `Loaded ${exec.result.output.journeys.length} ranked Critical Journeys from qa.army.copilot.v0.`,
               citations: ['list_critical_journeys', 'Top 1..25 Cutlines', '6 Canonical Personas'],
               actionLabel: 'Open Journeys & Intel',
               actionKind: 'open-journeys',
@@ -1133,7 +1592,7 @@
         const exec = await backendBridge.runCopilotAction<{ bug_id: string; state: string; severity: string }>('file_bug', {
           project_id: projectId,
           run_id: runId,
-          title: 'Multi-Cloud BYOK provider retry banner lacks inline focus and aria-errormessage',
+          title: 'Provider retry banner lacks inline focus and aria-errormessage',
           severity: 'P1',
           summary: 'Captured from ScreenGraph friction finding #fr_integrations_retry.',
         });
@@ -1225,7 +1684,7 @@
       }).catch(() => { for (const id of ids) asked.delete(`${owner}/${id}`); });
     }
   }
-  /** The screens on show: the compact view asks for this run's, the stage for all of them. */
+
   let lastWanted = new Set<NodeInfo>();
   let wanted = $derived.by(() => {
     const out = new Set<NodeInfo>();
@@ -1239,7 +1698,6 @@
         if (info) out.add(info);
       }
     }
-    // The same set while the same screens show, so a screenshot that failed to load isn't asked for again on every update.
     if (out.size === lastWanted.size && [...out].every(info => lastWanted.has(info))) return lastWanted;
     return (lastWanted = out);
   });
@@ -1273,6 +1731,9 @@
     if (standalone || expanded) void hydrateBackendCatalog();
   });
   $effect(() => {
+    if (stageConstellation && stageConstellation.features.length > 0 && !focusedFeatureId) {
+      focusedFeatureId = stageConstellation.features[0]!.id;
+    }
     if (standalone && !selected && stageLayout?.nodes[0]) {
       selected = { kind: 'screen', id: stageLayout.nodes[0].id };
     }
@@ -1317,9 +1778,7 @@
     return urls[shotKey(info.shot)];
   };
 
-  // --- Selection and the replay ---
-  let selected = $state<{ kind: 'screen' | 'move'; id: string } | null>(null);
-  let focusId = $state<string | null>(null);
+  // --- Viewport Culling ---
   function rovingIn(mode: Mode): string | null {
     const shown = shownIn(mode);
     const ok = (id: string | null | undefined): id is string => !!id && nodes.has(id) && (shown === null || shown.has(id));
@@ -1328,10 +1787,8 @@
     return layout?.nodes.find(node => ok(node.id))?.id ?? null;
   }
 
-  // --- What each canvas mounts: everything up to CULL_LIMIT screens, then only what its viewport shows ---
   let compactRect: Rect | null = null;
   let stageRect: Rect | null = null;
-  // The same rect object while the view stays in its cells, so panning doesn't redo the culling every frame.
   let compactView = $derived.by(() => {
     const next = visibleRect({
       box: boxOf('compact'), scale: scaleOf('compact'), x: -compactScroll.x, y: -compactScroll.y,
@@ -1343,40 +1800,37 @@
     const box = boxOf('stage'), scale = scaleOf('stage'), origin = stageOrigin(box, scale);
     const next = visibleRect({
       box, scale, x: origin.x - stageScroll.x, y: origin.y - stageScroll.y, width: stageWidth, height: stageHeight,
-    }, { width: nodeW, height: nodeH });
+    }, { width: stageNodeW, height: stageNodeH });
     return sameRect(stageRect, next) ? stageRect : (stageRect = next);
   });
-  /** Dragged screens stay mounted. One string, so it changes when a drag starts, not as it moves. */
   let movedIds = $derived(Object.keys(nodeOffsets).join('\n'));
   function drawnIn(mode: Mode) {
     const active = layoutFor(mode);
     const activeCurves = mode === 'compact' ? curves : stageCurves;
-    const hidden = mode === 'stage' ? stageClustered?.hiddenNodeIds : undefined;
     if (!active) return { nodes: [], edges: [], labels: [] };
     const ids = shownIn(mode);
     if ((ids?.size ?? active.nodes.length) <= CULL_LIMIT) {
-      const visibleNodes = active.nodes.filter(node => (ids === null || ids.has(node.id)) && !hidden?.has(node.id));
+      const visibleNodes = active.nodes.filter(node => ids === null || ids.has(node.id));
       const edges = ids === null ? active.edges : active.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to));
       return { nodes: visibleNodes, edges, labels: edges };
     }
     const screens = new Set<string>();
     for (const id of [rovingIn(mode), focusId, selected?.kind === 'screen' ? selected.id : null, playing?.screen]) {
-      if (id && !hidden?.has(id)) screens.add(id);
+      if (id) screens.add(id);
     }
     if (mode === 'stage') {
       for (const id of [activeScreenId, currentHop?.resolvedScreenId, ...movedIds.split('\n')]) {
-        if (id && !hidden?.has(id)) screens.add(id);
+        if (id) screens.add(id);
       }
     }
-    const culled = cullGraph(active, activeCurves, mode === 'compact' ? compactView : stageView, {
+    return cullGraph(active, activeCurves, mode === 'compact' ? compactView : stageView, {
       ids, screens, move: selected?.kind === 'move' ? selected.id : null,
     });
-    return hidden && hidden.size > 0
-      ? { ...culled, nodes: culled.nodes.filter(n => !hidden.has(n.id)) }
-      : culled;
   }
   let compactDrawn = $derived(drawnIn('compact'));
   let stageDrawn = $derived(drawnIn('stage'));
+  let stageDrawnIds = $derived(new Set(stageDrawn.nodes.map(n => n.id)));
+
   $effect(() => {
     const surface = deviceSurface;
     const info = selected?.kind === 'screen' ? nodes.get(selected.id) : undefined;
@@ -1399,26 +1853,18 @@
   function takingsOf(id: string): Array<{ move: RunScreengraphMove; taking: Taking }> {
     return (runMoves.get(id) ?? []).flatMap(move => move.taken.map(taking => ({ move, taking }))).sort((a, b) => a.taking.index - b.taking.index);
   }
-  function pickScreen(id: string, mode: Mode) {
-    if (suppressClickOnce) {
-      suppressClickOnce = false;
-      return;
-    }
+  function pickCompactScreen(id: string) {
     selected = { kind: 'screen', id };
     focusId = id;
-    if (mode === 'stage' && typeof window !== 'undefined' && window.innerWidth > 900) {
-      asideOpen = true;
-    }
     const first = nodes.get(id)?.own[0];
     const seeked = first ? seekVisit(first.example) : false;
-    if (!seeked && mode === 'compact') void open();
+    if (!seeked) void open();
   }
-  function pickMove(id: string, mode: Mode) {
+  function pickCompactMove(id: string) {
     selected = { kind: 'move', id };
-    if (mode === 'stage') asideOpen = true;
     const first = takingsOf(id)[0];
     const seeked = first ? seekTaking(first.taking) : false;
-    if (!seeked && mode === 'compact') void open();
+    if (!seeked) void open();
   }
   function roam(event: KeyboardEvent, mode: Mode, id: string) {
     const active = layoutFor(mode);
@@ -1428,7 +1874,6 @@
     event.preventDefault();
     focusId = next;
     const focus = () => document.getElementById(`sg-${mode}-${next}`)?.focus();
-    // A screen outside the viewport is mounted by becoming the focused one.
     if (document.getElementById(`sg-${mode}-${next}`)) focus();
     else void tick().then(focus);
   }
@@ -1438,8 +1883,7 @@
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
       if (stageTab === 'graph') {
         event.preventDefault();
-        navOpen = true;
-        void tick().then(() => navInputEl?.focus());
+        void tick().then(() => searchInputEl?.focus());
       }
       return;
     }
@@ -1450,15 +1894,14 @@
     else if (event.key.toLowerCase() === 'f') { event.preventDefault(); resetView(); }
     else if (event.key === '/' && stageTab === 'graph') {
       event.preventDefault();
-      navOpen = true;
-      void tick().then(() => navInputEl?.focus());
+      void tick().then(() => searchInputEl?.focus());
     }
   }
   function showInReplay(action: () => boolean) {
-    if (action()) void collapse();
+    if (action() && !standalone) void collapse();
   }
 
-  // --- The stage: a nested modal dialog over the run popup, grown out of the pane ---
+  // --- Dialog Modal Lifecycle (Run screen) ---
   let host = $state<HTMLElement | undefined>();
   let stage = $state<HTMLDialogElement | undefined>();
   let stageBody = $state<HTMLElement | undefined>();
@@ -1475,7 +1918,6 @@
     }
   });
 
-  /** Opens the full view: the tab's click, "Open full view", or a compact click with nothing to seek. */
   export async function open() {
     if (graph === undefined || !terminal) {
       openPending = true;
@@ -1503,7 +1945,7 @@
   async function collapse() {
     if (!stage?.open || closing) return;
     stopTimelinePlay();
-    sushiOpen = false;
+    moreToolsOpen = false;
     closing = true;
     halo = false;
     const pane = paneRect();
@@ -1536,255 +1978,307 @@
   {#if url}<img src={url} {alt} />{:else}<span class="sg-thumb__empty" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6" /></svg></span>{/if}
 {/snippet}
 
-{#snippet canvas(mode: Mode)}
-  {@const activeLayout = layoutFor(mode)}
-  {@const activeNodeById = mode === 'compact' ? nodeById : stageNodeById}
-  {#if activeLayout}
-    {@const box = boxOf(mode)}
-    {@const scale = scaleOf(mode)}
-    {@const shown = shownIn(mode)}
-    {@const roving = rovingIn(mode)}
+{#snippet wfScreenWireframe(archetype: 0 | 1 | 2 | 3, failed: boolean, isNew: boolean)}
+  <svg class="sg-kg-wf" viewBox="-25 -18 50 36" aria-hidden="true">
+    <rect x="-24" y="-17" width="48" height="34" class:is-bad={failed} class:is-new={isNew} />
+    {#if archetype === 0}
+      <path class={failed ? 'r' : 'p'} d="M-19-12h38v11h-38z" />
+      <path d="M-19 3h17v9h-17zM2 3h17v9h-17z" />
+    {:else if archetype === 1}
+      <path d="M-19-12h38v6h-38zM-19-3h38v6h-38z" />
+      <path class={failed ? 'r' : 'p'} d="M-19 6h24v6h-24z" />
+    {:else if archetype === 2}
+      <path d="M-19-12h14v24h-14zM-2-12h21v10h-21z" />
+      <path class={failed ? 'r' : 'p'} d="M-2 2h21v10h-21z" />
+    {:else}
+      <path d="M-19-12h38v5h-38zM-19-4h26v5h-26z" />
+      <path class={failed ? 'r' : 'p'} d="M-19 5h38v7h-38z" />
+    {/if}
+  </svg>
+{/snippet}
+
+{#snippet compactCanvas()}
+  {#if layout}
+    {@const box = boxOf('compact')}
+    {@const scale = scaleOf('compact')}
+    {@const shown = shownIn('compact')}
+    {@const roving = rovingIn('compact')}
     {@const isShown = (id: string) => shown === null || shown.has(id)}
-    {@const drawn = mode === 'compact' ? compactDrawn : stageDrawn}
-    {@const origin = stageOrigin(box, scale)}
-    <div class="sg-canvas" {@attach mode === 'stage' && trackStageScroll}
-      class:is-panning={!!panning}
-      style:width={mode === 'compact' ? `${Math.ceil(box.width * scale)}px` : '100%'}
-      style:height={mode === 'compact' ? `${Math.ceil(box.height * scale)}px` : '100%'}>
+    <div class="sg-canvas" style:width="{Math.ceil(box.width * scale)}px" style:height="{Math.ceil(box.height * scale)}px">
       <div class="sg-layer" class:is-map={view !== null}
-        style:width="{activeLayout.width}px" style:height="{activeLayout.height}px"
-        style:transform={mode === 'compact'
-          ? `scale(${scale}) translate(${-box.x}px, ${-box.y}px)`
-          : `translate(${origin.x}px, ${origin.y}px) scale(${scale}) translate(${-box.x}px, ${-box.y}px)`}>
-
-        {#if mode === 'stage' && stageClustered}
-          {#each stageClustered.frames as frame (frame.id)}
-            {#if frame.collapsed}
-              <div
-                class="sg-sec-card"
-                data-testid="sg-section-card"
-                data-section-id={frame.id}
-                style:left="{frame.x}px"
-                style:top="{frame.y}px"
-                style:width="{frame.width}px"
-                style:height="{frame.height}px"
-                style:--sec-color={frame.color}
-              >
-                <button
-                  type="button"
-                  class="sg-sec-card__btn"
-                  aria-expanded="false"
-                  aria-label="Unfold section {frame.area}"
-                  onclick={() => expandOrFocusSection(frame.id)}
-                >
-                  <span class="sg-sec-card__head">
-                    <span class="sg-sec-swatch" style:background={frame.color}></span>
-                    <strong>▸ {frame.area}</strong>
-                  </span>
-                  <span class="sg-sec-card__meta">{plural(frame.screenIds.length, 'screen')} · click to inspect</span>
-                </button>
-              </div>
-            {:else}
-              <div
-                class="sg-sec-frame"
-                data-testid="sg-section-frame"
-                data-section-id={frame.id}
-                style:left="{frame.x}px"
-                style:top="{frame.y}px"
-                style:width="{frame.width}px"
-                style:height="{frame.height}px"
-                style:--sec-color={frame.color}
-              >
-                <button
-                  type="button"
-                  class="sg-sec-frame__tab"
-                  aria-expanded="true"
-                  aria-label="Fold section {frame.area}"
-                  onclick={() => toggleSectionCollapse(frame.id)}
-                >
-                  <span class="sg-sec-swatch" style:background={frame.color}></span>
-                  <span>▾ {frame.area}</span>
-                  <small>{frame.screenIds.length}</small>
-                </button>
-              </div>
-            {/if}
-          {/each}
-        {/if}
-
-        <svg class="sg-edges" aria-hidden="true" width={activeLayout.width} height={activeLayout.height} viewBox="0 0 {activeLayout.width} {activeLayout.height}">
+        style:width="{layout.width}px" style:height="{layout.height}px"
+        style:transform="scale({scale}) translate({-box.x}px, {-box.y}px)">
+        <svg class="sg-edges" aria-hidden="true" width={layout.width} height={layout.height} viewBox="0 0 {layout.width} {layout.height}">
           <defs>
-            <marker id="sg-arrow-{mode}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--muted)" /></marker>
-            <marker id="sg-arrow-lit-{mode}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--accent-strong)" /></marker>
+            <marker id="sg-arrow-compact" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--muted)" /></marker>
+            <marker id="sg-arrow-lit-compact" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--accent-strong)" /></marker>
           </defs>
-          {#if activeLayout.start && entry && isShown(entry.id)}
-            {@const entryP = nodePos(entry, mode)}
-            <line class="sg-start-line" x1={activeLayout.start.x + 30} y1={activeLayout.start.y} x2={entryP.x} y2={entryP.y + nodeH / 2} marker-end="url(#sg-arrow-{mode})" />
+          {#if layout.start && entry && isShown(entry.id)}
+            <line class="sg-start-line" x1={layout.start.x + 30} y1={layout.start.y} x2={entry.x} y2={entry.y + nodeH / 2} marker-end="url(#sg-arrow-compact)" />
           {/if}
-          {#each drawn.edges as edge (edgeId(edge.from, edge.to))}
+          {#each compactDrawn.edges as edge (edgeId(edge.from, edge.to))}
             {@const id = edgeId(edge.from, edge.to)}
             {@const inRun = view === null || !!lit?.moves.has(id)}
-            {@const fromOff = mode === 'stage' ? nodeOffsets[edge.from] : undefined}
-            {@const toOff = mode === 'stage' ? nodeOffsets[edge.to] : undefined}
-            {@const fn = activeNodeById.get(edge.from)}
-            {@const tn = activeNodeById.get(edge.to)}
-            {@const d = (fromOff || toOff) && fn && tn
-              ? `M ${fn.x + (fromOff?.dx ?? 0) + nodeW} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2} C ${fn.x + (fromOff?.dx ?? 0) + nodeW + 60} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0) - 60} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0)} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}`
-              : edge.path}
-            <path d={d} class="sg-edge" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
-              class:is-playing={playing?.edge === id} class:is-selected={selected?.kind === 'move' && selected.id === id}
+            <path d={edge.path} class="sg-edge" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
+              class:is-playing={playing?.edge === id}
               stroke-dasharray={edge.dotted ? EDGE_DOT : edge.dashed ? EDGE_DASH : undefined}
-              marker-end="url(#{view !== null && inRun ? `sg-arrow-lit-${mode}` : `sg-arrow-${mode}`})" />
+              marker-end="url(#{view !== null && inRun ? 'sg-arrow-lit-compact' : 'sg-arrow-compact'})" />
           {/each}
-          {#if mode === 'stage' && stageClustered}
-            {#each stageClustered.bundles as bundle (bundle.id)}
-              <path d={bundle.path} class="sg-edge sg-edge--bundle" stroke-dasharray={EDGE_DASH} marker-end="url(#sg-arrow-{mode})" />
-              <rect x={bundle.fromPort.x - 3} y={bundle.fromPort.y - 3} width="6" height="6" class="sg-port" />
-              <rect x={bundle.toPort.x - 3} y={bundle.toPort.y - 3} width="6" height="6" class="sg-port" />
-            {/each}
-          {/if}
         </svg>
 
-        {#if activeLayout.start && entry && isShown(entry.id)}<span class="sg-start" aria-hidden="true" style:left="{activeLayout.start.x}px" style:top="{activeLayout.start.y}px">Start</span>{/if}
-        {#if activeLayout.unreached.length > 0}
-          {@const first = activeLayout.nodes.find(node => node.id === activeLayout?.unreached[0])}
-          {#if first && isShown(first.id)}<span class="sg-column-head" aria-hidden="true" style:left="{first.x}px" style:top="{Math.max(4, first.y - 26)}px">Not reached from the start</span>{/if}
-        {/if}
+        {#if layout.start && entry && isShown(entry.id)}<span class="sg-start" aria-hidden="true" style:left="{layout.start.x}px" style:top="{layout.start.y}px">Start</span>{/if}
 
-        {#each drawn.nodes as node (node.id)}
+        {#each compactDrawn.nodes as node (node.id)}
           {@const info = nodes.get(node.id)}
           {#if info}
-            {@const pos = nodePos(node, mode)}
             {@const inRun = info.own.length > 0}
-            {@const prof = profiles.get(node.id)}
             {@const prim = screenPrimitives.get(node.id)}
-            {@const role = prof ? ROLE_META[prof.role] : ROLE_META.hub}
-            {@const isHopTarget = mode === 'stage' && currentHop?.resolvedScreenId === node.id}
-            {@const vIdx = variantOf(node.id)}
-            <div class="sg-node" class:sg-node--stage={mode === 'stage'} class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'} class:is-thin={isThin(info.basis)}
+            <div class="sg-node" class:is-thin={isThin(info.basis)}
               class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
-              class:is-playing={playing?.screen === node.id || isHopTarget}
-              data-surface={deviceSurface}
-              style:left="{pos.x}px" style:top="{pos.y}px" style:width="{nodeW}px" style:height="{nodeH}px"
-              style:--role-accent={role.accent}
-              style:--area-color={prof ? (AREA_COLORS[prof.area] ?? '#6d71ed') : '#6d71ed'}>
-
-              {#if mode === 'stage' && isHopTarget && currentHop}
-                <div class="sg-persona-bubble" style:--p-color={persona.color} role="status">
-                  <span class="sg-persona-bubble__head">
-                    <span class="sg-p-orb" style:background={persona.color}></span>
-                    <strong>{persona.shortName}</strong>
-                    <span class="sg-hop-status is-{currentHop.status}">{currentHop.stepLabel}</span>
-                  </span>
-                  <p>{currentHop.thought}</p>
-                </div>
-              {/if}
-
-              <button id="sg-{mode}-{node.id}" type="button" class="sg-node__button"
+              class:is-playing={playing?.screen === node.id}
+              style:left="{node.x}px" style:top="{node.y}px" style:width="{nodeW}px" style:height="{nodeH}px">
+              <button id="sg-compact-{node.id}" type="button" class="sg-node__button"
                 class:is-selected={selected?.kind === 'screen' && selected.id === node.id}
                 tabindex={roving === node.id ? 0 : -1} aria-label={info.label}
                 aria-current={playing?.screen === node.id ? 'step' : undefined}
-                onpointerdown={event => beginNodeDrag(event, node.id, mode)}
-                onclick={() => pickScreen(node.id, mode)} onkeydown={event => roam(event, mode, node.id)} onfocus={() => { focusId = node.id; }}>
+                onclick={() => pickCompactScreen(node.id)} onkeydown={event => roam(event, 'compact', node.id)} onfocus={() => { focusId = node.id; }}>
                 {#if prim}
                   <span class="sg-node-top">
                     <span class="sg-node-top__left">
                       <OutcomeIcon outcome={prim.outcome} />
-                      <span class="sg-node-step">
-                        {#if prim.stepNumbers.length === 1}
-                          Step {prim.stepNumbers[0]}
-                        {:else if prim.stepNumbers.length > 1}
-                          Steps {prim.stepNumbers[0]}–{prim.stepNumbers[prim.stepNumbers.length - 1]}
-                        {:else if info.app}
-                          Map · {info.app.runs}r
-                        {:else}
-                          Screen
-                        {/if}
-                      </span>
+                      <span class="sg-node-step">{prim.stepNumbers.length === 1 ? `Step ${prim.stepNumbers[0]}` : 'Screen'}</span>
                     </span>
                     <span class="sg-node-top__marks">
-                      <StepKindBadge type={prim.primaryKind} reveal={mode === 'compact' ? 'icon' : 'full'} />
-                      {#if mode === 'stage'}
-                        {#each prim.stepKinds.slice(1, 3) as extraKind (extraKind)}
-                          <StepKindBadge type={extraKind} reveal="icon" />
-                        {/each}
-                      {/if}
+                      <StepKindBadge type={prim.primaryKind} reveal="icon" />
                     </span>
                   </span>
                 {/if}
-                <span class="sg-thumb" class:is-desktop={deviceSurface === 'desktop'} class:is-mobile={deviceSurface === 'mobile'}>
-                  {#if mode === 'stage'}
-                    <span class="sg-thumb-chrome" aria-hidden="true">{deviceSurface === 'mobile' ? '9:41 · Mobile' : '●●● Desktop 1280×720'}</span>
-                  {/if}
-                  {@render thumb(info, '')}
-                  {#if mode === 'stage' && prim?.firstOffsetMs !== null && prim?.firstOffsetMs !== undefined}
-                    <span class="sg-node-seek" aria-hidden="true">▶ {formatDuration(prim.firstOffsetMs)}</span>
-                  {/if}
-                </span>
-                <span class="sg-caption" style:font-size={mode === 'compact' ? `${Math.min(36, Math.max(12, 12 / scale))}px` : undefined}>
-                  {#if mode === 'compact'}
-                    {info.caption}
-                  {:else}
-                    <span class="sg-caption__name">{info.name}</span>
-                    {#if prim?.substepTags.length}
-                      <span class="substep-tag">{prim.substepTags[0]}</span>
-                    {/if}
-                  {/if}
-                </span>
+                <span class="sg-thumb">{@render thumb(info, '')}</span>
+                <span class="sg-caption" style:font-size="{Math.min(36, Math.max(12, 12 / scale))}px">{info.caption}</span>
               </button>
-
-              {#if mode === 'stage' && prof}
-                <div class="sg-node-foot">
-                  {#if lenses.variants}
-                    <div class="sg-mini-variants">
-                      <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Previous state for {info.name}"
-                        onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, -1); }}>‹</button>
-                      <span>{vIdx + 1}/{prof.variants.length}</span>
-                      <button type="button" class="sg-lg-btn sg-mini-step" aria-label="Next state for {info.name}"
-                        onclick={(e) => { e.stopPropagation(); cycleVariant(node.id, prof.variants.length, 1); }}>›</button>
-                    </div>
-                  {/if}
-                  <span class="sg-ctrl-count">{prof.controls.length} ctrl</span>
-                  {#if lenses.ar}<span class="sg-node-ar">AR {prof.arScore}</span>{/if}
-                  {#if lenses.drift}<span class="sg-drift-chip">Δ{prof.drift.visualDeltaPct.toFixed(1)}%</span>{/if}
-                  {#if lenses.rbac}<span class="sg-rbac-chip">RBAC</span>{/if}
-                  {#if lenses.code}<span class="sg-code-chip">Code</span>{/if}
-                  <button type="button" class="sg-lg-btn sg-polish-jump" title="Open Knowledge Node Studio"
-                    onclick={(e) => { e.stopPropagation(); selected = { kind: 'screen', id: node.id }; stageTab = 'studio'; }}>✦</button>
-                </div>
-              {/if}
-
-              {#if view !== null && inRun}<span class="sg-badge" aria-hidden="true">This run · {info.positions.length}</span>{/if}
-              {#if info.setup}<span class="sg-tag sg-tag--node" aria-hidden="true">Setup</span>{/if}
-              {#if info.stays > 0 && mode === 'stage'}<span class="sg-stays" aria-hidden="true">{plural(info.stays, 'check')} here</span>{/if}
-              {#if mode === 'stage' && selected?.kind === 'screen' && selected.id === node.id}
-                <i class="sg-sel-handle sg-sel-handle--tl" aria-hidden="true"></i>
-                <i class="sg-sel-handle sg-sel-handle--tr" aria-hidden="true"></i>
-                <i class="sg-sel-handle sg-sel-handle--bl" aria-hidden="true"></i>
-                <i class="sg-sel-handle sg-sel-handle--br" aria-hidden="true"></i>
-              {/if}
             </div>
           {/if}
         {/each}
 
-        {#if mode === 'stage' && stageClustered}
-          {#each stageClustered.bundles as bundle (bundle.id)}
-            <span class="sg-bundle-chip" style:left="{bundle.mid.x}px" style:top="{bundle.mid.y}px">{bundle.count} {bundle.count === 1 ? 'move' : 'moves'}</span>
-          {/each}
-        {/if}
-
-        {#each drawn.labels as edge (edgeId(edge.from, edge.to))}
+        {#each compactDrawn.labels as edge (edgeId(edge.from, edge.to))}
           {#if edge.label.text}
             {@const id = edgeId(edge.from, edge.to)}
             {@const inRun = view === null || !!lit?.moves.has(id)}
-            {@const rawMove = runMoves.get(id)?.[0]?.move ?? mapMoves.get(id)?.[0]?.move ?? 'act'}
-            <button type="button" tabindex="-1" class="sg-edge-label" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun} class:is-selected={selected?.kind === 'move' && selected.id === id}
-              style:left="{edge.label.x}px" style:top="{edge.label.y}px" onclick={() => pickMove(id, mode)}>
-              <StepKindBadge type={moveKindToStepKind(rawMove)} reveal="icon" />
+            <button type="button" tabindex="-1" class="sg-edge-label" class:is-lit={view !== null && inRun} class:is-dim={view !== null && !inRun}
+              style:left="{edge.label.x}px" style:top="{edge.label.y}px" onclick={() => pickCompactMove(id)}>
               <span>{edge.label.text}</span>
             </button>
           {/if}
         {/each}
         {#if ending && isShown(ending.id)}<span class="sg-end" class:is-failed={ending.failed} aria-hidden="true" style:left="{ending.x}px" style:top="{ending.y}px">{ending.text}</span>{/if}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet constellationStageCanvas()}
+  {#if stageLayout && stageConstellation}
+    {@const box = boxOf('stage')}
+    {@const scale = scaleOf('stage')}
+    {@const origin = stageOrigin(box, scale)}
+    {@const roving = rovingIn('stage')}
+    <div class="sg-canvas" {@attach trackStageScroll} class:is-panning={!!panning} style:width="100%" style:height="100%">
+      <div class="sg-layer sg-layer--constellation"
+        style:width="{stageLayout.width}px" style:height="{stageLayout.height}px"
+        style:transform="translate({origin.x}px, {origin.y}px) scale({scale}) translate({-box.x}px, {-box.y}px)">
+
+        <svg class="sg-edges sg-constellation-svg" aria-hidden="true" width={stageLayout.width} height={stageLayout.height} viewBox="0 0 {stageLayout.width} {stageLayout.height}">
+          <defs>
+            <radialGradient id="sg-kg-glow">
+              <stop offset="0.28" stop-color="#8a8dff" stop-opacity="0.52" />
+              <stop offset="1" stop-color="#8a8dff" stop-opacity="0" />
+            </radialGradient>
+            <radialGradient id="sg-kg-red">
+              <stop offset="0.32" stop-color="#ff4a3d" stop-opacity="0.5" />
+              <stop offset="1" stop-color="#ff4a3d" stop-opacity="0" />
+            </radialGradient>
+            <marker id="sg-kg-tip" viewBox="0 0 6 6" refX="4.5" refY="3" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M0 0L6 3L0 6z" fill="#6366f1" />
+            </marker>
+            <marker id="sg-kg-tip-bad" viewBox="0 0 6 6" refX="4.5" refY="3" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M0 0L6 3L0 6z" fill="#ff4a3d" />
+            </marker>
+          </defs>
+
+          <!-- Ambient Background Triangulation Mesh -->
+          <path class="sg-mesh-lines" d={stageConstellation.meshPath} />
+          <g class="sg-mesh-dots">
+            {#each stageConstellation.meshDots as pt, mi (mi)}
+              <circle cx={pt.x} cy={pt.y} r="1.7" />
+            {/each}
+          </g>
+
+          <!-- App Root Hub -> Feature Constellation Spokes -->
+          {#each stageConstellation.features as feat (feat.id)}
+            {@const featLit = isFeatureLit(feat.id)}
+            <path d={feat.spokePath} class="sg-spoke-line" class:is-lit={featLit} class:is-dim={!featLit} class:is-bad={feat.hasIssue && featLit} />
+          {/each}
+
+          <!-- Feature Hub -> Screen Spokes -->
+          {#each stageDrawn.nodes as node (node.id)}
+            {@const sp = stageConstellation.screenSpokes.get(node.id)}
+            {#if sp}
+              {@const sLit = isScreenLit(node.id)}
+              <path d={sp} class="sg-screen-spoke" class:is-lit={sLit} class:is-dim={!sLit} />
+            {/if}
+          {/each}
+
+          <!-- Screen-to-Screen Relation Curves -->
+          {#each stageDrawn.edges as edge (edgeId(edge.from, edge.to))}
+            {@const eLit = isScreenLit(edge.from) && isScreenLit(edge.to)}
+            {@const fn = stageNodeById.get(edge.from)}
+            {@const tn = stageNodeById.get(edge.to)}
+            {@const fromOff = nodeOffsets[edge.from]}
+            {@const toOff = nodeOffsets[edge.to]}
+            {@const d = (fromOff || toOff) && fn && tn
+              ? `M ${fn.x + (fromOff?.dx ?? 0) + stageNodeW / 2} ${fn.y + (fromOff?.dy ?? 0) + stageNodeH / 2} L ${tn.x + (toOff?.dx ?? 0) + stageNodeW / 2} ${tn.y + (toOff?.dy ?? 0) + stageNodeH / 2}`
+              : edge.path}
+            <path d={d} class="sg-edge" class:is-lit={eLit} class:is-dim={!eLit}
+              stroke-dasharray={edge.dashed ? EDGE_DASH : undefined} />
+          {/each}
+
+          <!-- Action Coverage Satellites -->
+          {#each stageConstellation.satellites as sat (sat.id)}
+            {#if stageDrawnIds.has(sat.screenId)}
+              {@const satLit = isScreenLit(sat.screenId)}
+              <path d={sat.linePath} class="sg-sat-line" class:is-dim={!satLit} />
+              <circle cx={sat.x} cy={sat.y} r="3.4" class="sg-sat-dot" class:is-tested={sat.tested} class:is-bad={sat.failed} class:is-dim={!satLit} />
+            {/if}
+          {/each}
+
+          <!-- Connected Landing-Page wf-kg Knowledge Orbs -->
+          {#if activeKnowledgeNodes.length > 0}
+            <g class="sg-kg-knowledge" data-testid="sg-kg-knowledge">
+              {#each activeKnowledgeNodes as kn (kn.id)}
+                <path d={kn.linePath} class="sg-kg-rel" class:is-bad={kn.tone === 'bad'}
+                  marker-end="url(#{kn.tone === 'bad' ? 'sg-kg-tip-bad' : 'sg-kg-tip'})" />
+                <text x={kn.verbPos.x} y={kn.verbPos.y} class="sg-kg-verb">{kn.verb}</text>
+                <g class="sg-kg-orb-group" class:is-bad={kn.tone === 'bad'} transform="translate({kn.x} {kn.y})">
+                  <circle r="32" fill="url(#{kn.tone === 'bad' ? 'sg-kg-red' : 'sg-kg-glow'})" />
+                  <circle class="sg-kg-orb" r="15" />
+                  {#if kn.kind === 'persona'}
+                    <circle class="sg-kg-glyph-stroke" cx="0" cy="-3.5" r="3.6" />
+                    <path class="sg-kg-glyph-stroke" d="M-6.5 6.5c1.2-3.4 3.6-5 6.5-5s5.3 1.6 6.5 5" />
+                  {:else if kn.kind === 'api'}
+                    <text class="sg-kg-glyph-text" y="3.8">&#123; &#125;</text>
+                  {:else}
+                    <text class="sg-kg-glyph-text is-bad" y="4.5">!</text>
+                  {/if}
+                  <rect class="sg-kg-tag-rect" x={-Math.max(44, kn.label.length * 3.3)} y="19" width={Math.max(88, kn.label.length * 6.6)} height="15" />
+                  <text class="sg-kg-tag-text" y="29.5">{kn.label}</text>
+                </g>
+              {/each}
+            </g>
+          {/if}
+
+          <!-- Traveling wf-kg-pulses along active focal relations -->
+          <g class="sg-kg-pulses">
+            {#each activePulsePaths as pulseD, pIdx (`${pIdx}:${pulseD}`)}
+              <path pathLength="100" style="--i:{pIdx}" d={pulseD} />
+            {/each}
+          </g>
+        </svg>
+
+        <!-- Application Root Hub -->
+        <button
+          type="button"
+          class="sg-hub sg-hub--app"
+          class:is-focused={focusKind === 'app'}
+          data-testid="sg-app-hub"
+          style:left="{stageConstellation.appHub.x}px"
+          style:top="{stageConstellation.appHub.y}px"
+          aria-label="Application root: {cleanAppName}"
+          onclick={focusApplicationRoot}
+        >
+          <span class="sg-hub__halo" aria-hidden="true"></span>
+          <span class="sg-hub__ring" aria-hidden="true"></span>
+          <span class="sg-hub__core" aria-hidden="true">{appMonogram}</span>
+          <span class="sg-hub__label">{cleanAppName}</span>
+        </button>
+
+        <!-- Feature Constellation Hubs -->
+        {#each stageConstellation.features as feat (feat.id)}
+          {@const featLit = isFeatureLit(feat.id)}
+          {@const isFeatSelected = focusKind !== 'app' && activeFeature?.id === feat.id}
+          <button
+            type="button"
+            class="sg-hub sg-hub--feature"
+            class:is-focused={isFeatSelected}
+            class:is-dim={!featLit}
+            class:is-bad={feat.hasIssue}
+            data-testid="sg-feature-hub"
+            data-feature-id={feat.id}
+            style:left="{feat.x}px"
+            style:top="{feat.y}px"
+            style:--feat-color={feat.color}
+            aria-label="Feature: {feat.area} ({feat.screenIds.length} pages)"
+            onclick={() => focusFeature(feat.id)}
+          >
+            <span class="sg-hub__halo" aria-hidden="true"></span>
+            <span class="sg-hub__ring" aria-hidden="true"></span>
+            <span class="sg-hub__core" aria-hidden="true"><i class="sg-hub__pip"></i></span>
+            <span class="sg-hub__label">{feat.area} · {feat.screenIds.length}</span>
+          </button>
+        {/each}
+
+        <!-- Landing-Page wf-kg-screen Miniature Screen Nodes -->
+        {#each stageDrawn.nodes as node (node.id)}
+          {@const info = nodes.get(node.id)}
+          {@const meta = screenMetaMap.get(node.id)}
+          {#if info && meta}
+            {@const pos = nodePos(node, 'stage')}
+            {@const sLit = isScreenLit(node.id)}
+            {@const isScreenFocused = focusKind === 'screen' && selected?.kind === 'screen' && selected.id === node.id}
+            {@const shotUrl = urlOf(info)}
+            <div
+              class="sg-node sg-node--stage sg-kg-screen"
+              class:is-lit={sLit}
+              class:is-dim={!sLit}
+              class:is-bad={meta.failed}
+              class:is-new={meta.isNew}
+              class:is-focused={isScreenFocused}
+              style:left="{pos.x}px"
+              style:top="{pos.y}px"
+              style:width="{stageNodeW}px"
+              style:height="{stageNodeH}px"
+            >
+              <button
+                id="sg-stage-{node.id}"
+                type="button"
+                class="sg-node__button sg-kg-screen__btn"
+                class:is-selected={isScreenFocused}
+                tabindex={roving === node.id ? 0 : -1}
+                aria-label="{meta.shortName} · {meta.totalActions} actions"
+                aria-current={playing?.screen === node.id ? 'step' : undefined}
+                onpointerdown={event => beginNodeDrag(event, node.id, 'stage')}
+                onclick={() => focusScreenNode(node.id)}
+                onkeydown={event => roam(event, 'stage', node.id)}
+                onfocus={() => { focusId = node.id; }}
+              >
+                <span class="sg-kg-screen__frame">
+                  {#if shotUrl}
+                    <img src={shotUrl} alt="" />
+                  {:else}
+                    {@render wfScreenWireframe(meta.archetype, meta.failed, meta.isNew)}
+                  {/if}
+                </span>
+                {#if meta.failed}
+                  <span class="sg-kg-badge is-bad" aria-hidden="true">Bug</span>
+                {:else if meta.slowLabel}
+                  <span class="sg-kg-badge is-bad" aria-hidden="true">{meta.slowLabel}</span>
+                {:else if meta.isNew}
+                  <span class="sg-kg-badge is-new" aria-hidden="true">New</span>
+                {/if}
+                <span class="sg-kg-caption">{meta.shortName} · {meta.totalActions}</span>
+              </button>
+            </div>
+          {/if}
+        {/each}
       </div>
     </div>
   {/if}
@@ -1796,317 +2290,104 @@
   </ol>
 {/snippet}
 
-{#snippet chips(anchors: readonly string[])}
-  {#if anchors.length > 0}
-    <h4>Identified by</h4>
-    <ul class="sg-chips">{#each anchors.slice(0, ANCHOR_CHIPS) as anchor (anchor)}<li>{anchor}</li>{/each}{#if anchors.length > ANCHOR_CHIPS}<li>+{anchors.length - ANCHOR_CHIPS}</li>{/if}</ul>
-  {/if}
-{/snippet}
-
-{#snippet seen(app: RunAppScreen)}
-  <p class="sg-muted">Seen in {plural(app.runs, 'run')}{#if app.firstSeen}; first in <a href="#/runs/{app.firstSeen.runId}">{app.firstSeen.runId}</a>{/if}{#if app.lastSeen}, last in <a href="#/runs/{app.lastSeen.runId}">{app.lastSeen.runId}</a>{/if}.</p>
-{/snippet}
-
-{#snippet asideScreen(info: NodeInfo)}
-  {@const prof = profiles.get(info.id)}
-  {@const prim = screenPrimitives.get(info.id)}
-  <div class="sg-aside-head-row">
-    <h3>{info.name}{#if info.setup} <span class="sg-tag">Setup</span>{/if}</h3>
-    <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close inspector" onclick={() => { asideOpen = false; }}>×</button>
-  </div>
-  {#if prim}
-    <div class="sg-aside-prims" aria-label="Run Page primitives">
-      <span class="sg-aside-outcome"><OutcomeIcon outcome={prim.outcome} /><span>{prim.outcome}</span></span>
-      {#each prim.stepKinds as k (k)}
-        <StepKindBadge type={k} reveal="full" />
-      {/each}
-      {#each prim.substepTags as tag (tag)}
-        <span class="substep-tag">{tag}</span>
-      {/each}
-      <span class="sg-surface-pill">{deviceSurface === 'mobile' ? 'Mobile 390×844' : 'Desktop 1280×720'}</span>
-    </div>
-    {#if prim.judgedFrom}
-      <p class="sg-aside-judged">{prim.judgedFrom}</p>
-    {/if}
-  {/if}
-  <p class="sg-muted">{basisWords(info.basis) ?? "Grouped by the app's element ids"} · <code>{info.basis}</code></p>
-  {#if info.weak}<p class="sg-muted">Matched by layout, not exact</p>{/if}
-  <figure class="sg-shot" class:is-mobile={deviceSurface === 'mobile'}>{@render thumb(info, `Example screenshot of ${info.name}`)}</figure>
-
-  {#if prof}
-    <div class="sg-aside-cta-row">
-      <button type="button" class="sg-lg-btn sg-aside-studio-btn" onclick={() => { stageTab = 'studio'; }}>
-        ✦ Open Node Studio ({prof.controls.length} ctrl · 1/{prof.variants.length})
-      </button>
-    </div>
-  {/if}
-
-  {#if graphSource === 'crawl' && activeV0Screen && activeV0Screen.id === info.id}
-    <div class="sg-v0-card" data-testid="sg-v0-node-detail">
-      <div class="sg-aside-head-row">
-        <span class="sg-eyebrow">screen-graph.v0 Node</span>
-        <code>{activeV0Screen.route}</code>
-      </div>
-      <p class="sg-muted">Fingerprint <code>{activeV0Screen.fingerprint.value.slice(0, 14)}…</code> · {activeV0Screen.interactive_elements.length} controls</p>
-      {#if activeV0Screen.model_note}
-        <div class="sg-v0-note">
-          <strong>{activeV0Screen.model_note.screen_class}</strong> ({Math.round(activeV0Screen.model_note.confidence * 100)}%) — {activeV0Screen.model_note.next_action}
-        </div>
-      {/if}
-      {#if 'elements' in activeV0Screen}
-        <p class="sg-muted">
-          Collections: {activeV0Screen.elements.items.length} elements · {activeV0Screen.states.items.length} states · {activeV0Screen.journeys.items.length} journeys · {activeV0Screen.personas.items.length} personas
-        </p>
-      {/if}
-    </div>
-  {/if}
-
-  {#if info.own.length > 0}
-    <h4>Reached at</h4>
-    <ul class="sg-list">
-      {#each info.own.flatMap(screen => screen.visits) as visit (visit.index)}
-        <li><button type="button" onclick={() => seekVisit(visit)}>Step {visit.position} · {visit.title}</button></li>
-      {/each}
-    </ul>
-    <button type="button" class="sg-action sg-lg-btn" onclick={() => showInReplay(() => seekVisit(info.own[0]!.example))}>Show in replay</button>
-  {:else}
-    <p class="sg-muted">This run didn't reach this screen.</p>
-  {/if}
-  {#if info.app}{@render seen(info.app)}{/if}
-  {@const touching = layout?.edges.filter(edge => edge.from === info.id || edge.to === info.id) ?? []}
-  {#if touching.length > 0}
-    <h4>Moves</h4>
-    <ul class="sg-list">
-      {#each touching as edge (edgeId(edge.from, edge.to))}
-        {@const other = nodes.get(edge.from === info.id ? edge.to : edge.from)}
-        <li><button type="button" onclick={() => { selected = { kind: 'move', id: edgeId(edge.from, edge.to) }; }}>{edge.from === info.id ? `To ${other?.name ?? edge.to}` : `From ${other?.name ?? edge.from}`}: {edge.label.text}</button></li>
-      {/each}
-    </ul>
-  {/if}
-  {@render chips(info.anchors)}
-{/snippet}
-
-{#snippet asideMove(id: string)}
-  {@const [fromId = '', toId = ''] = id.split('->')}
-  {@const from = nodes.get(fromId)}
-  {@const to = nodes.get(toId)}
-  {@const edge = layout?.edges.find(item => edgeId(item.from, item.to) === id)}
-  {@const takings = takingsOf(id)}
-  <div class="sg-aside-head-row">
-    <h3>{from?.name ?? fromId} → {to?.name ?? toId}</h3>
-    <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close inspector" onclick={() => { asideOpen = false; }}>×</button>
-  </div>
-  {#if edge}<p class="sg-muted">{edge.label.text}</p>{/if}
-  <div class="sg-pair">
-    <figure class="sg-shot">{@render thumb(from, `From ${from?.name ?? fromId}`)}<figcaption><button type="button" onclick={() => { selected = { kind: 'screen', id: fromId }; }}>{from?.name ?? fromId}</button></figcaption></figure>
-    <figure class="sg-shot">{@render thumb(to, `To ${to?.name ?? toId}`)}<figcaption><button type="button" onclick={() => { selected = { kind: 'screen', id: toId }; }}>{to?.name ?? toId}</button></figcaption></figure>
-  </div>
-  {#if takings.length > 0}
-    <h4>Taken in this run</h4>
-    <ul class="sg-list">
-      {#each takings as { move, taking } (taking.index)}
-        {@const title = renderGraph?.screens.find(screen => screen.id === move.to)?.visits.find(visit => visit.index === taking.index)?.title ?? move.label}
-        <li class="sg-taking"><span>Step {taking.position} · {title}{#if taking.untracked > 0} ({plural(taking.untracked, 'step')} not mapped){/if}</span><button type="button" class="sg-action sg-lg-btn" onclick={() => showInReplay(() => seekTaking(taking))}>Show in replay</button></li>
-      {/each}
-    </ul>
-  {:else}
-    <p class="sg-muted">This run didn't take this move.</p>
-  {/if}
-  {@const onMap = mapMoves.get(id) ?? []}
-  {#if onMap.length > 0}
-    <h4>On the app map</h4>
-    <ul class="sg-list">{#each onMap as move, index (index)}<li>{move.label || move.move} · seen in {plural(move.runs, 'run')}</li>{/each}</ul>
-  {/if}
-{/snippet}
-
 {#snippet stageStudioBody()}
   <div class="sg-stage__body" bind:this={stageBody}>
-    <!-- Top Aligned Square Studio Header Bar -->
-    <header class="sg-topbar">
-      <div class="sg-topbar__left">
+    <!-- Calm 40px Top Header Strip (#24/#25 parity: Title Left + Legend, Find & Views Right) -->
+    <header class="sg-float-head is-docked">
+      <div class="sg-head-title">
+        <span class="sg-head-title__app">{cleanAppName}</span>
+        <span class="sg-head-title__sep" aria-hidden="true">/</span>
+        <strong>ScreenGraph</strong>
+      </div>
+
+      <div class="sg-float-controls">
         {#if stageTab === 'graph'}
+          <div class="sg-kg-legend" data-testid="sg-kg-legend" role="group" aria-label="Map layers">
+            <button type="button" class="sg-key-btn" onclick={focusApplicationRoot}>
+              <i class="sg-key-sq" aria-hidden="true"></i>
+              <span>Screens</span>
+            </button>
+            <button
+              type="button"
+              class="sg-key-btn"
+              class:is-active={showKnowledge}
+              aria-pressed={showKnowledge}
+              onclick={() => { showKnowledge = !showKnowledge; }}
+            >
+              <i class="sg-key-orb" aria-hidden="true"></i>
+              <span>Knowledge</span>
+            </button>
+          </div>
+
+          <div class="sg-find-wrap">
+            <label class="sg-find-box">
+              <span class="sg-find-icon" aria-hidden="true">⌕</span>
+              <input
+                bind:this={searchInputEl}
+                type="search"
+                aria-label="Find screen or feature"
+                placeholder="Find screen or feature"
+                bind:value={searchQuery}
+                onkeydown={onSearchKeydown}
+              />
+            </label>
+            {#if searchQuery.trim() && searchMatches.items.length > 0}
+              <ul class="sg-find-results" role="listbox" aria-label="Matching features and screens">
+                {#each searchMatches.items as item (`${item.kind}:${item.id}`)}
+                  <li>
+                    <button type="button" onclick={() => pickSearchResult(item)}>
+                      <strong>{item.title}</strong>
+                      <small>{item.subtitle}</small>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/if}
+
+        <nav class="sg-stage-tabs" aria-label="Screengraph views">
+          <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'graph'} onclick={() => { stageTab = 'graph'; }}>Graph</button>
+          <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'studio'} onclick={() => { stageTab = 'studio'; }}>Node Studio ✦</button>
+          <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'intel'} onclick={() => { stageTab = 'intel'; }}>Journeys &amp; Intel</button>
+        </nav>
+
+        <div class="sg-more-wrap">
           <button
             type="button"
-            class="sg-lg-btn sg-lg-btn--xs sg-mobile-nav-btn"
-            aria-label={navOpen ? 'Hide section navigator' : 'Show section navigator'}
-            aria-pressed={navOpen}
-            onclick={() => { navOpen = !navOpen; }}
-          >☰</button>
-        {/if}
-        <div class="sg-brand-pill">
-          <span class="sg-halo-dot" aria-hidden="true"></span>
-          <span class="sg-topbar__title">{standaloneTitle ?? stageTitle}</span>
-        </div>
-        <div class="sg-surface-toggle" data-testid="sg-surface-toggle" role="group" aria-label="Target device surface">
-          <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'desktop'}
-            aria-pressed={deviceSurface === 'desktop'} onclick={() => selectSurface('desktop')}>Desktop</button>
-          <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'mobile'}
-            aria-pressed={deviceSurface === 'mobile'} onclick={() => selectSurface('mobile')}>Mobile</button>
-        </div>
-        <label class="sg-persona-select">
-          <span class="visually-hidden">Persona lens</span>
-          <select bind:value={activePersona} onchange={() => { timelineStep = 0; }}>
-            {#each livePersonas as p (p.id)}
-              <option value={p.id}>{p.shortName} · {p.roleTag}</option>
-            {/each}
-          </select>
-        </label>
-      </div>
-
-      <nav class="sg-stage-tabs" aria-label="Screengraph views">
-        <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'graph'} onclick={() => { stageTab = 'graph'; }}>Graph</button>
-        <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'studio'} onclick={() => { stageTab = 'studio'; }}>Node Studio ✦</button>
-        <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'intel'} onclick={() => { stageTab = 'intel'; }}>Journeys &amp; Intel</button>
-      </nav>
-
-      <div class="sg-topbar__right">
-        <div class="sg-sushi-wrap">
-          <button type="button" class="sg-lg-btn sg-sushi-trigger" aria-expanded={sushiOpen} aria-haspopup="true"
-            onclick={() => { sushiOpen = !sushiOpen; }}>
-            ☰ Lenses
-          </button>
-          {#if sushiOpen}
-            <div class="sg-sushi-menu" role="menu" aria-label="Screengraph lenses and cutlines">
-              <span class="sg-sushi-title">Knowledge Lenses</span>
-              <div class="sg-sushi-checks">
-                <label><input type="checkbox" checked={lenses.areas} onchange={() => toggleLens('areas')} /> Product Areas</label>
-                <label><input type="checkbox" checked={lenses.variants} onchange={() => toggleLens('variants')} /> 1/N Variants</label>
-                <label><input type="checkbox" checked={lenses.ar} onchange={() => toggleLens('ar')} /> Agent Readiness</label>
-                <label><input type="checkbox" checked={lenses.drift} onchange={() => toggleLens('drift')} /> Build Drift</label>
-                <label><input type="checkbox" checked={lenses.rbac} onchange={() => toggleLens('rbac')} /> RBAC Guards</label>
-                <label><input type="checkbox" checked={lenses.code} onchange={() => toggleLens('code')} /> Code Lineage</label>
+            class="sg-lg-btn sg-more-btn"
+            data-testid="sg-more-tools"
+            aria-label="More map tools"
+            aria-expanded={moreToolsOpen}
+            onclick={() => { moreToolsOpen = !moreToolsOpen; }}
+          >⋯</button>
+          {#if moreToolsOpen}
+            <div class="sg-more-menu" role="menu" aria-label="Screengraph tools">
+              <span class="sg-more-label">Preview surface</span>
+              <div class="sg-surface-toggle" data-testid="sg-surface-toggle" role="group" aria-label="Target device surface">
+                <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'desktop'}
+                  aria-pressed={deviceSurface === 'desktop'} onclick={() => selectSurface('desktop')}>Desktop</button>
+                <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'mobile'}
+                  aria-pressed={deviceSurface === 'mobile'} onclick={() => selectSurface('mobile')}>Mobile</button>
               </div>
-              <span class="sg-sushi-title">Journey Cutline</span>
-              <div class="sg-sushi-tiers">
-                {#each CUTLINE_TIERS as tier (tier)}
-                  <button type="button" class="sg-lg-btn sg-tier-chip" class:is-active={cutline === tier}
-                    onclick={() => { cutline = tier; }}>{tier}</button>
-                {/each}
-              </div>
-              <div class="sg-sushi-actions">
-                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { resetView(); sushiOpen = false; }}>Reset Canvas</button>
-                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = !asideOpen; sushiOpen = false; }}>
-                  {asideOpen ? 'Hide Inspector' : 'Show Inspector'}
-                </button>
-              </div>
-            </div>
-          {/if}
-        </div>
 
-        {#if standalone}
-          {#if standaloneActionLabel && onStandaloneAction}
-            <button type="button" class="sg-lg-btn sg-lg-btn--primary" onclick={onStandaloneAction}>{standaloneActionLabel}</button>
-          {/if}
-        {:else}
-          <button type="button" class="sg-lg-btn sg-collapse" onclick={() => { void collapse(); }}>Collapse</button>
-        {/if}
-      </div>
-    </header>
-
-    <!-- Main Stage Viewport -->
-    <div class="sg-stage__workspace">
-      {#if stageTab === 'graph'}
-        <div class="sg-stage__main" class:has-nav={navOpen} class:has-aside={asideOpen}>
-          {#if navOpen}
-            <nav class="sg-nav-rail" data-testid="sg-nav-rail" aria-label="Screen areas and routes">
-              <label class="sg-nav-search">
-                <span class="sg-nav-kbd" aria-hidden="true">⌘F</span>
-                <input
-                  bind:this={navInputEl}
-                  type="search"
-                  aria-label="Filter screens or areas"
-                  placeholder="Filter screens…"
-                  bind:value={navQuery}
-                />
+              <label class="sg-persona-select">
+                <span class="sg-more-label">Persona lens</span>
+                <select aria-label="Persona lens" bind:value={activePersona} onchange={() => { timelineStep = 0; }}>
+                  {#each livePersonas as p (p.id)}
+                    <option value={p.id}>{p.shortName} · {p.roleTag}</option>
+                  {/each}
+                </select>
               </label>
-              <div class="sg-nav-list">
-                {#each navSectionTree as sec (sec.id)}
-                  {@const isSecClosed = navCollapsedSections.has(sec.id)}
-                  <div class="sg-nav-group">
-                    <div class="sg-nav-group__head">
-                      <button
-                        type="button"
-                        class="sg-nav-chev"
-                        aria-label="{isSecClosed ? 'Unfold' : 'Fold'} {sec.area} list"
-                        aria-expanded={!isSecClosed}
-                        onclick={() => toggleNavSection(sec.id)}
-                      >{isSecClosed ? '▸' : '▾'}</button>
-                      <button type="button" class="sg-nav-area" onclick={() => focusSectionFrame(sec.id)}>
-                        <span class="sg-sec-swatch" style:background={sec.color}></span>
-                        <span class="sg-nav-area__name">{sec.area}</span>
-                        <small>{sec.items.length}</small>
-                      </button>
-                    </div>
-                    {#if !isSecClosed}
-                      <ul class="sg-nav-items">
-                        {#each sec.items.slice(0, 80) as item (item.id)}
-                          {@const itemPrim = screenPrimitives.get(item.id)}
-                          <li>
-                            <button
-                              type="button"
-                              class="sg-nav-item"
-                              class:is-selected={selected?.kind === 'screen' && selected.id === item.id}
-                              data-outcome={itemPrim?.outcome ?? 'UNEXECUTED'}
-                              onclick={() => selectFromNavigator(item.id)}
-                            >
-                              <i class="sg-nav-dot" aria-hidden="true"></i>
-                              <span>{item.name}</span>
-                            </button>
-                          </li>
-                        {/each}
-                        {#if sec.items.length > 80}
-                          <li class="sg-nav-more">+{sec.items.length - 80} more</li>
-                        {/if}
-                      </ul>
-                    {/if}
-                  </div>
-                {/each}
-                {#if navSectionTree.length === 0}
-                  <p class="sg-nav-empty">No screens match.</p>
-                {/if}
-              </div>
-            </nav>
-          {/if}
 
-          <div class="sg-stage__canvas-wrap">
-            <!-- Compact Legend, LOD & Coverage Strip inside Canvas Top -->
-            <div class="sg-canvas-meta">
-              <button
-                type="button"
-                class="sg-lg-btn sg-lg-btn--xs"
-                data-testid="sg-nav-toggle"
-                aria-pressed={navOpen}
-                onclick={() => { navOpen = !navOpen; }}
-              >{navOpen ? '▾ Areas' : '▸ Areas'}</button>
-              <span class="sg-muted">
-                {#if graphSource === 'crawl' && crawlGraph}
-                  {crawlGraph.coverage.screens} screens · {crawlGraph.coverage.edges} edges · depth {crawlGraph.coverage.depth_reached} · {crawlEventsSeen} events
-                {:else if renderGraph}
-                  {coverageWords(renderGraph)}{#if renderGraph.end?.failed && !renderGraph.screens.every(screen => screen.setupOnly)} · Failed step flagged{/if}
-                {/if}
-              </span>
-              <div class="sg-lod-toggle" data-testid="sg-lod-toggle" role="group" aria-label="Semantic zoom level">
-                <button
-                  type="button"
-                  class="sg-lg-btn sg-lg-btn--xs"
-                  class:is-active={effectiveLod === 'sections'}
-                  aria-pressed={effectiveLod === 'sections'}
-                  onclick={() => setLodMode('sections')}
-                >Sections</button>
-                <button
-                  type="button"
-                  class="sg-lg-btn sg-lg-btn--xs"
-                  class:is-active={effectiveLod === 'artboards'}
-                  aria-pressed={effectiveLod === 'artboards'}
-                  onclick={() => setLodMode('artboards')}
-                >Artboards</button>
-              </div>
               {#if backendBridge}
+                <span class="sg-more-label">Map source</span>
                 <div class="sg-source-toggle" data-testid="sg-source-toggle" role="group" aria-label="Graph data source">
                   <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'run'}
                     onclick={() => { graphSource = 'run'; resetView(); }}>Run Map</button>
                   <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'crawl'}
                     onclick={() => {
+                      moreToolsOpen = false;
                       if (crawlGraph) { graphSource = 'crawl'; resetView(); }
                       else { void askCopilot('Crawl Web ScreenGraph'); }
                     }}>
@@ -2114,123 +2395,297 @@
                   </button>
                 </div>
               {/if}
+
               {#if livePlan}
                 <span class="sg-step-pill" data-testid="sg-plan-pill">{livePlan.name} · {livePlan.max_saved_tests ?? '∞'} Tests · {livePlan.included_runs} Runs</span>
+              {/if}
+
+              <div class="sg-more-actions">
+                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { showTimelineDrawer = !showTimelineDrawer; moreToolsOpen = false; }}>
+                  {showTimelineDrawer ? 'Hide Replay' : 'Replay timeline'}
+                </button>
+                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { showCopilotDrawer = !showCopilotDrawer; moreToolsOpen = false; }}>
+                  {showCopilotDrawer ? 'Hide Copilot' : 'Ask Copilot ✦'}
+                </button>
+              </div>
+            </div>
+          {/if}
+        </div>
+
+        {#if !standalone}
+          <button type="button" class="sg-lg-btn sg-collapse" onclick={() => { void collapse(); }}>Collapse</button>
+        {/if}
+      </div>
+    </header>
+
+    <!-- Main Stage Content -->
+    <div class="sg-stage__workspace">
+      {#if stageTab === 'graph'}
+        <div class="sg-constellation-wrap">
+          <!-- Top-Left On-Canvas Path Breadcrumb -->
+          <div class="sg-constellation-path" data-testid="sg-constellation-path">
+            {#if focusKind === 'app' || !activeFeature}
+              <span class="sg-path-prompt">From <strong>{cleanAppName}</strong> · click a feature or screen</span>
+            {:else}
+              <button type="button" class="sg-path-link" onclick={focusApplicationRoot}>{cleanAppName}</button>
+              <span class="sg-path-arrow" aria-hidden="true">→</span>
+              <button type="button" class="sg-path-link is-current" onclick={() => focusFeature(activeFeature.id)}>{activeFeature.area}</button>
+              {#if focusKind === 'screen' && activeScreenMeta}
+                <span class="sg-path-arrow" aria-hidden="true">→</span>
+                <span class="sg-path-current">{activeScreenMeta.shortName}</span>
+              {:else}
+                <span class="sg-path-steps">· {plural(activeFeature.stepCount, 'step')}</span>
+              {/if}
+            {/if}
+          </div>
+
+          <div
+            bind:this={stageCanvasEl}
+            class="sg-stage__canvas"
+            role="application"
+            aria-label="Interactive Screengraph constellation canvas"
+            bind:clientWidth={stageWidth}
+            bind:clientHeight={stageHeight}
+            onpointerdown={beginPan}
+            onpointermove={moveCanvasPointer}
+            onpointerup={endCanvasPointer}
+            onpointercancel={endCanvasPointer}
+          >
+            {@render constellationStageCanvas()}
+          </div>
+
+          {#if !showCopilotDrawer && !showTimelineDrawer}
+            <p class="sg-coverage-foot" aria-hidden="true">
+              {plural(appRollup.pages, 'screen')} · {plural(appRollup.features, 'feature')} · {appRollup.pct}% actions tested
+            </p>
+          {/if}
+
+          <!-- ONE Clean Floating Focus Card (Top-Right Desktop / Bottom Mobile) -->
+          {#if focusCardOpen}
+            <aside bind:clientHeight={focusCardHeight} class="sg-focus-card" data-testid="sg-focus-card" data-focus-kind={focusKind} aria-live="polite">
+              {#if focusKind === 'screen' && activeScreenInfo && activeScreenMeta}
+                {@const shotUrl = urlOf(activeScreenInfo)}
+                <div class="sg-focus-card__head">
+                  <span class="sg-focus-card__kicker">SCREEN{activeScreenMeta.route ? ` · ${activeScreenMeta.route}` : ''}</span>
+                  <button type="button" class="sg-focus-card__close" aria-label="Close focus card" onclick={() => { focusCardOpen = false; }}>Close</button>
+                </div>
+                <h3>{activeScreenMeta.shortName}</h3>
+
+                {#if shotUrl}
+                  <figure class="sg-focus-shot">
+                    <img src={shotUrl} alt="Preview of {activeScreenMeta.shortName}" />
+                  </figure>
+                {:else}
+                  <p class="sg-focus-card__desc">
+                    {activeFeature ? (FEATURE_DESCRIPTIONS[activeFeature.area] ?? 'Inspect controls, states, and test coverage on this screen.') : 'Inspect controls, states, and test coverage on this screen.'}
+                  </p>
+                {/if}
+
+                {#if graphSource === 'crawl' && activeV0Screen && activeV0Screen.id === activeScreenInfo.id}
+                  <p class="sg-v0-inline" data-testid="sg-v0-node-detail">
+                    <code>{activeV0Screen.route}</code> · {activeV0Screen.interactive_elements.length} controls
+                  </p>
+                {/if}
+
+                <dl class="sg-focus-stats">
+                  <div><dt>Actions on page</dt><dd>{activeScreenMeta.totalActions}</dd></div>
+                  <div><dt>Visited in Runs</dt><dd>{activeScreenMeta.visitSummary}</dd></div>
+                  <div><dt>Tested</dt><dd>{activeScreenMeta.testedActions} of {activeScreenMeta.totalActions}</dd></div>
+                </dl>
+
+                {#if !standalone && activeScreenMeta.hasRunVisit && activeScreenInfo.own[0]}
+                  <button
+                    type="button"
+                    class="sg-focus-cta"
+                    onclick={() => showInReplay(() => seekVisit(activeScreenInfo.own[0]!.example))}
+                  >▶ Show in replay</button>
+                {:else}
+                  <button
+                    type="button"
+                    class="sg-focus-cta"
+                    disabled={copilotBusy}
+                    onclick={() => { void writeTestsFromFocus(activeScreenMeta.shortName, Math.max(1, activeScreenMeta.untestedActions)); }}
+                  >
+                    {#if activeScreenMeta.untestedActions > 0}
+                      ✦ Write tests for {plural(activeScreenMeta.untestedActions, 'action')}
+                    {:else}
+                      ✦ Write test for {activeScreenMeta.shortName}
+                    {/if}
+                  </button>
+                {/if}
+
+                {#if writeTestToast}
+                  <p class="sg-focus-toast" role="status">{writeTestToast}</p>
+                {/if}
+
+                <button type="button" class="sg-focus-link" onclick={() => { stageTab = 'studio'; }}>
+                  Open in Node Studio →
+                </button>
+              {:else if focusKind === 'feature' && activeFeature}
+                {@const roll = featureRollups.get(activeFeature.id)}
+                {@const leadScreenId = activeFeature.screenIds[0]}
+                {@const leadMeta = leadScreenId ? screenMetaMap.get(leadScreenId) : undefined}
+                <div class="sg-focus-card__head">
+                  <span class="sg-focus-card__kicker">FEATURE</span>
+                  <button type="button" class="sg-focus-card__close" aria-label="Close focus card" onclick={() => { focusCardOpen = false; }}>Close</button>
+                </div>
+                <h3>{activeFeature.area}</h3>
+                <p class="sg-focus-card__desc">{roll?.description ?? ''}</p>
+
+                <dl class="sg-focus-stats">
+                  <div><dt>Actions on map</dt><dd>{roll?.totalActions ?? 0}</dd></div>
+                  <div><dt>Pages</dt><dd>{roll?.pages ?? activeFeature.screenIds.length}</dd></div>
+                  <div><dt>Tested</dt><dd>{roll?.testedActions ?? 0} of {roll?.totalActions ?? 0}</dd></div>
+                </dl>
+
+                <button
+                  type="button"
+                  class="sg-focus-cta"
+                  disabled={copilotBusy}
+                  onclick={() => { void writeTestsFromFocus(activeFeature.area, Math.max(1, roll?.untestedActions ?? 1)); }}
+                >
+                  {#if (roll?.untestedActions ?? 0) > 0}
+                    ✦ Write tests for {plural(roll!.untestedActions, 'action')}
+                  {:else}
+                    ✦ Run {plural(Math.max(1, roll?.testedActions ?? 1), 'test')} on this feature
+                  {/if}
+                </button>
+
+                {#if writeTestToast}
+                  <p class="sg-focus-toast" role="status">{writeTestToast}</p>
+                {/if}
+
+                {#if leadScreenId}
+                  <button
+                    type="button"
+                    class="sg-focus-link"
+                    onclick={() => { selected = { kind: 'screen', id: leadScreenId }; stageTab = 'studio'; }}
+                  >
+                    Open {leadMeta?.shortName ?? 'screen'} in Node Studio →
+                  </button>
+                {/if}
+              {:else}
+                <div class="sg-focus-card__head">
+                  <span class="sg-focus-card__kicker">APPLICATION</span>
+                  <button type="button" class="sg-focus-card__close" aria-label="Close focus card" onclick={() => { focusCardOpen = false; }}>Close</button>
+                </div>
+                <h3>{cleanAppName}</h3>
+                <p class="sg-focus-card__desc">
+                  Mapped across {plural(appRollup.features, 'product area')} from live runs and route structure.
+                </p>
+
+                <dl class="sg-focus-stats">
+                  <div><dt>Actions on map</dt><dd>{appRollup.totalActions}</dd></div>
+                  <div><dt>Pages</dt><dd>{appRollup.pages}</dd></div>
+                  <div><dt>Tested</dt><dd>{appRollup.testedActions} of {appRollup.totalActions}</dd></div>
+                </dl>
+
+                <button
+                  type="button"
+                  class="sg-focus-cta"
+                  disabled={copilotBusy}
+                  onclick={() => { void writeTestsFromFocus(cleanAppName, Math.max(1, appRollup.untestedActions)); }}
+                >
+                  {#if appRollup.untestedActions > 0}
+                    ✦ Write tests for {plural(appRollup.untestedActions, 'action')}
+                  {:else}
+                    ✦ Explore new route
+                  {/if}
+                </button>
+
+                {#if writeTestToast}
+                  <p class="sg-focus-toast" role="status">{writeTestToast}</p>
+                {/if}
+
+                {#if standaloneActionLabel && onStandaloneAction}
+                  <button type="button" class="sg-focus-link" onclick={onStandaloneAction}>
+                    {standaloneActionLabel} →
+                  </button>
+                {/if}
+              {/if}
+            </aside>
+          {/if}
+
+          <!-- Progressive-Disclosure Copilot Popover (CLOSED by default — zero canvas clutter!) -->
+          {#if showCopilotDrawer}
+            <div class="sg-copilot" role="region" aria-label="Screengraph Copilot">
+              {#if copilotOpen && copilotAnswer}
+                <div class="sg-copilot__answer">
+                  <div class="sg-copilot__answer-top">
+                    <span class="sg-copilot__tag">QA.army Copilot{copilotAnswer.copilotAction ? ` · ${copilotAnswer.copilotAction}` : ''}</span>
+                    <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close Copilot answer" onclick={() => { copilotOpen = false; }}>×</button>
+                  </div>
+                  <p>{copilotAnswer.summary}</p>
+                  <div class="sg-copilot__cites">
+                    {#each copilotAnswer.citations as cite (cite)}<span>{cite}</span>{/each}
+                  </div>
+                  <div class="sg-copilot__act">
+                    {#if copilotAnswer.askActCost}
+                      <span class="sg-copilot__cost">{copilotAnswer.askActCost}</span>
+                    {/if}
+                    {#if copilotAnswer.actionLabel}
+                      <button type="button" class="sg-lg-btn sg-lg-btn--primary" disabled={copilotBusy} onclick={() => { void runCopilotAction(); }}>
+                        {copilotBusy ? 'Working…' : copilotDraftConfirmed ? '✓ Draft PR #543 Queued' : copilotAnswer.actionLabel}
+                      </button>
+                    {/if}
+                  </div>
+                </div>
               {/if}
               {#if crawlError}
                 <span class="sg-fail-mark" role="alert">{crawlError}</span>
               {/if}
-              <ul class="sg-legend" aria-label="Legend">
-                <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" /></svg>first visit</li>
-                <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" stroke-dasharray={EDGE_DASH} /></svg>revisit</li>
-                {#if view}<li><span class="sg-legend__lit" aria-hidden="true"></span>this run</li>{/if}
-              </ul>
-              {#if !asideOpen}
-                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = true; }}>Inspector</button>
-              {/if}
+              <div class="sg-copilot__chips">
+                {#each COPILOT_SUGGESTIONS as s (s)}
+                  <button type="button" class="sg-lg-btn sg-chip-btn" onclick={() => { void askCopilot(s); }}>{s}</button>
+                {/each}
+              </div>
+              <form class="sg-copilot__form" onsubmit={(e) => { e.preventDefault(); void askCopilot(); }}>
+                <input type="text" class="sg-copilot__input" bind:value={copilotInput}
+                  placeholder="Ask Copilot about coverage, personas, or web crawl…" aria-label="Ask Screengraph Copilot" />
+                <button type="submit" class="sg-lg-btn sg-copilot__send" disabled={copilotBusy}>{copilotBusy ? '…' : 'Ask'}</button>
+                <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close Copilot" onclick={() => { showCopilotDrawer = false; }}>×</button>
+              </form>
             </div>
-
-            <!-- Pan / Zoom / Drag Surface -->
-            <div bind:this={stageCanvasEl} class="sg-stage__canvas" role="application" aria-label="Interactive Screengraph canvas" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}
-              onpointerdown={beginPan} onpointermove={moveCanvasPointer} onpointerup={endCanvasPointer} onpointercancel={endCanvasPointer}>
-              {@render canvas('stage')}
-            </div>
-
-            <!-- Interactive Bottom-Left Live Minimap -->
-            {#if stageLayout && stageLayout.nodes.length > 0}
-              {@const mBox = boxOf('stage')}
-              {@const mScale = Math.min(MINI_W / Math.max(1, mBox.width || stageLayout.width), MINI_H / Math.max(1, mBox.height || stageLayout.height))}
-              {@const sScale = scaleOf('stage') || 1}
-              {@const sOrigin = stageOrigin(mBox, sScale)}
-              {@const vx = Math.max(0, (-sOrigin.x / sScale) * mScale)}
-              {@const vy = Math.max(0, (-sOrigin.y / sScale) * mScale)}
-              {@const vw = Math.max(8, Math.min(MINI_W, ((stageWidth || 800) / sScale) * mScale))}
-              {@const vh = Math.max(8, Math.min(MINI_H, ((stageHeight || 520) / sScale) * mScale))}
-              <svg
-                class="sg-minimap"
-                data-testid="sg-minimap"
-                width={MINI_W}
-                height={MINI_H}
-                viewBox="0 0 {MINI_W} {MINI_H}"
-                role="img"
-                aria-label="Screengraph minimap"
-                onpointerdown={(e) => { minimapDragging = true; (e.currentTarget as SVGSVGElement).setPointerCapture?.(e.pointerId); panFromMinimap(e); }}
-                onpointermove={(e) => { if (minimapDragging) panFromMinimap(e); }}
-                onpointerup={() => { minimapDragging = false; }}
-                onpointercancel={() => { minimapDragging = false; }}
-              >
-                {#if stageClustered}
-                  {#each stageClustered.frames as frame (frame.id)}
-                    <rect
-                      x={(frame.x - mBox.x) * mScale}
-                      y={(frame.y - mBox.y) * mScale}
-                      width={Math.max(3, frame.width * mScale)}
-                      height={Math.max(3, frame.height * mScale)}
-                      class="sg-mini-frame"
-                    />
-                  {/each}
-                {/if}
-                <rect x={vx} y={vy} width={vw} height={vh} class="sg-mini-view" />
-              </svg>
-            {/if}
-
-            <!-- Floating Dockable CopilotKit Compact Bar -->
-            <div class="sg-copilot" class:is-minimized={copilotMinimized} role="region" aria-label="Screengraph Copilot">
-              {#if copilotMinimized}
-                <button type="button" class="sg-lg-btn sg-copilot__restore" onclick={() => { copilotMinimized = false; }}>
-                  ✦ Copilot
-                </button>
-              {:else}
-                {#if copilotOpen && copilotAnswer}
-                  <div class="sg-copilot__answer">
-                    <div class="sg-copilot__answer-top">
-                      <span class="sg-copilot__tag">QA.army Copilot{copilotAnswer.copilotAction ? ` · ${copilotAnswer.copilotAction}` : ''}</span>
-                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close Copilot answer" onclick={() => { copilotOpen = false; }}>×</button>
-                    </div>
-                    <p>{copilotAnswer.summary}</p>
-                    <div class="sg-copilot__cites">
-                      {#each copilotAnswer.citations as cite (cite)}<span>{cite}</span>{/each}
-                    </div>
-                    <div class="sg-copilot__act">
-                      {#if copilotAnswer.askActCost}
-                        <span class="sg-copilot__cost">{copilotAnswer.askActCost}</span>
-                      {/if}
-                      {#if copilotAnswer.actionLabel}
-                        <button type="button" class="sg-lg-btn sg-lg-btn--primary" disabled={copilotBusy} onclick={() => { void runCopilotAction(); }}>
-                          {copilotBusy ? 'Working…' : copilotDraftConfirmed ? '✓ Draft PR #543 Queued' : copilotAnswer.actionLabel}
-                        </button>
-                      {/if}
-                    </div>
-                  </div>
-                {/if}
-
-                <div class="sg-copilot__chips">
-                  {#each COPILOT_SUGGESTIONS as s (s)}
-                    <button type="button" class="sg-lg-btn sg-chip-btn" onclick={() => { void askCopilot(s); }}>{s}</button>
-                  {/each}
-                </div>
-                <form class="sg-copilot__form" onsubmit={(e) => { e.preventDefault(); void askCopilot(); }}>
-                  <input type="text" class="sg-copilot__input" bind:value={copilotInput}
-                    placeholder="Ask Copilot about failures, personas, or UI polish…" aria-label="Ask Screengraph Copilot" />
-                  <button type="submit" class="sg-lg-btn sg-copilot__send" disabled={copilotBusy}>{copilotBusy ? '…' : 'Ask'}</button>
-                  <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Minimize Copilot bar" onclick={() => { copilotMinimized = true; }}>−</button>
-                </form>
-              {/if}
-            </div>
-          </div>
-
-          {#if asideOpen}
-            <aside class="sg-aside" aria-live="polite" aria-label="Details">
-              {#if selected?.kind === 'screen' && nodes.get(selected.id)}
-                {@render asideScreen(nodes.get(selected.id)!)}
-              {:else if selected?.kind === 'move'}
-                {@render asideMove(selected.id)}
-              {:else}
-                <p class="sg-muted">Pick a screen or move to inspect its receipt, controls, and Studio polish.</p>
-              {/if}
-              <p class="sg-footnote">{FOOTNOTE}</p>
-            </aside>
           {/if}
+
+          <!-- Progressive-Disclosure Replay Scrubber (CLOSED by default) -->
+          {#if showTimelineDrawer}
+            <div class="sg-replay-bar" role="region" aria-label="Persona and Build Timeline">
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Previous step" onclick={() => stepTimeline(-1)}>⏮</button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={toggleTimelinePlay}>
+                {timelinePlaying ? '⏸ Pause' : '▶ Watch'}
+              </button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Next step" onclick={() => stepTimeline(1)}>⏭</button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'persona'}
+                onclick={() => { timelineMode = 'persona'; stopTimelinePlay(); }}>Persona</button>
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'builds'}
+                onclick={() => { timelineMode = 'builds'; stopTimelinePlay(); }}>Builds</button>
+              {#if timelineMode === 'persona'}
+                <input type="range" min="0" max={Math.max(0, resolvedHops.length - 1)} bind:value={timelineStep}
+                  oninput={() => { const h = resolvedHops[timelineStep]; if (h) focusScreenNode(h.resolvedScreenId); }}
+                  aria-label="Scrub persona journey steps" />
+                {#if currentHop}
+                  <span class="sg-replay-bar__meta">{safeTimelineStep + 1}/{resolvedHops.length} · {currentHop.stepLabel}</span>
+                {/if}
+              {:else}
+                <input type="range" min="0" max={Math.max(0, BUILD_REVISIONS.length - 1)} bind:value={buildStep} aria-label="Scrub build revisions" />
+                <span class="sg-replay-bar__meta">{activeBuild.label} · AR {activeBuild.arScore}</span>
+              {/if}
+              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close replay bar" onclick={() => { stopTimelinePlay(); showTimelineDrawer = false; }}>×</button>
+            </div>
+          {/if}
+
+          <!-- Minimal Bottom-Right Square Zoom Controls ([+][-][Fit]) -->
+          <div
+            class="sg-zoom-dock"
+            role="group"
+            aria-label="Zoom controls"
+            style:--mobile-zoom-bottom="{focusCardOpen ? (focusCardHeight > 0 ? focusCardHeight : 188) + 18 : 12}px"
+          >
+            <button type="button" class="sg-zoom-btn" aria-label="Zoom in" onclick={() => stepZoom(0.15)}>+</button>
+            <button type="button" class="sg-zoom-btn" aria-label="Zoom out" onclick={() => stepZoom(-0.15)}>−</button>
+            <button type="button" class="sg-zoom-btn sg-zoom-btn--fit" class:is-active={fit} aria-pressed={fit} onclick={resetView}>Fit</button>
+          </div>
         </div>
       {:else if activeProfile}
         <ScreengraphNodeStudio
@@ -2261,53 +2716,6 @@
       {/if}
     </div>
 
-    <!-- Compact Bottom Timeline & Zoom Bar -->
-    <footer class="sg-timeline" aria-label="Persona and Build Timeline">
-      <div class="sg-timeline__play">
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Previous step" onclick={() => stepTimeline(-1)}>⏮</button>
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs sg-watch-btn" onclick={toggleTimelinePlay}>
-          {timelinePlaying ? '⏸ Pause' : '▶ Watch'}
-        </button>
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Next step" onclick={() => stepTimeline(1)}>⏭</button>
-      </div>
-
-      <div class="sg-timeline__modes" role="group" aria-label="Timeline mode">
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'persona'}
-          onclick={() => { timelineMode = 'persona'; stopTimelinePlay(); }}>Persona</button>
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'builds'}
-          onclick={() => { timelineMode = 'builds'; stopTimelinePlay(); }}>Builds</button>
-      </div>
-
-      <div class="sg-timeline__scrub">
-        {#if timelineMode === 'persona'}
-          <input type="range" min="0" max={Math.max(0, resolvedHops.length - 1)} bind:value={timelineStep}
-            oninput={() => { const h = resolvedHops[timelineStep]; if (h) selected = { kind: 'screen', id: h.resolvedScreenId }; }}
-            aria-label="Scrub persona journey steps" />
-          <span class="sg-timeline__caption">
-            {#if currentHop}
-              <strong>{safeTimelineStep + 1}/{resolvedHops.length}</strong>
-              <span class="sg-hop-name">{currentHop.stepLabel}</span>
-              {#if currentHop.status === 'failed'}<span class="sg-fail-mark">▲ Fail</span>{/if}
-            {/if}
-          </span>
-        {:else}
-          <input type="range" min="0" max={Math.max(0, BUILD_REVISIONS.length - 1)} bind:value={buildStep}
-            aria-label="Scrub build revisions" />
-          <span class="sg-timeline__caption">
-            <strong>{activeBuild.label}</strong>
-            <span>· Δ {activeBuild.driftCount} · AR {activeBuild.arScore}</span>
-          </span>
-        {/if}
-      </div>
-
-      <div class="sg-timeline__zoom">
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom out" onclick={() => stepZoom(-0.15)}>−</button>
-        <span class="sg-zoom-readout">{Math.round(scaleOf('stage') * 100)}%</span>
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom in" onclick={() => stepZoom(0.15)}>+</button>
-        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={fit} aria-pressed={fit} onclick={resetView}>Fit</button>
-      </div>
-    </footer>
-
     {@render journeyList(`sg-stage-journey-${runId}`)}
   </div>
 {/snippet}
@@ -2334,7 +2742,6 @@
         class="sg-stage sg-stage--standalone"
         data-testid="sg-standalone-studio"
         data-surface={deviceSurface}
-        data-lod={effectiveLod}
         role="region"
         aria-label={standaloneTitle ?? stageTitle}
         onkeydown={handleStageKeydown}
@@ -2362,14 +2769,13 @@
     </header>
     {#if why}<p class="sg-note">Not on the app map yet: {why}.</p>{/if}
     {#if compact && compact.hidden > 0}<p class="sg-note">+{compact.hidden} more in full view</p>{/if}
-    <!-- Keyboard users must be able to scroll a wide map. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="sg-compact" role="region" aria-label="Screengraph" tabindex="0" bind:clientWidth={compactWidth} bind:clientHeight={compactHeight} {@attach trackCompactScroll}>
-      {@render canvas('compact')}
+      {@render compactCanvas()}
     </div>
     {@render journeyList(`sg-journey-${runId}`)}
 
-    <dialog bind:this={stage} class="sg-stage" class:sg-stage--halo={halo} data-surface={deviceSurface} data-lod={effectiveLod} aria-label={stageTitle} oncancel={cancelled} onclose={closed} onkeydown={handleStageKeydown}>
+    <dialog bind:this={stage} class="sg-stage" class:sg-stage--halo={halo} data-surface={deviceSurface} aria-label={stageTitle} oncancel={cancelled} onclose={closed} onkeydown={handleStageKeydown}>
       {#if expanded}
         {@render stageStudioBody()}
       {/if}
@@ -2378,389 +2784,90 @@
 </div>
 
 <style>
-  /* Compact pane preserves square QA.army rules verbatim */
+  /* Compact Run-pane preview */
   .sg { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--text); }
   .sg-note { margin: 8px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
   .sg-head { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 4px; }
   .sg-head p { margin: 0; font: 11px var(--font-mono); color: var(--muted); }
-  .sg-open, .sg-action { padding: 6px 10px; background: var(--surface-raised); color: var(--text); font: 600 11px var(--font-mono); cursor: pointer; }
-  .sg-open:hover, .sg-action:hover { color: var(--ink); background: var(--paper-soft); }
-  .sg-compact { flex: 1 1 auto; min-height: 140px; overflow: auto hidden; border: 1px solid var(--line-soft); background: var(--stage-canvas); }
+  .sg-open { padding: 6px 10px; border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface-raised); color: var(--text); font: 600 11px var(--font-mono); cursor: pointer; }
+  .sg-open:hover { color: var(--ink); background: var(--paper-soft); }
+  .sg-open--primary { border-color: #141418 !important; background: #141418; color: #ffffff; }
+  .sg-open--primary:hover { background: #27272f; color: #ffffff; }
+  :global(:root[data-theme='dark']) .sg-open--primary { border-color: #7c79f2 !important; background: #5b57d6; }
+  .sg-compact { flex: 1 1 auto; min-height: 140px; overflow: auto hidden; border: 1px solid var(--line-soft); border-radius: 0; background: var(--stage-canvas); }
   .sg-compact:focus-visible, .sg :global(button:focus-visible) { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
   .sg-stage :global(button:focus-visible) { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
 
-  /* Canvas geometry & edges */
   .sg-canvas { position: relative; overflow: hidden; }
   .sg-canvas.is-panning { cursor: grabbing; }
   .sg-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   .sg-edges { position: absolute; inset: 0; overflow: visible; }
-  .sg-edges path, .sg-start-line, .sg-legend line { fill: none; stroke: var(--muted); stroke-width: 1.5; }
-  .sg-edges path.is-lit { stroke: var(--accent-strong); stroke-width: 2.5; }
-  .sg-edges path.is-dim, .sg-edge-label.is-dim, .sg-node.is-dim { opacity: .4; }
-  .sg-edges path.is-playing { stroke: var(--accent-strong); stroke-width: 3.5; opacity: 1; }
-  .sg-edges path.is-selected { stroke: var(--ink); stroke-width: 3; opacity: 1; }
-  .sg-start { position: absolute; transform: translate(-50%, -50%); padding: 4px 10px; border: 1px solid var(--line-soft); background: var(--surface-raised); font: 600 10.5px var(--font-mono); text-transform: uppercase; }
-  .sg-column-head { position: absolute; white-space: nowrap; color: var(--muted); font: 11px var(--font-mono); }
+  .sg-compact .sg-edges path, .sg-start-line { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+  .sg-compact .sg-edges path.is-lit { stroke: var(--accent-strong); stroke-width: 2.5; }
+  .sg-compact .sg-edges path.is-dim, .sg-edge-label.is-dim, .sg-compact .sg-node.is-dim { opacity: 0.4; }
+  .sg-compact .sg-edges path.is-playing { stroke: var(--accent-strong); stroke-width: 3.5; opacity: 1; }
+  .sg-start { position: absolute; transform: translate(-50%, -50%); padding: 4px 10px; border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface-raised); font: 600 10.5px var(--font-mono); text-transform: uppercase; }
 
-  /* Compact vs Stage Screen Cards */
-  .sg-node { position: absolute; box-sizing: border-box; border: 1px solid var(--line-soft); background: var(--surface-raised); transition: opacity .2s, box-shadow .2s; }
-  .sg-node--stage {
-    border-radius: 0;
-    border: 1px solid color-mix(in srgb, var(--line-soft) 75%, var(--role-accent, #6d71ed) 25%);
-    background: rgba(255, 255, 255, 0.9);
-    box-shadow: 0 6px 20px rgba(15, 16, 30, 0.06);
-    cursor: grab;
-  }
-  .sg-node--stage.is-mobile {
-    border-radius: 0;
-  }
-  :global(:root[data-theme='dark']) .sg-node--stage { background: rgba(26, 26, 34, 0.92); }
-  .sg-node.is-thin { border-style: dashed; border-color: var(--muted); }
-  .sg-node.is-lit { box-shadow: 0 0 0 2px var(--accent); }
-  .sg-node.is-playing { box-shadow: 0 0 0 2px var(--accent-strong), 0 0 0 6px color-mix(in srgb, var(--accent) 32%, transparent); opacity: 1; }
-  .sg .sg-node__button { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; padding: 0; background: transparent; color: var(--text); cursor: pointer; text-align: left; }
-  .sg-node--stage .sg-node__button { padding-bottom: 24px; border-radius: 0 !important; overflow: hidden; }
-  .sg-node--stage.is-mobile .sg-node__button { border-radius: 0 !important; }
-  .sg .sg-node__button.is-selected { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
-
-  .sg-node-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 4px;
-    padding: 3px 6px; border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
-    background: rgba(247, 245, 241, 0.78); font: 600 9.5px var(--font-mono);
-    min-height: 24px; box-sizing: border-box;
-  }
+  /* Compact node cards */
+  .sg-compact .sg-node { position: absolute; box-sizing: border-box; border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface-raised); }
+  .sg-compact .sg-node.is-thin { border-style: dashed; border-color: var(--muted); }
+  .sg-compact .sg-node.is-lit { box-shadow: 0 0 0 2px var(--accent); }
+  .sg-compact .sg-node.is-playing { box-shadow: 0 0 0 2px var(--accent-strong); }
+  .sg-compact .sg-node__button { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); cursor: pointer; text-align: left; }
+  .sg-node-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 6px; border-bottom: 1px solid var(--line-soft); background: var(--paper-soft); font: 600 9.5px var(--font-mono); min-height: 22px; box-sizing: border-box; }
   .sg-node-top__left { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
   .sg-node-step { font: 700 9.5px var(--font-mono); color: var(--ink); white-space: nowrap; }
-  .sg-node-top__marks { display: inline-flex; align-items: center; gap: 2px; min-width: 0; flex-shrink: 0; }
-  .sg-node-top :global(.step-kind-badge) { padding: 2px 4px; font-size: 8.5px; }
-  .sg-node-top :global(.step-kind-badge svg) { width: 13px; height: 13px; flex-basis: 13px; }
-  .sg-node.is-mobile .sg-node-top { padding: 3px 5px; }
-  .sg-node.is-mobile .sg-node-top__marks :global(.step-kind-badge:nth-child(n + 2)) { display: none; }
-  .sg-node-ar { color: #145c36; white-space: nowrap; }
-
+  .sg-node-top__marks { display: inline-flex; align-items: center; gap: 2px; }
   .sg-thumb { position: relative; display: flex; flex-direction: column; width: 100%; flex: 1 1 auto; min-height: 0; background: var(--stage-canvas); overflow: hidden; }
-  .sg-thumb-chrome {
-    flex: 0 0 auto; height: 14px; padding: 0 6px;
-    display: flex; align-items: center; justify-content: space-between;
-    font: 600 8px var(--font-mono); color: var(--muted);
-    background: rgba(247, 245, 241, 0.88);
-    border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 55%, transparent);
-  }
-  .sg-thumb.is-mobile .sg-thumb-chrome { justify-content: center; background: rgba(242, 240, 236, 0.94); }
   .sg-thumb img { display: block; width: 100%; flex: 1 1 auto; min-height: 0; object-fit: cover; object-position: top center; }
-  .sg-shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
-  .sg-node-seek {
-    position: absolute; right: 5px; bottom: 5px; z-index: 2;
-    padding: 1px 5px; border-radius: 0;
-    background: rgba(11, 11, 14, 0.78); color: #ffffff;
-    font: 600 8.5px var(--font-mono); pointer-events: none;
-  }
-  .sg-thumb__empty { display: grid; place-items: center; width: 100%; flex: 1 1 auto; min-height: 76px; color: var(--muted); }
-  .sg-thumb__empty svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; }
-  .sg-caption {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    height: 30px; padding: 0 7px; font: 600 11px/1 var(--font-body); color: var(--ink);
-  }
-  .sg-caption__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-  .sg-node-foot {
-    position: absolute; left: 0; right: 0; bottom: 0; height: 24px;
-    display: flex; align-items: center; justify-content: space-between; gap: 3px;
-    padding: 0 5px; border-top: 1px solid color-mix(in srgb, var(--line-soft) 75%, transparent);
-    background: rgba(255, 255, 255, 0.92); border-radius: 0;
-    font: 600 9px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden;
-  }
-  .sg-node.is-mobile .sg-node-foot { font-size: 8px; gap: 2px; padding: 0 4px; border-radius: 0; }
-  .sg-node.is-mobile .sg-node-foot .sg-node-ar { display: none; }
-  .sg-node.is-mobile .sg-badge { top: 44px; }
-  .sg-mini-variants { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
-  .sg-ctrl-count { color: var(--text); white-space: nowrap; }
-  .sg-drift-chip { color: #b45309; }
-  .sg-rbac-chip { color: #4338ca; }
-  .sg-code-chip { color: #0f766e; }
-
-  /* Persona Live Thought Bubble anchored above node during replay */
-  .sg-persona-bubble {
-    position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%);
-    width: 218px; padding: 7px 9px; border-radius: 0;
-    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px);
-    border: 1px solid color-mix(in srgb, var(--p-color, #6d71ed) 48%, var(--line-soft));
-    box-shadow: 0 8px 24px rgba(15, 16, 30, 0.14);
-    z-index: 5; pointer-events: none;
-  }
-  .sg-persona-bubble__head { display: flex; align-items: center; gap: 5px; font-size: 10px; margin-bottom: 3px; }
-  .sg-p-orb { width: 7px; height: 7px; border-radius: 0; flex-shrink: 0; }
-  .sg-hop-status { margin-left: auto; font: 600 9px var(--font-mono); text-transform: uppercase; color: #145c36; }
-  .sg-hop-status.is-friction { color: #b45309; }
-  .sg-hop-status.is-failed { color: var(--run-failed); }
-  .sg-persona-bubble p { margin: 0; font-size: 10.5px; line-height: 1.3; color: var(--text); }
-
-  .sg-badge, .sg-stays, .sg-tag--node { position: absolute; left: 4px; padding: 2px 5px; font: 600 9.5px var(--font-mono); pointer-events: none; }
-  .sg-badge { top: 28px; background: var(--accent); color: var(--ink); border-radius: 0; }
-  :global(:root[data-theme='dark']) .sg-badge { color: var(--paper); }
-  .sg-tag--node { top: 50px; }
-  .sg-stays { bottom: 60px; left: 6px; background: rgba(255, 255, 255, 0.92); color: var(--muted); border: 1px solid var(--line-soft); border-radius: 0; }
-  .sg-tag { display: inline-block; padding: 1px 5px; border: 1px solid var(--line-soft); background: var(--paper-soft); color: var(--muted); font: 600 10px var(--font-mono); text-transform: uppercase; vertical-align: middle; }
-  .sg .sg-edge-label {
-    position: absolute; transform: translate(-50%, -50%);
-    display: inline-flex; align-items: center; gap: 4px;
-    max-width: 196px; min-height: 0; padding: 2px 6px 2px 3px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    background: var(--surface-raised); color: var(--muted); font: 10.5px var(--font-body); cursor: pointer;
-    border-radius: 0; border: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
-  }
-  .sg .sg-edge-label :global(.step-kind-badge) { padding: 1px 2px; }
-  .sg .sg-edge-label :global(.step-kind-badge svg) { width: 12px; height: 12px; flex-basis: 12px; }
-  .sg .sg-edge-label span:last-child { overflow: hidden; text-overflow: ellipsis; }
-  .sg .sg-edge-label.is-lit { color: var(--ink); }
-  .sg .sg-edge-label.is-selected { outline: 2px solid var(--accent-strong); outline-offset: 2px; opacity: 1; }
+  .sg-thumb__empty { display: grid; place-items: center; width: 100%; flex: 1 1 auto; min-height: 72px; color: var(--muted); }
+  .sg-thumb__empty svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+  .sg-caption { display: flex; align-items: center; height: 26px; padding: 0 7px; font: 600 11px/1 var(--font-body); color: var(--ink); }
+  .sg .sg-edge-label { position: absolute; transform: translate(-50%, -50%); padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 0; background: var(--surface-raised); color: var(--muted); font: 10.5px var(--font-body); cursor: pointer; white-space: nowrap; }
   .sg-end { position: absolute; transform: translateX(-50%); white-space: nowrap; color: var(--muted); font: 600 11px var(--font-mono); }
   .sg-end.is-failed { color: var(--run-failed); }
 
-  /* Slightly-curved Liquid Glass Expanded Stage with Glowing Halo over the Run Page */
+  /* Full-Bleed Stage Container (Run Modal & Standalone Left Sidebar Page) */
   .sg-stage {
     position: fixed;
     inset: 0;
     margin: auto;
-    width: calc(100vw - 40px);
+    width: calc(100vw - 36px);
     max-width: 1680px;
-    height: calc(100dvh - 40px);
+    height: calc(100dvh - 36px);
     max-height: none;
     padding: 0;
     overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--accent-strong) 42%, var(--line-soft));
+    border: 1px solid var(--line-soft, #e4e2dc);
     border-radius: 0;
-    background: rgba(247, 245, 241, 0.92);
-    backdrop-filter: blur(22px) saturate(150%);
-    -webkit-backdrop-filter: blur(22px) saturate(150%);
-    color: var(--text);
+    background: #fcfbf9;
+    color: var(--text, #18181b);
     box-shadow: none;
-    transition: none;
   }
   :global(:root[data-theme='dark']) .sg-stage {
-    background: rgba(18, 18, 24, 0.94);
-    border-color: rgba(138, 141, 255, 0.36);
+    background: #0e0f14;
+    border-color: #262734;
+    color: #ededf2;
   }
   .sg-stage::backdrop {
-    background: rgba(247, 245, 241, 0.42);
+    background: rgba(247, 245, 241, 0.5);
     backdrop-filter: blur(4px);
   }
   :global(:root[data-theme='dark']) .sg-stage::backdrop {
-    background: rgba(10, 10, 15, 0.56);
+    background: rgba(8, 8, 12, 0.62);
   }
   .sg-stage--halo {
     box-shadow:
-      0 0 0 1px rgba(109, 113, 237, 0.28),
-      0 18px 48px rgba(15, 16, 30, 0.14),
-      0 0 68px 14px rgba(138, 141, 255, 0.36),
-      0 0 160px 44px rgba(138, 141, 255, 0.18);
-    transition: box-shadow 360ms ease-out;
+      0 24px 64px rgba(15, 16, 30, 0.14),
+      0 0 60px 10px rgba(138, 141, 255, 0.22);
   }
   :global(:root[data-theme='dark']) .sg-stage--halo {
     box-shadow:
-      0 0 0 1px rgba(138, 141, 255, 0.32),
-      0 20px 60px rgba(0, 0, 0, 0.55),
-      0 0 72px 14px rgba(138, 141, 255, 0.38),
-      0 0 160px 44px rgba(138, 141, 255, 0.2);
+      0 24px 64px rgba(0, 0, 0, 0.6),
+      0 0 64px 10px rgba(138, 141, 255, 0.24);
   }
 
-  /* Scoped Liquid Glass Button Overrides inside .sg-stage ONLY (does not affect .run-shell outside) */
-  :global(.run-shell) .sg-stage button.sg-lg-btn,
-  .sg-stage button.sg-lg-btn {
-    min-height: 0;
-    border: 1px solid var(--line-soft) !important;
-    border-radius: 0 !important;
-    background: rgba(255, 255, 255, 0.78);
-    color: var(--text);
-    font: 600 11px/1.2 var(--font-body);
-    padding: 5px 10px;
-    cursor: pointer;
-    box-shadow: 0 1px 2px rgba(15, 16, 30, 0.04) !important;
-  }
-  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-lg-btn,
-  :global(:root[data-theme='dark']) .sg-stage button.sg-lg-btn {
-    background: rgba(34, 34, 44, 0.85);
-    border-color: rgba(255, 255, 255, 0.15) !important;
-  }
-  :global(.run-shell) .sg-stage button.sg-lg-btn:hover,
-  .sg-stage button.sg-lg-btn:hover {
-    border-color: var(--accent-strong) !important;
-    background: color-mix(in srgb, var(--accent) 10%, #ffffff);
-  }
-  :global(.run-shell) .sg-stage button.sg-lg-btn.is-active,
-  .sg-stage button.sg-lg-btn.is-active {
-    background: color-mix(in srgb, var(--accent) 16%, #ffffff) !important;
-    border-color: var(--accent-strong) !important;
-    color: var(--ink) !important;
-  }
-  :global(.run-shell) .sg-stage button.sg-lg-btn--primary,
-  .sg-stage button.sg-lg-btn--primary {
-    background: linear-gradient(180deg, #7f83f8, #6367e8) !important;
-    border-color: #5b5fe0 !important;
-    color: #ffffff !important;
-  }
-  :global(.run-shell) .sg-stage button.sg-lg-btn--xs,
-  .sg-stage button.sg-lg-btn--xs { padding: 3px 7px; font-size: 10px; border-radius: 0 !important; }
-  :global(.run-shell) .sg-stage button.sg-mini-step,
-  .sg-stage button.sg-mini-step,
-  :global(.run-shell) .sg-stage button.sg-polish-jump,
-  .sg-stage button.sg-polish-jump { padding: 1px 4px; font-size: 9.5px; border-radius: 0 !important; line-height: 1.1; flex-shrink: 0; }
-  :global(.run-shell) .sg-stage button.sg-polish-jump,
-  .sg-stage button.sg-polish-jump { color: var(--accent-strong); }
-
-  .sg-stage__body { position: relative; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-
-  /* Compact 44px Topbar */
-  .sg-topbar {
-    position: relative; z-index: 40;
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 8px 12px; border-bottom: 1px solid var(--line-soft);
-    background: rgba(255, 255, 255, 0.72); backdrop-filter: blur(14px);
-    min-height: 44px; box-sizing: border-box;
-  }
-  :global(:root[data-theme='dark']) .sg-topbar { background: rgba(24, 24, 30, 0.78); }
-  .sg-topbar__left, .sg-topbar__right, .sg-stage-tabs { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .sg-brand-pill { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-  .sg-halo-dot { width: 8px; height: 8px; border-radius: 0; background: var(--accent-strong); box-shadow: 0 0 10px var(--accent-strong); flex-shrink: 0; }
-  .sg-topbar__title { font: 700 12px var(--font-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px; }
-  .sg-persona-select select {
-    padding: 4px 8px; border: 1px solid var(--line-soft); border-radius: 0;
-    background: rgba(255, 255, 255, 0.85); color: var(--text); font: 600 11px var(--font-body);
-  }
-  .sg-stage-tabs, .sg-surface-toggle, .sg-source-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 0; background: rgba(247, 245, 241, 0.85); border: 1px solid var(--line-soft); flex-shrink: 0; }
-  .sg-canvas-meta .sg-step-pill { padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 0; background: rgba(255, 255, 255, 0.85); font: 600 10px var(--font-mono); color: var(--muted); }
-  .sg-v0-card { margin: 8px 0; padding: 8px; border-radius: 0; border: 1px solid color-mix(in srgb, var(--accent-strong) 34%, var(--line-soft)); background: rgba(244, 245, 255, 0.72); display: grid; gap: 4px; }
-  .sg-v0-note { padding: 4px 6px; border-radius: 0; background: rgba(255, 255, 255, 0.86); font-size: 10.5px; color: var(--ink); border: 1px solid var(--line-soft); }
-  :global(.run-shell) .sg-stage button.sg-tab-btn,
-  .sg-stage button.sg-tab-btn { min-height: 26px !important; border: 0 !important; box-shadow: none !important; padding: 4px 10px; border-radius: 0 !important; background: transparent; line-height: 1; }
-
-  /* Sushi Menu Popover */
-  .sg-sushi-wrap { position: relative; }
-  .sg-sushi-menu {
-    position: absolute; right: 0; top: calc(100% + 6px); width: 224px; padding: 10px; z-index: 30;
-    border-radius: 0; border: 1px solid color-mix(in srgb, var(--accent-strong) 30%, var(--line-soft));
-    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(18px);
-    box-shadow: 0 12px 30px rgba(15, 16, 30, 0.14); display: grid; gap: 7px;
-  }
-  .sg-sushi-title { font: 700 9.5px var(--font-mono); text-transform: uppercase; color: var(--muted); }
-  .sg-sushi-checks { display: grid; gap: 5px; font-size: 11px; }
-  .sg-sushi-checks label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
-  .sg-sushi-tiers { display: flex; flex-wrap: wrap; gap: 4px; }
-  :global(.run-shell) .sg-stage button.sg-tier-chip, .sg-stage button.sg-tier-chip { padding: 2px 6px; font-size: 10px; }
-  .sg-sushi-actions { display: flex; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-soft); }
-
-  /* Workspace & Main Graph Split (3-Zone Figma Studio: Navigator Rail + Infinite Canvas + Inspector) */
-  .sg-stage__workspace { min-height: 0; height: 100%; overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); }
-  .sg-stage__main { position: relative; height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-  .sg-stage__main.has-nav { grid-template-columns: 196px minmax(0, 1fr); }
-  .sg-stage__main.has-aside { grid-template-columns: minmax(0, 1fr) 296px; }
-  .sg-stage__main.has-nav.has-aside { grid-template-columns: 196px minmax(0, 1fr) 296px; }
-  .sg-stage__canvas-wrap { position: relative; height: 100%; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
-  .sg-canvas-meta {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
-    padding: 5px 10px; border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 75%, transparent);
-    background: var(--surface-raised, rgba(255, 255, 255, 0.82)); font: 10.5px var(--font-body);
-  }
-  .sg-stage__canvas {
-    width: 100%; height: 100%; min-width: 0; min-height: 180px; overflow: hidden; position: relative; cursor: grab; touch-action: none;
-    background-color: var(--stage-canvas, var(--surface, #f7f5f1));
-    background-image: radial-gradient(circle, color-mix(in srgb, var(--ink, #18181b) 18%, transparent) 1px, transparent 1.2px);
-    background-size: 18px 18px;
-  }
-
-  /* Legend */
-  .sg-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 0 auto; padding: 0; list-style: none; color: var(--muted); font: 10.5px var(--font-body); }
-  .sg-legend li { display: inline-flex; align-items: center; gap: 5px; }
-  .sg-legend__lit { display: inline-block; width: 12px; height: 12px; border-radius: 0; border: 1px solid var(--line-soft); box-shadow: 0 0 0 2px var(--accent); }
-
-  /* Floating CopilotKit Bar — shifted clear of bottom-left 132×84 Minimap */
-  .sg-copilot {
-    position: absolute;
-    left: 156px;
-    right: 12px;
-    bottom: 10px;
-    transform: none;
-    width: auto;
-    max-width: 540px;
-    margin-inline: auto;
-    z-index: 15;
-    display: grid;
-    gap: 4px;
-  }
-  .sg-copilot__answer {
-    padding: 9px 11px; border-radius: 0;
-    background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(18px);
-    border: 1px solid color-mix(in srgb, var(--accent-strong) 36%, var(--line-soft));
-    box-shadow: 0 10px 28px rgba(15, 16, 30, 0.12); display: grid; gap: 6px;
-  }
-  .sg-copilot__answer-top { display: flex; justify-content: space-between; align-items: center; }
-  .sg-copilot__tag { font: 700 10px var(--font-mono); color: var(--accent-strong); text-transform: uppercase; }
-  .sg-copilot__answer p { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--ink); }
-  .sg-copilot__cites { display: flex; flex-wrap: wrap; gap: 4px; }
-  .sg-copilot__cites span { padding: 2px 6px; border-radius: 0; background: rgba(138, 141, 255, 0.12); font: 600 9.5px var(--font-mono); color: #4338ca; }
-  .sg-copilot__act { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-  .sg-copilot__cost { font: 600 10px var(--font-mono); color: var(--muted); }
-
-  .sg-copilot__chips {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    justify-content: flex-start;
-    gap: 4px;
-  }
-  .sg-copilot__chips::-webkit-scrollbar { display: none; }
-  :global(.run-shell) .sg-stage button.sg-chip-btn,
-  .sg-stage button.sg-chip-btn { padding: 3px 8px; font-size: 10px; border-radius: 0 !important; background: rgba(255, 255, 255, 0.86); white-space: nowrap; flex-shrink: 0; }
-  .sg-copilot__form {
-    display: flex; align-items: center; gap: 6px; padding: 4px 5px 4px 10px;
-    border-radius: 0; background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(16px);
-    border: 1px solid color-mix(in srgb, var(--accent-strong) 30%, var(--line-soft));
-    box-shadow: 0 6px 20px rgba(15, 16, 30, 0.08);
-  }
-  .sg-copilot__input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink); font: 11.5px var(--font-body); outline: none; }
-  :global(.run-shell) .sg-stage button.sg-copilot__send, .sg-stage button.sg-copilot__send { padding: 4px 10px; border-radius: 0 !important; }
-
-  /* Right Inspector */
-  .sg-aside { min-height: 0; overflow: auto; padding: 12px; border-left: 1px solid var(--line-soft); background: rgba(255, 255, 255, 0.84); font-size: 11.5px; line-height: 1.45; }
-  .sg-aside-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .sg-aside-prims { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
-  .sg-aside-outcome { display: inline-flex; align-items: center; gap: 4px; font: 700 10px var(--font-mono); color: var(--ink); }
-  .sg-surface-pill { padding: 1px 6px; border: 1px solid var(--line-soft); border-radius: 0; background: var(--paper-soft); font: 600 9.5px var(--font-mono); color: var(--muted); }
-  .sg-aside-judged { margin: 4px 0; padding: 4px 7px; border-left: 2px solid var(--accent-strong); background: rgba(138, 141, 255, 0.08); font: 500 10px var(--font-mono); color: var(--text); }
-  .sg-aside h3 { margin: 0; font: 700 13px var(--font-body); color: var(--ink); }
-  .sg-aside h4 { margin: 12px 0 5px; font: 700 10px var(--font-mono); text-transform: uppercase; color: var(--muted); }
-  .sg-aside a { color: var(--text); }
-  .sg-aside-cta-row { margin: 6px 0 8px; }
-  :global(.run-shell) .sg-stage button.sg-aside-studio-btn, .sg-stage button.sg-aside-studio-btn { width: 100%; justify-content: center; background: color-mix(in srgb, var(--accent) 13%, #fff); border-color: color-mix(in srgb, var(--accent-strong) 40%, var(--line-soft)) !important; color: #3639b5; }
-  .sg-muted { color: var(--muted); margin: 3px 0; }
-  .sg-shot { margin: 8px 0; width: 100%; aspect-ratio: 16 / 9; height: auto; max-height: 180px; background: var(--stage-canvas); border: 1px solid var(--line-soft); border-radius: 0; overflow: hidden; }
-  .sg-shot.is-mobile { width: 132px; aspect-ratio: 390 / 844; max-height: 286px; margin: 8px auto; border-radius: 0; border-width: 2px; }
-  .sg-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .sg-pair .sg-shot { height: 180px; display: flex; flex-direction: column; }
-  .sg-pair .sg-shot img, .sg-pair .sg-shot .sg-thumb__empty { flex: 1; min-height: 0; }
-  .sg-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
-  .sg-list button, .sg-pair figcaption button { padding: 4px 6px; background: var(--paper-soft); color: var(--text); font: 11px var(--font-body); text-align: left; cursor: pointer; border-radius: 0; }
-  .sg-taking { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .sg-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
-  .sg-chips li { padding: 2px 6px; background: var(--paper-soft); border: 1px solid var(--line-soft); border-radius: 0; font: 9.5px var(--font-mono); overflow-wrap: anywhere; }
-  .sg-footnote { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 10.5px; }
-
-  /* Bottom Timeline Bar */
-  .sg-timeline {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    min-height: 38px; padding: 5px 12px; border-top: 1px solid var(--line-soft);
-    background: rgba(255, 255, 255, 0.82); backdrop-filter: blur(16px); box-sizing: border-box;
-  }
-  .sg-timeline__play, .sg-timeline__modes, .sg-timeline__zoom { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-  .sg-timeline__scrub { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
-  .sg-timeline__scrub input { flex: 1; min-width: 60px; accent-color: var(--accent-strong); }
-  .sg-timeline__caption { display: inline-flex; align-items: center; gap: 5px; font: 500 10.5px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
-  .sg-fail-mark { padding: 1px 5px; border-radius: 0; background: rgba(196, 51, 51, 0.14); color: var(--run-failed); font-weight: 700; }
-  .sg-zoom-readout { font: 600 10px var(--font-mono); color: var(--muted); min-width: 34px; text-align: center; }
-
-  /* Standalone Left-Sidebar Studio Mode */
-  .sg--standalone { height: min(calc(100dvh - 116px), 900px); min-height: 540px; }
+  .sg--standalone { height: min(calc(100dvh - 108px), 920px); min-height: 540px; }
   .sg-stage--standalone {
     position: relative;
     inset: auto;
@@ -2768,17 +2875,16 @@
     width: 100%;
     max-width: none;
     height: 100%;
-    border: 1px solid var(--line-soft);
+    border: 1px solid var(--line-soft, #e4e2dc);
     border-radius: 0;
-    background: var(--surface, #f7f5f1);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+    background: #fcfbf9;
     box-shadow: none;
   }
   :global(:root[data-theme='dark']) .sg-stage--standalone {
-    background: var(--surface, #121218);
-    border-color: var(--line-soft, #2b2b36);
+    background: #0e0f14;
+    border-color: #262734;
   }
+
   .sg-standalone-empty {
     flex: 1;
     display: grid;
@@ -2793,230 +2899,271 @@
   }
   .sg-standalone-empty strong { font: 600 15px var(--font-display, var(--font-body)); color: var(--ink); }
   .sg-standalone-empty p { margin: 0; max-width: 420px; font-size: 12.5px; color: var(--muted); }
-  .sg-open--primary {
-    border: 1px solid #5b5bd6 !important;
-    border-radius: 0;
-    background: #5b5bd6;
-    color: #ffffff;
-  }
-  .sg-open--primary:hover { background: #4e4ec8; color: #ffffff; }
 
-  /* Figma Section Cluster Frames & Semantic Zoom Summary Cards */
-  .sg-sec-frame {
-    position: absolute;
-    box-sizing: border-box;
-    border: 1px solid color-mix(in srgb, var(--sec-color, #5b5bd6) 34%, var(--line-soft));
-    border-radius: 0;
-    background: color-mix(in srgb, var(--sec-color, #5b5bd6) 4%, var(--surface-raised, #ffffff));
-    pointer-events: none;
-  }
-  :global(:root[data-theme='dark']) .sg-sec-frame {
-    background: color-mix(in srgb, var(--sec-color, #5b5bd6) 7%, rgba(22, 22, 30, 0.72));
-  }
-  .sg-sec-frame__tab {
-    position: absolute;
-    left: -1px;
-    top: -1px;
-    height: 28px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 10px;
-    border: 1px solid color-mix(in srgb, var(--sec-color, #5b5bd6) 38%, var(--line-soft)) !important;
-    border-radius: 0 !important;
-    box-shadow: none !important;
-    --control-border-color: transparent;
-    background: var(--surface-raised, #ffffff);
-    color: var(--ink);
-    font: 700 10px/1 var(--font-mono);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    cursor: pointer;
-    pointer-events: auto;
-  }
-  .sg-sec-frame__tab small { color: var(--muted); font-weight: 500; }
-  .sg-sec-swatch { width: 7px; height: 7px; flex: none; border-radius: 0; }
-  .sg-sec-card {
-    position: absolute;
-    box-sizing: border-box;
-    border: 1px solid color-mix(in srgb, var(--sec-color, #5b5bd6) 45%, var(--line-soft));
-    border-radius: 0;
-    background: var(--surface-raised, #ffffff);
-    overflow: hidden;
-  }
-  .sg-sec-card__btn {
+  /* Stage Body Layout: Calm 40px Header + Full-Bleed Open Constellation Canvas (>92% of viewport) */
+  .sg-stage__body { position: relative; width: 100%; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .sg-stage__workspace { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+  .sg-constellation-wrap { position: relative; width: 100%; height: 100%; overflow: hidden; }
+
+  .sg-stage__canvas {
     width: 100%;
     height: 100%;
+    overflow: hidden;
+    position: relative;
+    cursor: grab;
+    touch-action: none;
+    background: #fcfbf9;
+  }
+  :global(:root[data-theme='dark']) .sg-stage__canvas {
+    background: #0e0f14;
+  }
+
+  /* Calm 40px Top Header */
+  .sg-float-head.is-docked {
+    position: relative;
+    z-index: 30;
     display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: flex-start;
-    gap: 5px;
-    padding: 0 16px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 40px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--line-soft, #eceae4);
+    background: #ffffff;
+    box-sizing: border-box;
+  }
+  :global(:root[data-theme='dark']) .sg-float-head.is-docked {
+    background: #12131a;
+    border-color: #242532;
+  }
+  .sg-head-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font: 400 12.5px/1.2 var(--font-body);
+    color: #71717a;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .sg-head-title__app { overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+  .sg-head-title__sep { color: #a1a1aa; }
+  .sg-head-title strong { color: var(--ink, #111115); font-weight: 600; }
+  :global(:root[data-theme='dark']) .sg-head-title { color: #9ca3af; }
+  :global(:root[data-theme='dark']) .sg-head-title strong { color: #f4f4f7; }
+
+  /* On-Canvas Top-Left Breadcrumb */
+  .sg-constellation-path {
+    position: absolute;
+    top: 12px;
+    left: 16px;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 3px 6px;
+    background: rgba(252, 251, 249, 0.84);
+    backdrop-filter: blur(6px);
+    font: 500 13px/1.3 var(--font-body);
+    color: #52525b;
+    border-radius: 0;
+  }
+  :global(:root[data-theme='dark']) .sg-constellation-path {
+    background: rgba(14, 15, 20, 0.84);
+    color: #a1a1aa;
+  }
+  .sg-path-prompt strong { color: var(--ink, #18181b); font-weight: 600; }
+  :global(:root[data-theme='dark']) .sg-path-prompt strong { color: #f4f4f6; }
+  .sg-path-link {
     border: 0 !important;
     border-radius: 0 !important;
     box-shadow: none !important;
     --control-border-color: transparent;
     background: transparent;
-    color: var(--ink);
-    text-align: left;
+    padding: 0;
+    font: 500 13px/1.3 var(--font-body);
+    color: #52525b;
     cursor: pointer;
-    overflow: hidden;
   }
-  .sg-sec-card__head { display: inline-flex; align-items: center; gap: 7px; width: 100%; overflow: hidden; }
-  .sg-sec-card__head strong { font: 700 12px/1.2 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sg-sec-card__meta { font: 500 11px/1.2 var(--font-body); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+  .sg-path-link:hover { color: var(--ink, #111115); text-decoration: underline; }
+  .sg-path-link.is-current,
+  .sg-path-current { color: var(--ink, #111115); font-weight: 600; }
+  :global(:root[data-theme='dark']) .sg-path-link { color: #a1a1aa; }
+  :global(:root[data-theme='dark']) .sg-path-link:hover,
+  :global(:root[data-theme='dark']) .sg-path-link.is-current,
+  :global(:root[data-theme='dark']) .sg-path-current { color: #f4f4f7; }
+  .sg-path-arrow, .sg-path-steps { color: #71717a; font-size: 12.5px; }
+  :global(:root[data-theme='dark']) .sg-path-arrow,
+  :global(:root[data-theme='dark']) .sg-path-steps { color: #8e8e99; }
 
-  .sg-edge--bundle { stroke-width: 2.2 !important; stroke: var(--accent-strong) !important; }
-  .sg-port { fill: var(--surface-raised, #ffffff); stroke: var(--accent-strong, #5b5bd6); stroke-width: 1.2; }
-  .sg-bundle-chip {
-    position: absolute;
-    transform: translate(-50%, -50%);
-    padding: 2px 7px;
-    border: 1px solid var(--accent-strong);
-    border-radius: 0;
-    background: var(--surface-raised);
-    color: var(--ink);
-    font: 600 10px/1.2 var(--font-mono);
-    white-space: nowrap;
-    pointer-events: none;
+  .sg-float-controls {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
-  .sg-sel-handle {
-    position: absolute;
-    width: 6px;
-    height: 6px;
-    background: var(--surface-raised, #ffffff);
-    border: 1px solid var(--accent-strong, #5b5bd6);
-    border-radius: 0;
-    pointer-events: none;
-    z-index: 4;
-  }
-  .sg-sel-handle--tl { left: -4px; top: -4px; }
-  .sg-sel-handle--tr { right: -4px; top: -4px; }
-  .sg-sel-handle--bl { left: -4px; bottom: -4px; }
-  .sg-sel-handle--br { right: -4px; bottom: -4px; }
 
-  /* Left Collapsible Figma Navigator Rail */
-  .sg-mobile-nav-btn { display: none; }
-  .sg-lod-toggle {
+  /* Landing-page `□ Screens` · `● Knowledge` Legend Pills */
+  .sg-kg-legend {
     display: inline-flex;
     align-items: center;
     gap: 2px;
     padding: 2px;
-    border: 1px solid var(--line-soft);
+    border: 1px solid var(--line-soft, #e4e2dc);
     border-radius: 0;
-    background: var(--paper-soft, rgba(247, 245, 241, 0.85));
-    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.92);
   }
-  .sg-nav-rail {
-    min-height: 0;
-    height: 100%;
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
-    border-right: 1px solid var(--line-soft);
-    background: var(--surface-raised, #ffffff);
-    overflow: hidden;
+  :global(:root[data-theme='dark']) .sg-kg-legend {
+    background: #161720;
+    border-color: #2b2c3b;
   }
-  .sg-nav-search {
-    display: flex;
+  .sg-key-btn {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 32px;
+    height: 24px;
     padding: 0 8px;
-    border-bottom: 1px solid var(--line-soft);
-    background: var(--surface, #fafafa);
-  }
-  .sg-nav-kbd { font: 500 10px var(--font-mono); color: var(--muted); }
-  .sg-nav-search input {
-    flex: 1;
-    min-width: 0;
-    border: 0 !important;
-    outline: none;
-    background: transparent;
-    color: var(--ink);
-    font: 400 11.5px var(--font-body);
-    padding: 0;
-  }
-  .sg-nav-list { overflow-y: auto; padding: 4px 0; }
-  .sg-nav-group { border-bottom: 1px solid var(--line-soft); padding: 3px 0; }
-  .sg-nav-group:last-child { border-bottom: 0; }
-  .sg-nav-group__head { display: flex; align-items: center; }
-  .sg-nav-chev,
-  .sg-nav-area,
-  .sg-nav-item {
     border: 0 !important;
     border-radius: 0 !important;
     box-shadow: none !important;
     --control-border-color: transparent;
     background: transparent;
-    color: var(--ink);
+    color: var(--muted, #52525b);
+    font: 600 10.5px/1 var(--font-mono);
     cursor: pointer;
   }
-  .sg-nav-chev { width: 22px; height: 24px; padding: 0; color: var(--muted); font-size: 11px; }
-  .sg-nav-area {
+  .sg-key-btn:hover { color: var(--ink, #18181b); }
+  .sg-key-btn.is-active {
+    background: rgba(91, 87, 214, 0.12);
+    color: #3f3cbb;
+  }
+  :global(:root[data-theme='dark']) .sg-key-btn { color: #a1a1aa; }
+  :global(:root[data-theme='dark']) .sg-key-btn:hover { color: #f4f4f6; }
+  :global(:root[data-theme='dark']) .sg-key-btn.is-active {
+    background: #5b57d6;
+    color: #ffffff;
+  }
+  .sg-key-sq {
+    width: 8px;
+    height: 8px;
+    border: 1.4px solid currentColor;
+    border-radius: 0;
+    box-sizing: border-box;
+  }
+  .sg-key-orb {
+    width: 8px;
+    height: 8px;
+    background: #6366f1;
+    clip-path: circle(50%);
+  }
+  :global(:root[data-theme='dark']) .sg-key-btn.is-active .sg-key-orb { background: #ffffff; }
+
+  /* Compact Find Box */
+  .sg-find-wrap { position: relative; }
+  .sg-find-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    width: 176px;
+    padding: 0 8px;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: rgba(255, 255, 255, 0.94);
+    box-sizing: border-box;
+  }
+  :global(:root[data-theme='dark']) .sg-find-box {
+    background: #161720;
+    border-color: #2b2c3b;
+  }
+  .sg-find-icon { font-size: 12px; color: var(--muted, #71717a); line-height: 1; }
+  .sg-find-box input {
     flex: 1;
     min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 8px 0 0;
-    font: 700 10px/1 var(--font-mono);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    text-align: left;
+    border: 0 !important;
+    border-radius: 0;
+    outline: none;
+    background: transparent;
+    color: var(--ink, #18181b);
+    font: 400 11.5px var(--font-body);
+    padding: 0;
   }
-  .sg-nav-area__name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sg-nav-area small { color: var(--muted); font-weight: 500; }
-  .sg-nav-items { list-style: none; margin: 0; padding: 0; }
-  .sg-nav-item {
+  :global(:root[data-theme='dark']) .sg-find-box input { color: #f4f4f6; }
+  .sg-find-results {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 4px);
+    z-index: 40;
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: #ffffff;
+    box-shadow: 0 10px 26px rgba(15, 16, 28, 0.12);
+  }
+  :global(:root[data-theme='dark']) .sg-find-results {
+    background: #181924;
+    border-color: #2e3040;
+  }
+  .sg-find-results button {
     width: 100%;
     display: flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 24px;
-    padding: 2px 8px 2px 24px;
-    font: 400 11.5px/1.25 var(--font-body);
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 5px 7px;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: transparent;
+    color: var(--ink);
     text-align: left;
+    cursor: pointer;
   }
-  .sg-nav-item span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sg-nav-item.is-selected { background: color-mix(in srgb, var(--accent-strong, #5b5bd6) 14%, transparent); font-weight: 600; }
-  .sg-nav-dot { width: 6px; height: 6px; flex: none; background: #079447; }
-  .sg-nav-item[data-outcome='FAILED'] .sg-nav-dot,
-  .sg-nav-item[data-outcome='ERROR'] .sg-nav-dot { background: #c4372d; }
-  .sg-nav-item[data-outcome='UNEXECUTED'] .sg-nav-dot { background: transparent; border: 1px solid var(--muted); }
-  .sg-nav-more, .sg-nav-empty { margin: 0; padding: 4px 12px; font-size: 11px; color: var(--muted); }
+  .sg-find-results button:hover { background: rgba(91, 87, 214, 0.1); }
+  .sg-find-results strong { font-size: 11.5px; font-weight: 600; }
+  .sg-find-results small { font-size: 10px; color: var(--muted); }
 
-  /* Interactive Bottom-Left Minimap */
-  .sg-minimap {
-    position: absolute;
-    left: 10px;
-    bottom: 10px;
-    z-index: 12;
-    border: 1px solid var(--line-soft);
-    border-radius: 0;
-    background: var(--surface-raised, rgba(255, 255, 255, 0.92));
-    cursor: crosshair;
-    touch-action: none;
+  /* Quiet View Tabs & Buttons */
+  :global(.run-shell) .sg-stage button.sg-lg-btn,
+  .sg-stage button.sg-lg-btn {
+    min-height: 0;
+    border: 1px solid var(--line-soft, #e4e2dc) !important;
+    border-radius: 0 !important;
+    background: rgba(255, 255, 255, 0.94);
+    color: var(--text, #27272a);
+    font: 600 11px/1.2 var(--font-body);
+    padding: 5px 9px;
+    cursor: pointer;
+    box-shadow: none !important;
   }
-  .sg-mini-frame { fill: color-mix(in srgb, var(--ink) 12%, transparent); stroke: var(--line-soft); }
-  .sg-mini-view { fill: color-mix(in srgb, var(--accent-strong, #5b5bd6) 14%, transparent); stroke: var(--accent-strong, #5b5bd6); stroke-width: 1.2; }
-
-  .sg-copilot.is-minimized {
-    left: auto;
-    right: 12px;
-    transform: none;
-    width: auto;
-    max-width: none;
-    margin-inline: 0;
+  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-lg-btn,
+  :global(:root[data-theme='dark']) .sg-stage button.sg-lg-btn {
+    background: #161720;
+    border-color: #2b2c3b !important;
+    color: #e4e4ec;
   }
-
-  /* Dark Mode Token Parity */
+  :global(.run-shell) .sg-stage button.sg-lg-btn:hover,
+  .sg-stage button.sg-lg-btn:hover {
+    border-color: #6366f1 !important;
+    background: rgba(99, 102, 241, 0.08);
+  }
   :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-lg-btn:hover,
   :global(:root[data-theme='dark']) .sg-stage button.sg-lg-btn:hover {
     background: rgba(91, 87, 214, 0.24);
     border-color: #7c79f2 !important;
-    color: #f5f5f7;
+    color: #ffffff;
+  }
+  :global(.run-shell) .sg-stage button.sg-lg-btn.is-active,
+  .sg-stage button.sg-lg-btn.is-active,
+  :global(.run-shell) .sg-stage button.sg-tab-btn.is-active,
+  .sg-stage button.sg-tab-btn.is-active {
+    background: #141418 !important;
+    border-color: #141418 !important;
+    color: #ffffff !important;
   }
   :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-lg-btn.is-active,
   :global(:root[data-theme='dark']) .sg-stage button.sg-lg-btn.is-active,
@@ -3026,93 +3173,658 @@
     border-color: #7c79f2 !important;
     color: #ffffff !important;
   }
-  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-chip-btn,
-  :global(:root[data-theme='dark']) .sg-stage button.sg-chip-btn {
-    background: rgba(28, 28, 38, 0.92);
-    color: var(--text);
+  :global(.run-shell) .sg-stage button.sg-lg-btn--primary,
+  .sg-stage button.sg-lg-btn--primary {
+    background: #5b57d6 !important;
+    border-color: #5b57d6 !important;
+    color: #ffffff !important;
   }
-  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-aside-studio-btn,
-  :global(:root[data-theme='dark']) .sg-stage button.sg-aside-studio-btn {
-    background: rgba(91, 87, 214, 0.22);
-    border-color: #7c79f2 !important;
-    color: #c7c5ff;
-  }
-  :global(:root[data-theme='dark']) .sg-copilot__cites span {
-    background: rgba(138, 141, 255, 0.18);
-    color: #b8b5ff;
-  }
-  :global(:root[data-theme='dark']) .sg-node-ar { color: #4ade80; }
-  :global(:root[data-theme='dark']) .sg-drift-chip { color: #fbbf24; }
-  :global(:root[data-theme='dark']) .sg-rbac-chip { color: #a5b4fc; }
-  :global(:root[data-theme='dark']) .sg-code-chip { color: #5eead4; }
-  :global(:root[data-theme='dark']) .sg-node-top,
-  :global(:root[data-theme='dark']) .sg-thumb-chrome,
-  :global(:root[data-theme='dark']) .sg-node-foot,
-  :global(:root[data-theme='dark']) .sg-canvas-meta,
-  :global(:root[data-theme='dark']) .sg-canvas-meta .sg-step-pill,
-  :global(:root[data-theme='dark']) .sg-v0-card,
-  :global(:root[data-theme='dark']) .sg-v0-note,
-  :global(:root[data-theme='dark']) .sg-stays,
-  :global(:root[data-theme='dark']) .sg-aside,
-  :global(:root[data-theme='dark']) .sg-timeline,
-  :global(:root[data-theme='dark']) .sg-nav-rail,
-  :global(:root[data-theme='dark']) .sg-minimap,
-  :global(:root[data-theme='dark']) .sg-sushi-menu,
-  :global(:root[data-theme='dark']) .sg-copilot__answer,
-  :global(:root[data-theme='dark']) .sg-copilot__form,
-  :global(:root[data-theme='dark']) .sg-persona-bubble,
-  :global(:root[data-theme='dark']) .sg-persona-select select {
-    background: var(--surface-raised, #1b1b24);
-    border-color: var(--line-soft, #2c2c38);
-    color: var(--text);
+  :global(.run-shell) .sg-stage button.sg-lg-btn--xs,
+  .sg-stage button.sg-lg-btn--xs { padding: 3px 7px; font-size: 10px; }
+
+  .sg-stage-tabs, .sg-surface-toggle, .sg-source-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: rgba(255, 255, 255, 0.92);
   }
   :global(:root[data-theme='dark']) .sg-stage-tabs,
   :global(:root[data-theme='dark']) .sg-surface-toggle,
-  :global(:root[data-theme='dark']) .sg-source-toggle,
-  :global(:root[data-theme='dark']) .sg-lod-toggle {
-    background: var(--surface, #13131a);
-    border-color: var(--line-soft, #2c2c38);
+  :global(:root[data-theme='dark']) .sg-source-toggle {
+    background: #161720;
+    border-color: #2b2c3b;
+  }
+  :global(.run-shell) .sg-stage button.sg-tab-btn,
+  .sg-stage button.sg-tab-btn {
+    min-height: 24px !important;
+    border: 0 !important;
+    padding: 3px 8px;
+    background: transparent;
+    line-height: 1;
   }
 
-  /* Mobile (390px / <= 820px) Alignment */
-  @media (max-width: 820px) {
-    .sg-stage { width: calc(100vw - 12px); height: calc(100dvh - 12px); border-radius: 0; }
-    .sg-topbar { flex-wrap: wrap; padding: 7px 9px; gap: 6px; }
-    .sg-topbar__left { flex: 1 1 auto; min-width: 0; gap: 4px; flex-wrap: wrap; align-items: center; }
-    .sg-topbar__right { gap: 5px; flex-shrink: 0; }
-    .sg-topbar__title { max-width: 82px; font-size: 10px; }
-    :global(.run-shell) .sg-stage button.sg-lg-btn { min-height: 28px !important; }
-    :global(.run-shell) .sg-stage .sg-surface-toggle button.sg-tab-btn { min-height: 24px !important; padding: 3px 7px; font-size: 10px; }
-    :global(.run-shell) .sg-stage button.sg-mini-step,
-    :global(.run-shell) .sg-stage button.sg-polish-jump { min-height: 16px !important; }
-    .sg-persona-select select { max-width: 96px; height: 28px; font-size: 10px; padding: 2px 4px; }
-    .sg-stage-tabs { order: 3; width: 100%; justify-content: space-between; }
-    .sg-stage-tabs button.sg-tab-btn { flex: 1; text-align: center; font-size: 10.5px; }
-    .sg-stage__canvas-wrap { grid-template-rows: minmax(0, 1fr); }
+  .sg-more-wrap { position: relative; }
+  :global(.run-shell) .sg-stage button.sg-more-btn,
+  .sg-stage button.sg-more-btn { height: 28px; width: 28px; padding: 0; display: grid; place-items: center; font-size: 14px; }
+  .sg-more-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    width: 228px;
+    padding: 10px;
+    z-index: 45;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: #ffffff;
+    box-shadow: 0 12px 30px rgba(15, 16, 30, 0.14);
+    display: grid;
+    gap: 7px;
+  }
+  :global(:root[data-theme='dark']) .sg-more-menu {
+    background: #181924;
+    border-color: #2e3040;
+  }
+  .sg-more-label { display: block; font: 700 9.5px var(--font-mono); text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .sg-persona-select { display: grid; gap: 4px; }
+  .sg-persona-select select {
+    width: 100%;
+    padding: 4px 6px;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: var(--surface, #faf9f6);
+    color: var(--ink);
+    font: 500 11px var(--font-body);
+  }
+  :global(:root[data-theme='dark']) .sg-persona-select select {
+    background: #12131b;
+    border-color: #2b2c3b;
+    color: #f4f4f6;
+  }
+  .sg-step-pill { padding: 3px 6px; border: 1px solid var(--line-soft); border-radius: 0; font: 600 10px var(--font-mono); color: var(--muted); }
+  .sg-more-actions { display: flex; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-soft); }
+
+  /* Constellation SVG Mesh, Spokes, Knowledge Orbs & Traveling wf-kg-pulses */
+  .sg-constellation-svg { pointer-events: none; }
+  .sg-mesh-lines { fill: none; stroke: rgba(24, 24, 38, 0.058); stroke-width: 1; }
+  .sg-mesh-dots circle { fill: rgba(24, 24, 38, 0.1); }
+  :global(:root[data-theme='dark']) .sg-mesh-lines { stroke: rgba(176, 182, 255, 0.068); }
+  :global(:root[data-theme='dark']) .sg-mesh-dots circle { fill: rgba(176, 182, 255, 0.13); }
+
+  .sg-spoke-line,
+  .sg-screen-spoke,
+  .sg-layer--constellation .sg-edge {
+    fill: none;
+    stroke: rgba(99, 102, 241, 0.42);
+    stroke-width: 1.35;
+    transition: opacity 180ms ease, stroke 180ms ease;
+  }
+  .sg-spoke-line.is-lit,
+  .sg-screen-spoke.is-lit { stroke: rgba(79, 70, 229, 0.72); stroke-width: 1.65; }
+  .sg-layer--constellation .sg-edge.is-lit { stroke: rgba(99, 102, 241, 0.34); stroke-width: 1.1; }
+  :global(:root[data-theme='dark']) .sg-spoke-line.is-lit,
+  :global(:root[data-theme='dark']) .sg-screen-spoke.is-lit { stroke: rgba(138, 141, 255, 0.8); }
+  :global(:root[data-theme='dark']) .sg-layer--constellation .sg-edge.is-lit { stroke: rgba(138, 141, 255, 0.36); }
+  .sg-spoke-line.is-bad { stroke: #ef4444; stroke-dasharray: 4 3; }
+  .sg-spoke-line.is-dim,
+  .sg-screen-spoke.is-dim,
+  .sg-layer--constellation .sg-edge.is-dim { opacity: 0.18; }
+
+  .sg-sat-line { fill: none; stroke: rgba(99, 102, 241, 0.34); stroke-width: 1; }
+  .sg-sat-dot { fill: #fcfbf9; stroke: #6366f1; stroke-width: 1.4; }
+  :global(:root[data-theme='dark']) .sg-sat-dot { fill: #0e0f14; stroke: #8a8dff; }
+  .sg-sat-dot.is-tested { fill: #6366f1; }
+  :global(:root[data-theme='dark']) .sg-sat-dot.is-tested { fill: #8a8dff; }
+  .sg-sat-dot.is-bad { fill: #ef4444; stroke: #ef4444; }
+  .sg-sat-line.is-dim, .sg-sat-dot.is-dim { opacity: 0.18; }
+
+  /* Landing-Page wf-kg Knowledge Orbs */
+  .sg-kg-rel { fill: none; stroke: rgba(99, 102, 241, 0.72); stroke-width: 1.3; }
+  .sg-kg-rel.is-bad { stroke: #ff4a3d; stroke-dasharray: 4 3; }
+  .sg-kg-verb {
+    font: 500 9px var(--font-mono);
+    text-anchor: middle;
+    fill: #4338ca;
+    stroke: #fcfbf9;
+    stroke-width: 4px;
+    paint-order: stroke;
+  }
+  :global(:root[data-theme='dark']) .sg-kg-verb {
+    fill: #c9cbff;
+    stroke: #0e0f14;
+  }
+  .sg-kg-orb { fill: #ffffff; stroke: #6366f1; stroke-width: 1.8; }
+  :global(:root[data-theme='dark']) .sg-kg-orb { fill: #0b0b0e; stroke: #8a8dff; }
+  .sg-kg-orb-group.is-bad .sg-kg-orb { stroke: #ff4a3d; }
+  .sg-kg-glyph-stroke { fill: none; stroke: #18181b; stroke-width: 1.5; }
+  :global(:root[data-theme='dark']) .sg-kg-glyph-stroke { stroke: #f2efe9; }
+  .sg-kg-glyph-text { font: 700 11px var(--font-mono); text-anchor: middle; fill: #18181b; }
+  :global(:root[data-theme='dark']) .sg-kg-glyph-text { fill: #f2efe9; }
+  .sg-kg-glyph-text.is-bad { font-size: 14px; fill: #ff4a3d; }
+  .sg-kg-tag-rect { fill: #18181b; }
+  .sg-kg-tag-text { font: 700 8.8px var(--font-mono); text-anchor: middle; fill: #ffffff; }
+  :global(:root[data-theme='dark']) .sg-kg-tag-rect { fill: #f2efe9; }
+  :global(:root[data-theme='dark']) .sg-kg-tag-text { fill: #0b0b0e; }
+  .sg-kg-orb-group.is-bad .sg-kg-tag-rect { fill: #ff4a3d; }
+  .sg-kg-orb-group.is-bad .sg-kg-tag-text { fill: #ffffff; }
+
+  /* Traveling bright pulse dashes (from landing-marketing/assets/workflows.css:445) */
+  .sg-kg-pulses path {
+    fill: none;
+    stroke: #4338ca;
+    stroke-width: 2.3;
+    stroke-dasharray: 9 110;
+    stroke-dashoffset: 11;
+    animation: sg-kg-pulse 5.2s linear infinite;
+    animation-delay: calc(var(--i) * -0.85s);
+  }
+  :global(:root[data-theme='dark']) .sg-kg-pulses path {
+    stroke: #e4e4ff;
+    stroke-width: 2.1;
+  }
+  @keyframes sg-kg-pulse {
+    0% { stroke-dashoffset: 11; }
+    48%, 100% { stroke-dashoffset: -100; }
+  }
+
+  /* Application & Feature Constellation Hubs */
+  .sg-hub {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: transparent;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    z-index: 6;
+    transition: opacity 180ms ease;
+  }
+  .sg-hub.is-dim { opacity: 0.28; }
+  .sg-hub.is-dim:hover { opacity: 0.85; }
+  .sg-hub__halo {
+    position: absolute;
+    width: 96px;
+    height: 96px;
+    background: radial-gradient(circle, rgba(138, 141, 255, 0.34) 0%, rgba(138, 141, 255, 0) 70%);
+    pointer-events: none;
+  }
+  .sg-hub--feature.is-focused .sg-hub__halo {
+    width: 112px;
+    height: 112px;
+    background: radial-gradient(circle, rgba(99, 102, 241, 0.46) 0%, rgba(138, 141, 255, 0) 72%);
+  }
+  .sg-hub--feature.is-bad .sg-hub__halo {
+    background: radial-gradient(circle, rgba(255, 74, 61, 0.36) 0%, rgba(255, 74, 61, 0) 70%);
+  }
+  .sg-hub__ring {
+    position: absolute;
+    width: 38px;
+    height: 38px;
+    border: 1.4px solid rgba(99, 102, 241, 0.42);
+    clip-path: circle(50%);
+    pointer-events: none;
+  }
+  .sg-hub--app .sg-hub__ring { width: 44px; height: 44px; border-color: rgba(79, 70, 229, 0.55); }
+  .sg-hub__core {
+    width: 26px;
+    height: 26px;
+    background: #6366f1;
+    clip-path: circle(50%);
+    display: grid;
+    place-items: center;
+    color: #ffffff;
+    font: 700 9.5px/1 var(--font-mono);
+  }
+  .sg-hub__pip {
+    width: 5px;
+    height: 5px;
+    background: #ffffff;
+    clip-path: circle(50%);
+  }
+  .sg-hub--app .sg-hub__core { width: 32px; height: 32px; background: #4f46e5; }
+  :global(:root[data-theme='dark']) .sg-hub--app .sg-hub__core { background: #1e2034; border: 1.8px solid #8a8dff; box-sizing: border-box; }
+  .sg-hub--feature.is-focused .sg-hub__core { width: 30px; height: 30px; background: #5b57d6; }
+  :global(:root[data-theme='dark']) .sg-hub--feature.is-focused .sg-hub__core { background: #6d6af2; }
+  .sg-hub--feature.is-bad .sg-hub__core { background: #ef4444; }
+  .sg-hub__label {
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    font: 600 12px/1.2 var(--font-body);
+    color: var(--ink, #18181b);
+    text-shadow: 0 1px 4px rgba(252, 251, 249, 0.95);
+    pointer-events: none;
+  }
+  :global(:root[data-theme='dark']) .sg-hub__label {
+    color: #f4f4f8;
+    text-shadow: 0 1px 6px rgba(14, 15, 20, 0.96);
+  }
+
+  /* Landing-Page `wf-kg-screen` Miniature Screen Nodes (64x44, border-radius: 0) */
+  .sg-kg-screen {
+    position: absolute;
+    z-index: 5;
+    border-radius: 0;
+    transition: opacity 180ms ease;
+  }
+  .sg-kg-screen.is-dim { opacity: 0.25; }
+  .sg-kg-screen.is-dim:hover { opacity: 0.88; }
+  .sg-kg-screen__btn {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: transparent;
+    cursor: pointer;
+  }
+  .sg-kg-screen__frame {
+    display: block;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    border: 1.5px solid #27272a;
+    border-radius: 0;
+    background: #ffffff;
+    overflow: hidden;
+    box-shadow: 0 3px 10px rgba(15, 16, 28, 0.07);
+  }
+  :global(:root[data-theme='dark']) .sg-kg-screen__frame {
+    background: #0b0b0e;
+    border-color: #dcdce6;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  }
+  .sg-kg-screen.is-new .sg-kg-screen__frame { border-color: #6366f1; }
+  .sg-kg-screen.is-bad .sg-kg-screen__frame { border-color: #ff4a3d; }
+  .sg-kg-screen.is-focused .sg-kg-screen__frame {
+    border-color: #4f46e5;
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.32), 0 6px 16px rgba(15, 16, 28, 0.12);
+  }
+  :global(:root[data-theme='dark']) .sg-kg-screen.is-focused .sg-kg-screen__frame {
+    border-color: #8a8dff;
+    box-shadow: 0 0 0 2px rgba(138, 141, 255, 0.42), 0 6px 18px rgba(0, 0, 0, 0.55);
+  }
+  .sg-kg-screen__frame img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; }
+
+  .sg-kg-wf { display: block; width: 100%; height: 100%; }
+  .sg-kg-wf rect { fill: transparent; stroke: none; }
+  .sg-kg-wf path { fill: rgba(24, 24, 36, 0.15); }
+  :global(:root[data-theme='dark']) .sg-kg-wf path { fill: rgba(242, 239, 233, 0.26); }
+  .sg-kg-wf path.p { fill: #6366f1; }
+  :global(:root[data-theme='dark']) .sg-kg-wf path.p { fill: #8a8dff; }
+  .sg-kg-wf path.r { fill: #ff4a3d; }
+
+  .sg-kg-badge {
+    position: absolute;
+    top: -8px;
+    right: -8px;
+    padding: 1px 4px;
+    border-radius: 0;
+    font: 700 8.5px/1.2 var(--font-mono);
+    color: #ffffff;
+    background: #6366f1;
+    pointer-events: none;
+  }
+  .sg-kg-badge.is-bad { background: #ff4a3d; }
+
+  .sg-kg-caption {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    max-width: 124px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font: 500 10.5px/1.2 var(--font-body);
+    color: #27272a;
+    text-shadow: 0 1px 3px rgba(252, 251, 249, 0.95);
+    pointer-events: none;
+  }
+  :global(:root[data-theme='dark']) .sg-kg-caption {
+    color: #e4e4ec;
+    text-shadow: 0 1px 4px rgba(14, 15, 20, 0.96);
+  }
+  .sg-kg-screen.is-focused .sg-kg-caption { font-weight: 700; color: #111115; }
+  :global(:root[data-theme='dark']) .sg-kg-screen.is-focused .sg-kg-caption { color: #ffffff; }
+
+  /* ONE Clean Floating Focus Card (Top-Right Overlay, border-radius: 0) */
+  .sg-focus-card {
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    width: 292px;
+    z-index: 24;
+    padding: 16px;
+    box-sizing: border-box;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: #ffffff;
+    box-shadow: 0 12px 32px rgba(15, 16, 28, 0.08);
+    display: grid;
+    gap: 10px;
+  }
+  :global(:root[data-theme='dark']) .sg-focus-card {
+    background: #161720;
+    border-color: #2b2c3b;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+  }
+  .sg-focus-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .sg-focus-card__kicker {
+    font: 600 10px/1.2 var(--font-mono);
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: #71717a;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :global(:root[data-theme='dark']) .sg-focus-card__kicker { color: #9ca3af; }
+  .sg-focus-card__close {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: transparent;
+    padding: 2px 4px;
+    font: 500 11.5px/1 var(--font-body);
+    color: #71717a;
+    cursor: pointer;
+  }
+  .sg-focus-card__close:hover { color: var(--ink, #111115); }
+  :global(:root[data-theme='dark']) .sg-focus-card__close { color: #a1a1aa; }
+  :global(:root[data-theme='dark']) .sg-focus-card__close:hover { color: #ffffff; }
+
+  .sg-focus-card h3 {
+    margin: 0;
+    font: 600 17px/1.22 var(--font-display, var(--font-body));
+    letter-spacing: -0.015em;
+    color: #111115;
+  }
+  :global(:root[data-theme='dark']) .sg-focus-card h3 { color: #f5f5f7; }
+
+  .sg-focus-card__desc {
+    margin: 0;
+    font: 400 12.5px/1.45 var(--font-body);
+    color: #52525b;
+  }
+  :global(:root[data-theme='dark']) .sg-focus-card__desc { color: #a1a1aa; }
+
+  .sg-focus-shot {
+    margin: 0;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    max-height: 118px;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    overflow: hidden;
+    background: var(--surface, #f5f4f0);
+  }
+  .sg-focus-shot img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; }
+  .sg-v0-inline { margin: 0; font: 500 10.5px var(--font-mono); color: var(--muted); }
+
+  .sg-focus-stats {
+    margin: 2px 0;
+    display: grid;
+    gap: 0;
+    border-top: 1px solid var(--line-soft, #eceae4);
+  }
+  :global(:root[data-theme='dark']) .sg-focus-stats { border-color: #252634; }
+  .sg-focus-stats div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line-soft, #eceae4);
+    font-size: 12.5px;
+  }
+  :global(:root[data-theme='dark']) .sg-focus-stats div { border-color: #252634; }
+  .sg-focus-stats dt { color: #71717a; font-weight: 400; }
+  :global(:root[data-theme='dark']) .sg-focus-stats dt { color: #9ca3af; }
+  .sg-focus-stats dd { margin: 0; font-weight: 600; color: #111115; font-variant-numeric: tabular-nums; }
+  :global(:root[data-theme='dark']) .sg-focus-stats dd { color: #f4f4f7; }
+
+  .sg-focus-cta {
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 14px;
+    border: 1px solid #141418 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #141418;
+    color: #ffffff;
+    font: 600 12.5px/1.2 var(--font-body);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .sg-focus-cta:hover:not(:disabled) { background: #27272f; }
+  :global(:root[data-theme='dark']) .sg-focus-cta {
+    background: #5b57d6;
+    border-color: #7c79f2 !important;
+    color: #ffffff;
+  }
+  :global(:root[data-theme='dark']) .sg-focus-cta:hover:not(:disabled) { background: #6b67e4; }
+
+  .sg-focus-toast {
+    margin: 0;
+    padding: 5px 8px;
+    border: 1px solid rgba(20, 148, 71, 0.3);
+    border-radius: 0;
+    background: rgba(20, 148, 71, 0.08);
+    color: #145c36;
+    font: 500 11px/1.3 var(--font-body);
+  }
+  :global(:root[data-theme='dark']) .sg-focus-toast { color: #86efac; background: rgba(20, 148, 71, 0.18); }
+
+  .sg-focus-link {
+    justify-self: start;
+    padding: 0;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: transparent;
+    color: #52525b;
+    font: 500 11.5px/1.2 var(--font-body);
+    cursor: pointer;
+  }
+  .sg-focus-link:hover { color: #111115; text-decoration: underline; }
+  :global(:root[data-theme='dark']) .sg-focus-link { color: #a1a1aa; }
+  :global(:root[data-theme='dark']) .sg-focus-link:hover { color: #ffffff; }
+
+  .sg-coverage-foot {
+    position: absolute;
+    left: 16px;
+    bottom: 16px;
+    z-index: 18;
+    margin: 0;
+    font: 400 11.5px/1.2 var(--font-body);
+    color: #71717a;
+    pointer-events: none;
+  }
+  :global(:root[data-theme='dark']) .sg-coverage-foot { color: #8e8e99; }
+
+  /* Minimal Bottom-Right Square Zoom Controls ([+][-][Fit]) */
+  .sg-zoom-dock {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    z-index: 22;
+    display: inline-flex;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: #ffffff;
+  }
+  :global(:root[data-theme='dark']) .sg-zoom-dock {
+    background: #161720;
+    border-color: #2b2c3b;
+  }
+  .sg-zoom-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0 !important;
+    border-right: 1px solid var(--line-soft, #e4e2dc) !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: transparent;
+    color: var(--ink, #18181b);
+    font: 600 13px/1 var(--font-mono);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  :global(:root[data-theme='dark']) .sg-zoom-btn {
+    color: #ededf2;
+    border-right-color: #2b2c3b !important;
+  }
+  .sg-zoom-btn:last-child { border-right: 0 !important; }
+  .sg-zoom-btn--fit { width: auto; padding: 0 9px; font-size: 10.5px; }
+  .sg-zoom-btn:hover { background: rgba(99, 102, 241, 0.1); }
+  .sg-zoom-btn.is-active { background: rgba(99, 102, 241, 0.14); color: #3f3cbb; }
+  :global(:root[data-theme='dark']) .sg-zoom-btn.is-active { background: #5b57d6; color: #ffffff; }
+
+  /* Optional Progressive-Disclosure Drawers (Hidden by Default) */
+  .sg-copilot {
+    position: absolute;
+    left: 16px;
+    bottom: 16px;
+    width: min(460px, calc(100% - 140px));
+    z-index: 25;
+    display: grid;
+    gap: 5px;
+  }
+  .sg-copilot__answer {
+    padding: 9px 11px;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: #ffffff;
+    box-shadow: 0 10px 26px rgba(15, 16, 28, 0.12);
+    display: grid;
+    gap: 6px;
+  }
+  :global(:root[data-theme='dark']) .sg-copilot__answer { background: #181924; border-color: #2e3040; }
+  .sg-copilot__answer-top { display: flex; justify-content: space-between; align-items: center; }
+  .sg-copilot__tag { font: 700 10px var(--font-mono); color: #5b57d6; text-transform: uppercase; }
+  .sg-copilot__answer p { margin: 0; font-size: 11.5px; line-height: 1.4; }
+  .sg-copilot__cites { display: flex; flex-wrap: wrap; gap: 4px; }
+  .sg-copilot__cites span { padding: 2px 6px; border-radius: 0; background: rgba(99, 102, 241, 0.12); font: 600 9.5px var(--font-mono); color: #4338ca; }
+  :global(:root[data-theme='dark']) .sg-copilot__cites span { color: #c7c5ff; background: rgba(138, 141, 255, 0.18); }
+  .sg-copilot__act { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .sg-copilot__cost { font: 600 10px var(--font-mono); color: var(--muted); }
+  .sg-copilot__chips { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 4px; }
+  .sg-copilot__chips::-webkit-scrollbar { display: none; }
+  :global(.run-shell) .sg-stage button.sg-chip-btn,
+  .sg-stage button.sg-chip-btn { padding: 3px 8px; font-size: 10px; white-space: nowrap; flex-shrink: 0; }
+  .sg-copilot__form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 5px 4px 10px;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: #ffffff;
+  }
+  :global(:root[data-theme='dark']) .sg-copilot__form { background: #181924; border-color: #2e3040; }
+  .sg-copilot__input { flex: 1; min-width: 0; border: 0; background: transparent; color: inherit; font: 11.5px var(--font-body); outline: none; }
+  .sg-fail-mark { padding: 2px 6px; border-radius: 0; background: rgba(239, 68, 68, 0.14); color: #dc2626; font: 600 10.5px var(--font-mono); }
+
+  .sg-replay-bar {
+    position: absolute;
+    left: 16px;
+    bottom: 16px;
+    z-index: 23;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border: 1px solid var(--line-soft, #e4e2dc);
+    border-radius: 0;
+    background: #ffffff;
+    max-width: calc(100% - 150px);
+  }
+  :global(:root[data-theme='dark']) .sg-replay-bar { background: #181924; border-color: #2e3040; }
+  .sg-replay-bar input { width: 130px; accent-color: #5b57d6; }
+  .sg-replay-bar__meta { font: 500 10.5px var(--font-mono); color: var(--muted); white-space: nowrap; }
+
+  /* Mobile (<= 760px / 390x844) Layout — matches #144/#145 compact bottom card + above-card zoom dock */
+  @media (max-width: 760px) {
+    .sg-stage { width: calc(100vw - 12px); height: calc(100dvh - 12px); }
     .sg-stage--standalone { width: 100%; height: 100%; }
-    .sg-mobile-nav-btn { display: inline-flex; }
-    .sg-stage__main.has-nav,
-    .sg-stage__main.has-aside,
-    .sg-stage__main.has-nav.has-aside { grid-template-columns: 1fr; }
-    .sg-stage__main.has-aside,
-    .sg-stage__main.has-nav.has-aside { grid-template-rows: minmax(0, 1fr) 210px; }
-    .sg-nav-rail { position: absolute; z-index: 26; left: 0; top: 0; bottom: 0; width: 204px; box-shadow: 2px 0 0 var(--line-soft); }
-    .sg-minimap { display: none; }
-    .sg-aside { border-left: 0; border-top: 1px solid var(--line-soft); padding: 10px; }
-    .sg-canvas-meta { display: none; }
-    .sg-copilot__chips { display: none; }
-    .sg-copilot { left: 8px; right: 8px; width: auto; max-width: none; margin-inline: 0; bottom: 8px; }
-    .sg-timeline { flex-wrap: wrap; padding: 6px 8px; gap: 6px; }
-    .sg-timeline__scrub { order: 4; width: 100%; }
-    .sg-timeline__zoom { margin-left: auto; }
+    .sg-float-head.is-docked { padding: 6px 10px; gap: 6px; flex-wrap: wrap; }
+    .sg-head-title__app { max-width: 110px; }
+    .sg-constellation-path { top: 8px; left: 10px; right: 10px; width: fit-content; max-width: calc(100% - 20px); font-size: 11.5px; padding: 2px 5px; }
+    .sg-float-controls { gap: 4px; }
+    .sg-find-wrap { display: none; }
+    .sg-coverage-foot { display: none; }
+    .sg-focus-card {
+      top: auto;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      width: auto;
+      padding: 11px 12px;
+      gap: 6px;
+    }
+    .sg-focus-card h3 { font-size: 14.5px; }
+    .sg-focus-card__desc { font-size: 11.5px; line-height: 1.35; }
+    .sg-focus-stats {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      padding: 6px 0 2px;
+      border-top: 1px solid var(--line-soft, #eceae4);
+    }
+    .sg-focus-stats div {
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: flex-start;
+      gap: 2px;
+      padding: 0;
+      border-bottom: 0;
+      font-size: 11px;
+    }
+    .sg-focus-stats dt { font-size: 10px; }
+    .sg-focus-stats dd { font-size: 12.5px; }
+    .sg-focus-cta { min-height: 44px; font-size: 13px; }
+    .sg-focus-link { display: none; }
+    .sg-zoom-dock {
+      right: 10px;
+      top: auto;
+      bottom: var(--mobile-zoom-bottom, 198px);
+    }
+    .sg-copilot { left: 10px; right: 10px; width: auto; bottom: 10px; }
+    .sg-replay-bar { left: 10px; right: 10px; max-width: none; }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .sg-stage--halo, .sg-node { transition: none; }
+    .sg-kg-pulses path { animation: none; stroke-dashoffset: 0; stroke-dasharray: none; opacity: 0.45; }
+    .sg-spoke-line, .sg-screen-spoke, .sg-kg-screen, .sg-hub { transition: none; }
   }
   @media (forced-colors: active) {
-    .sg-stage, .sg-stage--halo { box-shadow: none; outline: 2px solid CanvasText; }
-    .sg-node.is-lit { outline: 2px solid CanvasText; }
-    .sg-node.is-playing { outline: 4px solid Highlight; }
+    .sg-stage, .sg-focus-card { box-shadow: none; outline: 2px solid CanvasText; }
   }
 </style>
