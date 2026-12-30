@@ -33,8 +33,12 @@
 
 <div align="center">
   <strong>
-    Self-hosted verification and Run-receipt layer above <code>e2e</code>, Playwright, Vercel, and AWS — with a local web UI, durable Temporal workflows, Midscene vision runners, and SHA-256 receipts you can verify offline.
+    Self-hosted QA platform that verifies your app and coding-agent diffs in real browsers — with video replays and offline-verifiable SHA-256 receipts.
   </strong>
+  <br />
+  <sub>
+    Local web UI, durable Temporal workflows, Playwright/<code>e2e</code> + Midscene vision runners, and MCP for Claude Code, Codex, and Cursor. One <code>docker compose up</code> — no account or API key required.
+  </sub>
 </div>
 
 <p align="center">
