@@ -16,6 +16,7 @@ import {
   cullGraph,
   edgeCurves,
   edgeId,
+  layoutClusteredStage,
   layoutRunGraph,
   sameRect,
   visibleRect,
@@ -316,8 +317,140 @@ test("a large screengraph mounts and loads only what its viewport shows; a small
       assert.equal((await read(page)).asked.length, before);
       await page.close();
     }
+
+    // Multi-area standalone studio: renders inline without dialog, packs Figma Section Frames, toggles Sections LOD, and enforces border-radius: 0.
+    {
+      const multiAreaGraph: RunScreengraph = {
+        runId: "run_sg_standalone",
+        scope: { app: "northwind.example.test" },
+        coverage: { captures: 5, tracked: 5, missing: [], stopped: null },
+        start: { to: "scr_home", positions: [1], label: "Open home" },
+        end: { from: "scr_checkout", failed: false, position: 5, title: "Checkout", shot: "shot_5" },
+        screens: [
+          { id: "scr_home", name: "Home (/)", basis: "testids", setupOnly: false, stays: 0, anchors: ["home"], example: { shot: "shot_0", position: 1 }, visits: [{ index: 0, position: 1, planStep: 1, title: "Open home", shot: "shot_0" }] },
+          { id: "scr_shop", name: "Shop Catalog", basis: "testids", setupOnly: false, stays: 0, anchors: ["catalog"], example: { shot: "shot_1", position: 2 }, visits: [{ index: 1, position: 2, planStep: 2, title: "Open shop", shot: "shot_1" }] },
+          { id: "scr_cart", name: "Shopping Cart", basis: "testids", setupOnly: false, stays: 0, anchors: ["cart"], example: { shot: "shot_2", position: 3 }, visits: [{ index: 2, position: 3, planStep: 3, title: "Open cart", shot: "shot_2" }] },
+          { id: "scr_login", name: "Account Login", basis: "testids", setupOnly: false, stays: 0, anchors: ["login"], example: { shot: "shot_3", position: 4 }, visits: [{ index: 3, position: 4, planStep: 4, title: "Sign in", shot: "shot_3" }] },
+          { id: "scr_checkout", name: "Order Checkout", basis: "testids", setupOnly: false, stays: 0, anchors: ["checkout"], example: { shot: "shot_4", position: 5 }, visits: [{ index: 4, position: 5, planStep: 5, title: "Checkout", shot: "shot_4" }] },
+        ],
+        moves: [
+          { key: "m0", from: "scr_home", to: "scr_shop", label: "Browse catalog", move: "act", firstVisit: true, taken: [{ index: 0, position: 2, planStep: 2, shot: "shot_1", untracked: 0 }] },
+          { key: "m0b", from: "scr_home", to: "scr_cart", label: "Quick cart", move: "act", firstVisit: true, taken: [{ index: 1, position: 3, planStep: 3, shot: "shot_2", untracked: 0 }] },
+          { key: "m1", from: "scr_shop", to: "scr_cart", label: "Add to cart", move: "act", firstVisit: true, taken: [{ index: 2, position: 3, planStep: 3, shot: "shot_2", untracked: 0 }] },
+          { key: "m2", from: "scr_cart", to: "scr_login", label: "Sign in", move: "login", firstVisit: true, taken: [{ index: 3, position: 4, planStep: 4, shot: "shot_3", untracked: 0 }] },
+          { key: "m3", from: "scr_login", to: "scr_checkout", label: "Continue", move: "act", firstVisit: true, taken: [{ index: 4, position: 5, planStep: 5, shot: "shot_4", untracked: 0 }] },
+        ],
+      };
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      await page.goto(site.url);
+      await page.waitForFunction(() => "__mount" in window);
+      await page.evaluate((graph) => {
+        const w = window as unknown as { __mount: (target: Element, props: object) => unknown };
+        const app = document.getElementById("app")!;
+        // Match the ~1080px content column inside app.qa.army's 1440×900 shell (with 288px left sidebar + padding)
+        (app as HTMLElement).style.width = "1080px";
+        (app as HTMLElement).style.height = "820px";
+        w.__mount(app, {
+          runs: { loadScreenshots: async () => [] },
+          runId: graph.runId,
+          events: [],
+          terminal: true,
+          selectedStepId: null,
+          onSelect: () => {},
+          graph,
+          appMap: null,
+          onRetry: () => {},
+          standalone: true,
+          standaloneTitle: "Northwind Shop / ScreenGraph",
+        });
+      }, multiAreaGraph);
+
+      await page.locator('[data-testid="sg-standalone-studio"]').waitFor({ state: "visible" });
+      assert.equal(await page.locator("dialog.sg-stage").count(), 0, "standalone renders inline without dialog");
+      assert.equal(await page.locator('[data-testid="sg-section-frame"]').count(), 4, "clusters 4 areas into Figma Section Frames");
+      assert.equal(await page.locator('[data-testid="sg-nav-rail"]').count(), 1);
+      assert.equal(await page.locator('[data-testid="sg-minimap"]').count(), 1);
+
+      // Copilot floating bar must sit clear of the bottom-left 132×84 Minimap.
+      const miniBox = (await page.locator('[data-testid="sg-minimap"]').boundingBox())!;
+      const copilotBox = (await page.locator(".sg-copilot").boundingBox())!;
+      assert.ok(
+        copilotBox.x >= miniBox.x + miniBox.width,
+        `Copilot left (${copilotBox.x}) must clear Minimap right (${miniBox.x + miniBox.width})`,
+      );
+
+      // Sections LOD: all 4 summary cards fit inside canvas width, and zero bundle chips overlap any card.
+      await page.locator('[data-testid="sg-lod-toggle"]').getByRole("button", { name: "Sections" }).click();
+      await settle(page);
+      assert.equal(await page.locator('[data-testid="sg-section-card"]').count(), 4, "Sections LOD renders all 4 summary cards");
+      assert.equal(await page.locator(".sg-node--stage").count(), 0, "Sections LOD hides individual artboards");
+
+      const sectionsGeometry = await page.evaluate(() => {
+        const canvas = document.querySelector(".sg-stage__canvas")!.getBoundingClientRect();
+        const cards = [...document.querySelectorAll('[data-testid="sg-section-card"]')].map((el) => el.getBoundingClientRect());
+        const chips = [...document.querySelectorAll(".sg-bundle-chip")].map((el) => el.getBoundingClientRect());
+        const clippedCards = cards.filter((c) => c.left < canvas.left - 1 || c.right > canvas.right + 1);
+        let chipOverlaps = 0;
+        for (const ch of chips) {
+          for (const c of cards) {
+            if (ch.left < c.right && ch.right > c.left && ch.top < c.bottom && ch.bottom > c.top) {
+              chipOverlaps += 1;
+            }
+          }
+        }
+        return { cardCount: cards.length, chipCount: chips.length, clippedCards: clippedCards.length, chipOverlaps };
+      });
+      assert.equal(sectionsGeometry.clippedCards, 0, "all 4 Sections summary cards fit within the canvas without right-edge clipping");
+      assert.equal(sectionsGeometry.chipOverlaps, 0, "bundle move chips sit cleanly in gaps and never overlap card text");
+
+      // Dark mode: every active segmented button has high-contrast indigo background + white text (never white-on-white).
+      const darkContrast = await page.evaluate(() => {
+        document.documentElement.dataset.theme = "dark";
+        const actives = [...document.querySelectorAll<HTMLElement>('[data-testid="sg-standalone-studio"] button.is-active')];
+        return actives.map((btn) => {
+          const cs = getComputedStyle(btn);
+          return { text: btn.textContent?.trim(), bg: cs.backgroundColor, fg: cs.color };
+        });
+      });
+      assert.ok(darkContrast.length >= 4, "found active segmented buttons in dark mode");
+      for (const item of darkContrast) {
+        assert.equal(item.bg, "rgb(91, 87, 214)", `dark-mode active button "${item.text}" uses #5b57d6 background`);
+        assert.equal(item.fg, "rgb(255, 255, 255)", `dark-mode active button "${item.text}" uses #ffffff foreground`);
+      }
+
+      const roundedCount = await page.evaluate(() => {
+        let count = 0;
+        for (const el of document.querySelectorAll('[data-testid="sg-standalone-studio"], [data-testid="sg-standalone-studio"] *')) {
+          const br = getComputedStyle(el).borderRadius;
+          if (br && br !== "0px") count += 1;
+        }
+        return count;
+      });
+      assert.equal(roundedCount, 0, "strict border-radius: 0 across standalone ScreenGraph Studio");
+      await page.close();
+    }
   } finally {
     await browser.close();
     await site.close();
   }
+});
+
+test("layoutClusteredStage packs 500+ multi-area screens without overlapping Section Frames and bundles collapsed transitions", () => {
+  const base = layoutRunGraph(graphOf(520, 600), DESKTOP_LAYOUT_DIMS);
+  const areas = ["Shop & Catalog", "Cart & Checkout", "Auth & Account", "Billing & Upgrades", "Store Admin"];
+  const areaOf = new Map(base.nodes.map((n, idx) => [n.id, areas[idx % areas.length]!]));
+  const clustered = layoutClusteredStage(base, areaOf, () => "#5b5bd6", { collapsed: new Set(), sectionsOnly: false });
+  assert.equal(clustered.frames.length, 5);
+  assert.equal(clustered.layout.nodes.length, 520);
+  for (let i = 0; i < clustered.frames.length; i++) {
+    for (let j = i + 1; j < clustered.frames.length; j++) {
+      const a = clustered.frames[i]!;
+      const b = clustered.frames[j]!;
+      const overlap = a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+      assert.equal(overlap, false, `frames ${a.area} and ${b.area} must not overlap`);
+    }
+  }
+  const sectionsLod = layoutClusteredStage(base, areaOf, () => "#5b5bd6", { collapsed: new Set(), sectionsOnly: true });
+  assert.equal(sectionsLod.hiddenNodeIds.size, 520);
+  assert.ok(sectionsLod.bundles.length > 0, "Sections LOD bundles cross-section transitions");
 });

@@ -46,6 +46,7 @@
     isThin,
     journeyWords,
     layoutAppMap,
+    layoutClusteredStage,
     layoutRunGraph,
     nextScreen,
     noScreensWords,
@@ -105,6 +106,10 @@
     onRetry,
     viewport = null,
     planSteps = [],
+    standalone = false,
+    standaloneTitle = null,
+    standaloneActionLabel = null,
+    onStandaloneAction = null,
   }: {
     runs: RunClient;
     runId: string;
@@ -121,6 +126,11 @@
     onRetry: () => void;
     viewport?: { width: number; height: number } | null;
     planSteps?: readonly TranscriptPlanStep[];
+    /** When true, mounts the full ScreenGraph Studio inline as a standalone page (Left Sidebar ScreenGraph tab). */
+    standalone?: boolean;
+    standaloneTitle?: string | null;
+    standaloneActionLabel?: string | null;
+    onStandaloneAction?: (() => void) | null;
   } = $props();
 
   type Mode = 'compact' | 'stage';
@@ -309,12 +319,69 @@
       ? `Screengraph · ${plural(view.map.screens.length, 'app screen')} · this run: ${plural(lit.screens.size, 'screen')} · ${plural(renderGraph.moves.length, 'move')}`
       : `Screengraph · ${plural(renderGraph.screens.length, 'screen')} · ${plural(renderGraph.moves.length, 'move')}`);
 
+  // --- Figma Section Cluster State, Semantic Zoom LOD, and Navigator Rail ---
+  let lenses = $state<LensFlags>({ ...DEFAULT_LENS_FLAGS });
+  let collapsedSections = $state<ReadonlySet<string>>(new Set());
+  let navCollapsedSections = $state<ReadonlySet<string>>(new Set());
+  let lodMode = $state<'artboards' | 'sections'>('artboards');
+  let manualLowZoom = $state(false);
+  let navOpen = $state(typeof window !== 'undefined' ? window.innerWidth > 820 : true);
+  let navQuery = $state('');
+  let navInputEl = $state<HTMLInputElement>();
+  let stageCanvasEl = $state<HTMLDivElement>();
+  let copilotMinimized = $state(false);
+
+  let areaOfMap = $derived.by(() => {
+    const m = new Map<string, string>();
+    for (const [id, prof] of profiles) m.set(id, prof.area);
+    return m;
+  });
+  let stageSectionsOnly = $derived(lodMode === 'sections' || manualLowZoom);
+  let effectiveLod = $derived<'artboards' | 'sections'>(stageSectionsOnly ? 'sections' : 'artboards');
+  let stageClustered = $derived(
+    layout && lenses.areas
+      ? layoutClusteredStage(layout, areaOfMap, area => AREA_COLORS[area] ?? '#5b5bd6', {
+          collapsed: collapsedSections,
+          sectionsOnly: stageSectionsOnly,
+        })
+      : null,
+  );
+  let stageLayout = $derived(stageClustered ? stageClustered.layout : layout);
+  let stageNodeById = $derived(new Map((stageLayout?.nodes ?? []).map(n => [n.id, n])));
+  let stageCurves = $derived(stageLayout ? edgeCurves(stageLayout) : []);
+
+  let navSectionTree = $derived.by(() => {
+    const q = navQuery.trim().toLowerCase();
+    const groups = new Map<string, { id: string; area: string; color: string; items: NodeInfo[] }>();
+    for (const node of layout?.nodes ?? []) {
+      const info = nodes.get(node.id);
+      if (!info) continue;
+      const area = areaOfMap.get(node.id) ?? 'Verification';
+      if (q && !info.name.toLowerCase().includes(q) && !info.id.toLowerCase().includes(q) && !area.toLowerCase().includes(q)) {
+        continue;
+      }
+      const secId = stageClustered?.sectionOf.get(node.id) ?? `sec:${area.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+      let group = groups.get(secId);
+      if (!group) {
+        group = { id: secId, area, color: AREA_COLORS[area] ?? '#5b5bd6', items: [] };
+        groups.set(secId, group);
+      }
+      group.items.push(info);
+    }
+    return [...groups.values()];
+  });
+
+  function layoutFor(mode: Mode) {
+    return mode === 'compact' ? layout : stageLayout;
+  }
+
   function shownIn(mode: Mode): ReadonlySet<string> | null {
     return mode === 'compact' && compact && compact.hidden > 0 ? compact.ids : null;
   }
   function boxOf(mode: Mode) {
-    if (!layout) return { x: 0, y: 0, width: 0, height: 0 };
-    return viewBoxOf(layout, shownIn(mode));
+    const active = layoutFor(mode);
+    if (!active) return { x: 0, y: 0, width: 0, height: 0 };
+    return viewBoxOf(active, shownIn(mode));
   }
 
   // --- Sizes, Interactive Zoom, Pan, and Node Drag ---
@@ -337,16 +404,17 @@
     if (box.width <= 0 || box.height <= 0) return 1;
     if (mode === 'compact') return compactHeight > 0 ? Math.max(0.15, Math.min(1, (compactHeight - 12) / box.height)) : 0.4;
     if (!fit || stageWidth <= 0 || stageHeight <= 0) return 1;
-    const padW = Math.max(180, stageWidth - 24);
-    const padH = Math.max(160, stageHeight - 96);
+    const padW = Math.max(120, stageWidth - 28);
+    const padH = Math.max(120, stageHeight - 112);
     const fitted = Math.max(0.2, Math.min(1, padW / box.width, padH / box.height));
-    return stageWidth <= 520 ? Math.max(0.56, fitted) : fitted;
+    const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 520;
+    return isNarrowViewport && effectiveLod !== 'sections' ? Math.max(0.52, fitted) : fitted;
   }
 
   function scaleOf(mode: Mode): number {
     const base = baseFitScale(mode);
     if (mode === 'compact') return base;
-    return Math.max(0.2, Math.min(1.65, base * userZoom));
+    return Math.max(0.2, Math.min(2, base * userZoom));
   }
 
   /** Where the stage puts the box's top left: centred, then panned. */
@@ -371,15 +439,132 @@
     return off ? { x: node.x + off.dx, y: node.y + off.dy } : { x: node.x, y: node.y };
   }
 
-  function stepZoom(delta: number) {
+  function setStageScaleAround(targetScale: number, anchor?: { x: number; y: number }) {
+    const clamped = Math.max(0.25, Math.min(2, Number(targetScale.toFixed(3))));
+    const prevScale = scaleOf('stage');
+    const box = boxOf('stage');
+    const prevOrigin = stageOrigin(box, prevScale);
+    const cx = anchor?.x ?? Math.max(160, stageWidth / 2);
+    const cy = anchor?.y ?? Math.max(120, stageHeight / 2);
+    const worldX = box.x + (cx - prevOrigin.x) / (prevScale || 1);
+    const worldY = box.y + (cy - prevOrigin.y) / (prevScale || 1);
+
     fit = false;
-    userZoom = Math.max(0.45, Math.min(1.75, Number((userZoom + delta).toFixed(2))));
+    userZoom = clamped;
+    const baseCenteredX = Math.max(12, (stageWidth - box.width * clamped) / 2);
+    pan = {
+      x: cx - (worldX - box.x) * clamped - baseCenteredX,
+      y: cy - (worldY - box.y) * clamped - 16,
+    };
+    if (lodMode === 'artboards') {
+      manualLowZoom = clamped < 0.48;
+    }
+  }
+
+  function stepZoom(delta: number) {
+    setStageScaleAround(scaleOf('stage') + delta);
   }
   function resetView() {
     fit = true;
     userZoom = 1;
+    manualLowZoom = false;
     pan = { x: 0, y: 0 };
     nodeOffsets = {};
+  }
+
+  function setLodMode(next: 'artboards' | 'sections') {
+    lodMode = next;
+    manualLowZoom = false;
+    fit = true;
+    userZoom = 1;
+    pan = { x: 0, y: 0 };
+  }
+
+  function toggleSectionCollapse(secId: string) {
+    const next = new Set(collapsedSections);
+    if (next.has(secId)) next.delete(secId);
+    else next.add(secId);
+    collapsedSections = next;
+  }
+
+  function toggleNavSection(secId: string) {
+    const next = new Set(navCollapsedSections);
+    if (next.has(secId)) next.delete(secId);
+    else next.add(secId);
+    navCollapsedSections = next;
+  }
+
+  function panStageToWorldCenter(wx: number, wy: number, targetScale?: number) {
+    const s = targetScale ?? Math.max(0.65, Math.min(1.15, scaleOf('stage')));
+    fit = false;
+    userZoom = s;
+    manualLowZoom = false;
+    const box = boxOf('stage');
+    const baseCenteredX = Math.max(12, (stageWidth - box.width * s) / 2);
+    const vw = stageWidth || 800;
+    const vh = stageHeight || 520;
+    pan = {
+      x: vw / 2 - (wx - box.x) * s - baseCenteredX,
+      y: vh / 2 - (wy - box.y) * s - 16,
+    };
+  }
+
+  function focusSectionFrame(secId: string) {
+    const frame = stageClustered?.frames.find(f => f.id === secId);
+    if (frame) {
+      panStageToWorldCenter(frame.x + frame.width / 2, frame.y + frame.height / 2, Math.min(0.95, Math.max(0.55, scaleOf('stage'))));
+    }
+    if (typeof window !== 'undefined' && window.innerWidth <= 820) navOpen = false;
+  }
+
+  function expandOrFocusSection(secId: string) {
+    if (lodMode === 'sections' || manualLowZoom) {
+      lodMode = 'artboards';
+      manualLowZoom = false;
+      const next = new Set(collapsedSections);
+      next.delete(secId);
+      collapsedSections = next;
+      void tick().then(() => focusSectionFrame(secId));
+      return;
+    }
+    toggleSectionCollapse(secId);
+  }
+
+  function selectFromNavigator(screenId: string) {
+    const secId = stageClustered?.sectionOf.get(screenId);
+    if (secId && collapsedSections.has(secId)) {
+      const next = new Set(collapsedSections);
+      next.delete(secId);
+      collapsedSections = next;
+    }
+    if (lodMode === 'sections' || manualLowZoom) {
+      lodMode = 'artboards';
+      manualLowZoom = false;
+    }
+    selected = { kind: 'screen', id: screenId };
+    focusId = screenId;
+    if (typeof window !== 'undefined' && window.innerWidth > 900) asideOpen = true;
+    if (typeof window !== 'undefined' && window.innerWidth <= 820) navOpen = false;
+    void tick().then(() => {
+      const n = stageNodeById.get(screenId);
+      if (n) panStageToWorldCenter(n.x + nodeW / 2, n.y + nodeH / 2, Math.max(0.75, Math.min(1.1, scaleOf('stage'))));
+    });
+  }
+
+  const MINI_W = 132;
+  const MINI_H = 84;
+  let minimapDragging = false;
+  function panFromMinimap(event: PointerEvent) {
+    if (!stageLayout) return;
+    const svg = event.currentTarget as SVGSVGElement;
+    const rect = svg.getBoundingClientRect();
+    const box = boxOf('stage');
+    const worldW = Math.max(1, box.width || stageLayout.width);
+    const worldH = Math.max(1, box.height || stageLayout.height);
+    const mScale = Math.min(MINI_W / worldW, MINI_H / worldH);
+    const wx = box.x + (event.clientX - rect.left) / (mScale || 1);
+    const wy = box.y + (event.clientY - rect.top) / (mScale || 1);
+    panStageToWorldCenter(wx, wy, scaleOf('stage'));
   }
 
   function beginNodeDrag(event: PointerEvent, id: string, mode: Mode) {
@@ -434,7 +619,6 @@
     detectInitialSurface() === 'mobile' ? 'persona_product_designer_experience' : 'persona_solo_founder_coding_agents',
   );
   let cutline = $state<CutlineTier>(5);
-  let lenses = $state<LensFlags>({ ...DEFAULT_LENS_FLAGS });
   let sushiOpen = $state(false);
   let timelineMode = $state<TimelineMode>('persona');
   let timelineStep = $state(0);
@@ -1049,7 +1233,7 @@
       const info = nodes.get(node.id);
       if (info && info.own.length > 0) out.add(info);
     }
-    if (expanded) {
+    if (standalone || expanded) {
       for (const node of stageDrawn.nodes) {
         const info = nodes.get(node.id);
         if (info) out.add(info);
@@ -1086,7 +1270,28 @@
     return () => window.removeEventListener('resize', handleResize);
   });
   $effect(() => {
-    if (expanded) void hydrateBackendCatalog();
+    if (standalone || expanded) void hydrateBackendCatalog();
+  });
+  $effect(() => {
+    if (standalone && !selected && stageLayout?.nodes[0]) {
+      selected = { kind: 'screen', id: stageLayout.nodes[0].id };
+    }
+  });
+  $effect(() => {
+    const el = stageCanvasEl;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (event.ctrlKey || event.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const anchor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+        setStageScaleAround(scaleOf('stage') * Math.exp(-event.deltaY * 0.01), anchor);
+      } else {
+        pan = { x: pan.x - event.deltaX, y: pan.y - event.deltaY };
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
   });
   $effect(() => {
     const sg = crawlGraph;
@@ -1144,18 +1349,31 @@
   /** Dragged screens stay mounted. One string, so it changes when a drag starts, not as it moves. */
   let movedIds = $derived(Object.keys(nodeOffsets).join('\n'));
   function drawnIn(mode: Mode) {
-    if (!layout) return { nodes: [], edges: [], labels: [] };
+    const active = layoutFor(mode);
+    const activeCurves = mode === 'compact' ? curves : stageCurves;
+    const hidden = mode === 'stage' ? stageClustered?.hiddenNodeIds : undefined;
+    if (!active) return { nodes: [], edges: [], labels: [] };
     const ids = shownIn(mode);
-    if ((ids?.size ?? layout.nodes.length) <= CULL_LIMIT) {
-      const edges = ids === null ? layout.edges : layout.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to));
-      return { nodes: ids === null ? layout.nodes : layout.nodes.filter(node => ids.has(node.id)), edges, labels: edges };
+    if ((ids?.size ?? active.nodes.length) <= CULL_LIMIT) {
+      const visibleNodes = active.nodes.filter(node => (ids === null || ids.has(node.id)) && !hidden?.has(node.id));
+      const edges = ids === null ? active.edges : active.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to));
+      return { nodes: visibleNodes, edges, labels: edges };
     }
     const screens = new Set<string>();
-    for (const id of [rovingIn(mode), focusId, selected?.kind === 'screen' ? selected.id : null, playing?.screen]) if (id) screens.add(id);
-    if (mode === 'stage') for (const id of [activeScreenId, currentHop?.resolvedScreenId, ...movedIds.split('\n')]) if (id) screens.add(id);
-    return cullGraph(layout, curves, mode === 'compact' ? compactView : stageView, {
+    for (const id of [rovingIn(mode), focusId, selected?.kind === 'screen' ? selected.id : null, playing?.screen]) {
+      if (id && !hidden?.has(id)) screens.add(id);
+    }
+    if (mode === 'stage') {
+      for (const id of [activeScreenId, currentHop?.resolvedScreenId, ...movedIds.split('\n')]) {
+        if (id && !hidden?.has(id)) screens.add(id);
+      }
+    }
+    const culled = cullGraph(active, activeCurves, mode === 'compact' ? compactView : stageView, {
       ids, screens, move: selected?.kind === 'move' ? selected.id : null,
     });
+    return hidden && hidden.size > 0
+      ? { ...culled, nodes: culled.nodes.filter(n => !hidden.has(n.id)) }
+      : culled;
   }
   let compactDrawn = $derived(drawnIn('compact'));
   let stageDrawn = $derived(drawnIn('stage'));
@@ -1203,8 +1421,9 @@
     if (!seeked && mode === 'compact') void open();
   }
   function roam(event: KeyboardEvent, mode: Mode, id: string) {
-    if (!layout) return;
-    const next = nextScreen(layout, id, event.key, shownIn(mode));
+    const active = layoutFor(mode);
+    if (!active) return;
+    const next = nextScreen(active, id, event.key, shownIn(mode));
     if (next === null) return;
     event.preventDefault();
     focusId = next;
@@ -1212,6 +1431,28 @@
     // A screen outside the viewport is mounted by becoming the focused one.
     if (document.getElementById(`sg-${mode}-${next}`)) focus();
     else void tick().then(focus);
+  }
+  function handleStageKeydown(event: KeyboardEvent) {
+    const target = event.target as HTMLElement | null;
+    const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+      if (stageTab === 'graph') {
+        event.preventDefault();
+        navOpen = true;
+        void tick().then(() => navInputEl?.focus());
+      }
+      return;
+    }
+    if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === '+' || event.key === '=') { event.preventDefault(); stepZoom(0.15); }
+    else if (event.key === '-' || event.key === '_') { event.preventDefault(); stepZoom(-0.15); }
+    else if (event.key === '0') { event.preventDefault(); setStageScaleAround(1); }
+    else if (event.key.toLowerCase() === 'f') { event.preventDefault(); resetView(); }
+    else if (event.key === '/' && stageTab === 'graph') {
+      event.preventDefault();
+      navOpen = true;
+      void tick().then(() => navInputEl?.focus());
+    }
   }
   function showInReplay(action: () => boolean) {
     if (action()) void collapse();
@@ -1296,7 +1537,9 @@
 {/snippet}
 
 {#snippet canvas(mode: Mode)}
-  {#if layout}
+  {@const activeLayout = layoutFor(mode)}
+  {@const activeNodeById = mode === 'compact' ? nodeById : stageNodeById}
+  {#if activeLayout}
     {@const box = boxOf(mode)}
     {@const scale = scaleOf(mode)}
     {@const shown = shownIn(mode)}
@@ -1309,27 +1552,81 @@
       style:width={mode === 'compact' ? `${Math.ceil(box.width * scale)}px` : '100%'}
       style:height={mode === 'compact' ? `${Math.ceil(box.height * scale)}px` : '100%'}>
       <div class="sg-layer" class:is-map={view !== null}
-        style:width="{layout.width}px" style:height="{layout.height}px"
+        style:width="{activeLayout.width}px" style:height="{activeLayout.height}px"
         style:transform={mode === 'compact'
           ? `scale(${scale}) translate(${-box.x}px, ${-box.y}px)`
           : `translate(${origin.x}px, ${origin.y}px) scale(${scale}) translate(${-box.x}px, ${-box.y}px)`}>
 
-        <svg class="sg-edges" aria-hidden="true" width={layout.width} height={layout.height} viewBox="0 0 {layout.width} {layout.height}">
+        {#if mode === 'stage' && stageClustered}
+          {#each stageClustered.frames as frame (frame.id)}
+            {#if frame.collapsed}
+              <div
+                class="sg-sec-card"
+                data-testid="sg-section-card"
+                data-section-id={frame.id}
+                style:left="{frame.x}px"
+                style:top="{frame.y}px"
+                style:width="{frame.width}px"
+                style:height="{frame.height}px"
+                style:--sec-color={frame.color}
+              >
+                <button
+                  type="button"
+                  class="sg-sec-card__btn"
+                  aria-expanded="false"
+                  aria-label="Unfold section {frame.area}"
+                  onclick={() => expandOrFocusSection(frame.id)}
+                >
+                  <span class="sg-sec-card__head">
+                    <span class="sg-sec-swatch" style:background={frame.color}></span>
+                    <strong>▸ {frame.area}</strong>
+                  </span>
+                  <span class="sg-sec-card__meta">{plural(frame.screenIds.length, 'screen')} · click to inspect</span>
+                </button>
+              </div>
+            {:else}
+              <div
+                class="sg-sec-frame"
+                data-testid="sg-section-frame"
+                data-section-id={frame.id}
+                style:left="{frame.x}px"
+                style:top="{frame.y}px"
+                style:width="{frame.width}px"
+                style:height="{frame.height}px"
+                style:--sec-color={frame.color}
+              >
+                <button
+                  type="button"
+                  class="sg-sec-frame__tab"
+                  aria-expanded="true"
+                  aria-label="Fold section {frame.area}"
+                  onclick={() => toggleSectionCollapse(frame.id)}
+                >
+                  <span class="sg-sec-swatch" style:background={frame.color}></span>
+                  <span>▾ {frame.area}</span>
+                  <small>{frame.screenIds.length}</small>
+                </button>
+              </div>
+            {/if}
+          {/each}
+        {/if}
+
+        <svg class="sg-edges" aria-hidden="true" width={activeLayout.width} height={activeLayout.height} viewBox="0 0 {activeLayout.width} {activeLayout.height}">
           <defs>
             <marker id="sg-arrow-{mode}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--muted)" /></marker>
             <marker id="sg-arrow-lit-{mode}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--accent-strong)" /></marker>
           </defs>
-          {#if layout.start && entry && isShown(entry.id)}
+          {#if activeLayout.start && entry && isShown(entry.id)}
             {@const entryP = nodePos(entry, mode)}
-            <line class="sg-start-line" x1={layout.start.x + 30} y1={layout.start.y} x2={entryP.x} y2={entryP.y + nodeH / 2} marker-end="url(#sg-arrow-{mode})" />
+            <line class="sg-start-line" x1={activeLayout.start.x + 30} y1={activeLayout.start.y} x2={entryP.x} y2={entryP.y + nodeH / 2} marker-end="url(#sg-arrow-{mode})" />
           {/if}
           {#each drawn.edges as edge (edgeId(edge.from, edge.to))}
             {@const id = edgeId(edge.from, edge.to)}
             {@const inRun = view === null || !!lit?.moves.has(id)}
             {@const fromOff = mode === 'stage' ? nodeOffsets[edge.from] : undefined}
             {@const toOff = mode === 'stage' ? nodeOffsets[edge.to] : undefined}
-            {@const fn = nodeById.get(edge.from)}
-            {@const tn = nodeById.get(edge.to)}
+            {@const fn = activeNodeById.get(edge.from)}
+            {@const tn = activeNodeById.get(edge.to)}
             {@const d = (fromOff || toOff) && fn && tn
               ? `M ${fn.x + (fromOff?.dx ?? 0) + nodeW} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2} C ${fn.x + (fromOff?.dx ?? 0) + nodeW + 60} ${fn.y + (fromOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0) - 60} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}, ${tn.x + (toOff?.dx ?? 0)} ${tn.y + (toOff?.dy ?? 0) + nodeH / 2}`
               : edge.path}
@@ -1338,11 +1635,18 @@
               stroke-dasharray={edge.dotted ? EDGE_DOT : edge.dashed ? EDGE_DASH : undefined}
               marker-end="url(#{view !== null && inRun ? `sg-arrow-lit-${mode}` : `sg-arrow-${mode}`})" />
           {/each}
+          {#if mode === 'stage' && stageClustered}
+            {#each stageClustered.bundles as bundle (bundle.id)}
+              <path d={bundle.path} class="sg-edge sg-edge--bundle" stroke-dasharray={EDGE_DASH} marker-end="url(#sg-arrow-{mode})" />
+              <rect x={bundle.fromPort.x - 3} y={bundle.fromPort.y - 3} width="6" height="6" class="sg-port" />
+              <rect x={bundle.toPort.x - 3} y={bundle.toPort.y - 3} width="6" height="6" class="sg-port" />
+            {/each}
+          {/if}
         </svg>
 
-        {#if layout.start && entry && isShown(entry.id)}<span class="sg-start" aria-hidden="true" style:left="{layout.start.x}px" style:top="{layout.start.y}px">Start</span>{/if}
-        {#if layout.unreached.length > 0}
-          {@const first = layout.nodes.find(node => node.id === layout?.unreached[0])}
+        {#if activeLayout.start && entry && isShown(entry.id)}<span class="sg-start" aria-hidden="true" style:left="{activeLayout.start.x}px" style:top="{activeLayout.start.y}px">Start</span>{/if}
+        {#if activeLayout.unreached.length > 0}
+          {@const first = activeLayout.nodes.find(node => node.id === activeLayout?.unreached[0])}
           {#if first && isShown(first.id)}<span class="sg-column-head" aria-hidden="true" style:left="{first.x}px" style:top="{Math.max(4, first.y - 26)}px">Not reached from the start</span>{/if}
         {/if}
 
@@ -1452,9 +1756,21 @@
               {#if view !== null && inRun}<span class="sg-badge" aria-hidden="true">This run · {info.positions.length}</span>{/if}
               {#if info.setup}<span class="sg-tag sg-tag--node" aria-hidden="true">Setup</span>{/if}
               {#if info.stays > 0 && mode === 'stage'}<span class="sg-stays" aria-hidden="true">{plural(info.stays, 'check')} here</span>{/if}
+              {#if mode === 'stage' && selected?.kind === 'screen' && selected.id === node.id}
+                <i class="sg-sel-handle sg-sel-handle--tl" aria-hidden="true"></i>
+                <i class="sg-sel-handle sg-sel-handle--tr" aria-hidden="true"></i>
+                <i class="sg-sel-handle sg-sel-handle--bl" aria-hidden="true"></i>
+                <i class="sg-sel-handle sg-sel-handle--br" aria-hidden="true"></i>
+              {/if}
             </div>
           {/if}
         {/each}
+
+        {#if mode === 'stage' && stageClustered}
+          {#each stageClustered.bundles as bundle (bundle.id)}
+            <span class="sg-bundle-chip" style:left="{bundle.mid.x}px" style:top="{bundle.mid.y}px">{bundle.count} {bundle.count === 1 ? 'move' : 'moves'}</span>
+          {/each}
+        {/if}
 
         {#each drawn.labels as edge (edgeId(edge.from, edge.to))}
           {#if edge.label.text}
@@ -1603,8 +1919,430 @@
   {/if}
 {/snippet}
 
-<div class="sg" bind:this={host}>
-  {#if !terminal}
+{#snippet stageStudioBody()}
+  <div class="sg-stage__body" bind:this={stageBody}>
+    <!-- Top Aligned Square Studio Header Bar -->
+    <header class="sg-topbar">
+      <div class="sg-topbar__left">
+        {#if stageTab === 'graph'}
+          <button
+            type="button"
+            class="sg-lg-btn sg-lg-btn--xs sg-mobile-nav-btn"
+            aria-label={navOpen ? 'Hide section navigator' : 'Show section navigator'}
+            aria-pressed={navOpen}
+            onclick={() => { navOpen = !navOpen; }}
+          >☰</button>
+        {/if}
+        <div class="sg-brand-pill">
+          <span class="sg-halo-dot" aria-hidden="true"></span>
+          <span class="sg-topbar__title">{standaloneTitle ?? stageTitle}</span>
+        </div>
+        <div class="sg-surface-toggle" data-testid="sg-surface-toggle" role="group" aria-label="Target device surface">
+          <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'desktop'}
+            aria-pressed={deviceSurface === 'desktop'} onclick={() => selectSurface('desktop')}>Desktop</button>
+          <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'mobile'}
+            aria-pressed={deviceSurface === 'mobile'} onclick={() => selectSurface('mobile')}>Mobile</button>
+        </div>
+        <label class="sg-persona-select">
+          <span class="visually-hidden">Persona lens</span>
+          <select bind:value={activePersona} onchange={() => { timelineStep = 0; }}>
+            {#each livePersonas as p (p.id)}
+              <option value={p.id}>{p.shortName} · {p.roleTag}</option>
+            {/each}
+          </select>
+        </label>
+      </div>
+
+      <nav class="sg-stage-tabs" aria-label="Screengraph views">
+        <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'graph'} onclick={() => { stageTab = 'graph'; }}>Graph</button>
+        <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'studio'} onclick={() => { stageTab = 'studio'; }}>Node Studio ✦</button>
+        <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'intel'} onclick={() => { stageTab = 'intel'; }}>Journeys &amp; Intel</button>
+      </nav>
+
+      <div class="sg-topbar__right">
+        <div class="sg-sushi-wrap">
+          <button type="button" class="sg-lg-btn sg-sushi-trigger" aria-expanded={sushiOpen} aria-haspopup="true"
+            onclick={() => { sushiOpen = !sushiOpen; }}>
+            ☰ Lenses
+          </button>
+          {#if sushiOpen}
+            <div class="sg-sushi-menu" role="menu" aria-label="Screengraph lenses and cutlines">
+              <span class="sg-sushi-title">Knowledge Lenses</span>
+              <div class="sg-sushi-checks">
+                <label><input type="checkbox" checked={lenses.areas} onchange={() => toggleLens('areas')} /> Product Areas</label>
+                <label><input type="checkbox" checked={lenses.variants} onchange={() => toggleLens('variants')} /> 1/N Variants</label>
+                <label><input type="checkbox" checked={lenses.ar} onchange={() => toggleLens('ar')} /> Agent Readiness</label>
+                <label><input type="checkbox" checked={lenses.drift} onchange={() => toggleLens('drift')} /> Build Drift</label>
+                <label><input type="checkbox" checked={lenses.rbac} onchange={() => toggleLens('rbac')} /> RBAC Guards</label>
+                <label><input type="checkbox" checked={lenses.code} onchange={() => toggleLens('code')} /> Code Lineage</label>
+              </div>
+              <span class="sg-sushi-title">Journey Cutline</span>
+              <div class="sg-sushi-tiers">
+                {#each CUTLINE_TIERS as tier (tier)}
+                  <button type="button" class="sg-lg-btn sg-tier-chip" class:is-active={cutline === tier}
+                    onclick={() => { cutline = tier; }}>{tier}</button>
+                {/each}
+              </div>
+              <div class="sg-sushi-actions">
+                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { resetView(); sushiOpen = false; }}>Reset Canvas</button>
+                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = !asideOpen; sushiOpen = false; }}>
+                  {asideOpen ? 'Hide Inspector' : 'Show Inspector'}
+                </button>
+              </div>
+            </div>
+          {/if}
+        </div>
+
+        {#if standalone}
+          {#if standaloneActionLabel && onStandaloneAction}
+            <button type="button" class="sg-lg-btn sg-lg-btn--primary" onclick={onStandaloneAction}>{standaloneActionLabel}</button>
+          {/if}
+        {:else}
+          <button type="button" class="sg-lg-btn sg-collapse" onclick={() => { void collapse(); }}>Collapse</button>
+        {/if}
+      </div>
+    </header>
+
+    <!-- Main Stage Viewport -->
+    <div class="sg-stage__workspace">
+      {#if stageTab === 'graph'}
+        <div class="sg-stage__main" class:has-nav={navOpen} class:has-aside={asideOpen}>
+          {#if navOpen}
+            <nav class="sg-nav-rail" data-testid="sg-nav-rail" aria-label="Screen areas and routes">
+              <label class="sg-nav-search">
+                <span class="sg-nav-kbd" aria-hidden="true">⌘F</span>
+                <input
+                  bind:this={navInputEl}
+                  type="search"
+                  aria-label="Filter screens or areas"
+                  placeholder="Filter screens…"
+                  bind:value={navQuery}
+                />
+              </label>
+              <div class="sg-nav-list">
+                {#each navSectionTree as sec (sec.id)}
+                  {@const isSecClosed = navCollapsedSections.has(sec.id)}
+                  <div class="sg-nav-group">
+                    <div class="sg-nav-group__head">
+                      <button
+                        type="button"
+                        class="sg-nav-chev"
+                        aria-label="{isSecClosed ? 'Unfold' : 'Fold'} {sec.area} list"
+                        aria-expanded={!isSecClosed}
+                        onclick={() => toggleNavSection(sec.id)}
+                      >{isSecClosed ? '▸' : '▾'}</button>
+                      <button type="button" class="sg-nav-area" onclick={() => focusSectionFrame(sec.id)}>
+                        <span class="sg-sec-swatch" style:background={sec.color}></span>
+                        <span class="sg-nav-area__name">{sec.area}</span>
+                        <small>{sec.items.length}</small>
+                      </button>
+                    </div>
+                    {#if !isSecClosed}
+                      <ul class="sg-nav-items">
+                        {#each sec.items.slice(0, 80) as item (item.id)}
+                          {@const itemPrim = screenPrimitives.get(item.id)}
+                          <li>
+                            <button
+                              type="button"
+                              class="sg-nav-item"
+                              class:is-selected={selected?.kind === 'screen' && selected.id === item.id}
+                              data-outcome={itemPrim?.outcome ?? 'UNEXECUTED'}
+                              onclick={() => selectFromNavigator(item.id)}
+                            >
+                              <i class="sg-nav-dot" aria-hidden="true"></i>
+                              <span>{item.name}</span>
+                            </button>
+                          </li>
+                        {/each}
+                        {#if sec.items.length > 80}
+                          <li class="sg-nav-more">+{sec.items.length - 80} more</li>
+                        {/if}
+                      </ul>
+                    {/if}
+                  </div>
+                {/each}
+                {#if navSectionTree.length === 0}
+                  <p class="sg-nav-empty">No screens match.</p>
+                {/if}
+              </div>
+            </nav>
+          {/if}
+
+          <div class="sg-stage__canvas-wrap">
+            <!-- Compact Legend, LOD & Coverage Strip inside Canvas Top -->
+            <div class="sg-canvas-meta">
+              <button
+                type="button"
+                class="sg-lg-btn sg-lg-btn--xs"
+                data-testid="sg-nav-toggle"
+                aria-pressed={navOpen}
+                onclick={() => { navOpen = !navOpen; }}
+              >{navOpen ? '▾ Areas' : '▸ Areas'}</button>
+              <span class="sg-muted">
+                {#if graphSource === 'crawl' && crawlGraph}
+                  {crawlGraph.coverage.screens} screens · {crawlGraph.coverage.edges} edges · depth {crawlGraph.coverage.depth_reached} · {crawlEventsSeen} events
+                {:else if renderGraph}
+                  {coverageWords(renderGraph)}{#if renderGraph.end?.failed && !renderGraph.screens.every(screen => screen.setupOnly)} · Failed step flagged{/if}
+                {/if}
+              </span>
+              <div class="sg-lod-toggle" data-testid="sg-lod-toggle" role="group" aria-label="Semantic zoom level">
+                <button
+                  type="button"
+                  class="sg-lg-btn sg-lg-btn--xs"
+                  class:is-active={effectiveLod === 'sections'}
+                  aria-pressed={effectiveLod === 'sections'}
+                  onclick={() => setLodMode('sections')}
+                >Sections</button>
+                <button
+                  type="button"
+                  class="sg-lg-btn sg-lg-btn--xs"
+                  class:is-active={effectiveLod === 'artboards'}
+                  aria-pressed={effectiveLod === 'artboards'}
+                  onclick={() => setLodMode('artboards')}
+                >Artboards</button>
+              </div>
+              {#if backendBridge}
+                <div class="sg-source-toggle" data-testid="sg-source-toggle" role="group" aria-label="Graph data source">
+                  <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'run'}
+                    onclick={() => { graphSource = 'run'; resetView(); }}>Run Map</button>
+                  <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'crawl'}
+                    onclick={() => {
+                      if (crawlGraph) { graphSource = 'crawl'; resetView(); }
+                      else { void askCopilot('Crawl Web ScreenGraph'); }
+                    }}>
+                    {crawlBusy ? 'Crawling…' : crawlGraph ? `Web Crawl (${crawlGraph.coverage.screens})` : 'Start Web Crawl'}
+                  </button>
+                </div>
+              {/if}
+              {#if livePlan}
+                <span class="sg-step-pill" data-testid="sg-plan-pill">{livePlan.name} · {livePlan.max_saved_tests ?? '∞'} Tests · {livePlan.included_runs} Runs</span>
+              {/if}
+              {#if crawlError}
+                <span class="sg-fail-mark" role="alert">{crawlError}</span>
+              {/if}
+              <ul class="sg-legend" aria-label="Legend">
+                <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" /></svg>first visit</li>
+                <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" stroke-dasharray={EDGE_DASH} /></svg>revisit</li>
+                {#if view}<li><span class="sg-legend__lit" aria-hidden="true"></span>this run</li>{/if}
+              </ul>
+              {#if !asideOpen}
+                <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = true; }}>Inspector</button>
+              {/if}
+            </div>
+
+            <!-- Pan / Zoom / Drag Surface -->
+            <div bind:this={stageCanvasEl} class="sg-stage__canvas" role="application" aria-label="Interactive Screengraph canvas" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}
+              onpointerdown={beginPan} onpointermove={moveCanvasPointer} onpointerup={endCanvasPointer} onpointercancel={endCanvasPointer}>
+              {@render canvas('stage')}
+            </div>
+
+            <!-- Interactive Bottom-Left Live Minimap -->
+            {#if stageLayout && stageLayout.nodes.length > 0}
+              {@const mBox = boxOf('stage')}
+              {@const mScale = Math.min(MINI_W / Math.max(1, mBox.width || stageLayout.width), MINI_H / Math.max(1, mBox.height || stageLayout.height))}
+              {@const sScale = scaleOf('stage') || 1}
+              {@const sOrigin = stageOrigin(mBox, sScale)}
+              {@const vx = Math.max(0, (-sOrigin.x / sScale) * mScale)}
+              {@const vy = Math.max(0, (-sOrigin.y / sScale) * mScale)}
+              {@const vw = Math.max(8, Math.min(MINI_W, ((stageWidth || 800) / sScale) * mScale))}
+              {@const vh = Math.max(8, Math.min(MINI_H, ((stageHeight || 520) / sScale) * mScale))}
+              <svg
+                class="sg-minimap"
+                data-testid="sg-minimap"
+                width={MINI_W}
+                height={MINI_H}
+                viewBox="0 0 {MINI_W} {MINI_H}"
+                role="img"
+                aria-label="Screengraph minimap"
+                onpointerdown={(e) => { minimapDragging = true; (e.currentTarget as SVGSVGElement).setPointerCapture?.(e.pointerId); panFromMinimap(e); }}
+                onpointermove={(e) => { if (minimapDragging) panFromMinimap(e); }}
+                onpointerup={() => { minimapDragging = false; }}
+                onpointercancel={() => { minimapDragging = false; }}
+              >
+                {#if stageClustered}
+                  {#each stageClustered.frames as frame (frame.id)}
+                    <rect
+                      x={(frame.x - mBox.x) * mScale}
+                      y={(frame.y - mBox.y) * mScale}
+                      width={Math.max(3, frame.width * mScale)}
+                      height={Math.max(3, frame.height * mScale)}
+                      class="sg-mini-frame"
+                    />
+                  {/each}
+                {/if}
+                <rect x={vx} y={vy} width={vw} height={vh} class="sg-mini-view" />
+              </svg>
+            {/if}
+
+            <!-- Floating Dockable CopilotKit Compact Bar -->
+            <div class="sg-copilot" class:is-minimized={copilotMinimized} role="region" aria-label="Screengraph Copilot">
+              {#if copilotMinimized}
+                <button type="button" class="sg-lg-btn sg-copilot__restore" onclick={() => { copilotMinimized = false; }}>
+                  ✦ Copilot
+                </button>
+              {:else}
+                {#if copilotOpen && copilotAnswer}
+                  <div class="sg-copilot__answer">
+                    <div class="sg-copilot__answer-top">
+                      <span class="sg-copilot__tag">QA.army Copilot{copilotAnswer.copilotAction ? ` · ${copilotAnswer.copilotAction}` : ''}</span>
+                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close Copilot answer" onclick={() => { copilotOpen = false; }}>×</button>
+                    </div>
+                    <p>{copilotAnswer.summary}</p>
+                    <div class="sg-copilot__cites">
+                      {#each copilotAnswer.citations as cite (cite)}<span>{cite}</span>{/each}
+                    </div>
+                    <div class="sg-copilot__act">
+                      {#if copilotAnswer.askActCost}
+                        <span class="sg-copilot__cost">{copilotAnswer.askActCost}</span>
+                      {/if}
+                      {#if copilotAnswer.actionLabel}
+                        <button type="button" class="sg-lg-btn sg-lg-btn--primary" disabled={copilotBusy} onclick={() => { void runCopilotAction(); }}>
+                          {copilotBusy ? 'Working…' : copilotDraftConfirmed ? '✓ Draft PR #543 Queued' : copilotAnswer.actionLabel}
+                        </button>
+                      {/if}
+                    </div>
+                  </div>
+                {/if}
+
+                <div class="sg-copilot__chips">
+                  {#each COPILOT_SUGGESTIONS as s (s)}
+                    <button type="button" class="sg-lg-btn sg-chip-btn" onclick={() => { void askCopilot(s); }}>{s}</button>
+                  {/each}
+                </div>
+                <form class="sg-copilot__form" onsubmit={(e) => { e.preventDefault(); void askCopilot(); }}>
+                  <input type="text" class="sg-copilot__input" bind:value={copilotInput}
+                    placeholder="Ask Copilot about failures, personas, or UI polish…" aria-label="Ask Screengraph Copilot" />
+                  <button type="submit" class="sg-lg-btn sg-copilot__send" disabled={copilotBusy}>{copilotBusy ? '…' : 'Ask'}</button>
+                  <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Minimize Copilot bar" onclick={() => { copilotMinimized = true; }}>−</button>
+                </form>
+              {/if}
+            </div>
+          </div>
+
+          {#if asideOpen}
+            <aside class="sg-aside" aria-live="polite" aria-label="Details">
+              {#if selected?.kind === 'screen' && nodes.get(selected.id)}
+                {@render asideScreen(nodes.get(selected.id)!)}
+              {:else if selected?.kind === 'move'}
+                {@render asideMove(selected.id)}
+              {:else}
+                <p class="sg-muted">Pick a screen or move to inspect its receipt, controls, and Studio polish.</p>
+              {/if}
+              <p class="sg-footnote">{FOOTNOTE}</p>
+            </aside>
+          {/if}
+        </div>
+      {:else if activeProfile}
+        <ScreengraphNodeStudio
+          mode={stageTab === 'studio' ? 'node' : 'intel'}
+          screenId={activeScreenId}
+          screenName={activeScreenInfo?.name ?? 'Screen'}
+          screenshotUrl={urlOf(activeScreenInfo)}
+          profile={activeProfile}
+          {activePersona}
+          {deviceSurface}
+          {cutline}
+          selectedVariantIdx={variantOf(activeScreenId)}
+          primitives={screenPrimitives.get(activeScreenId)}
+          allPrimitives={screenPrimitives}
+          personas={livePersonas}
+          journeys={liveJourneys}
+          v0Screen={activeV0Screen}
+          onSelectPersona={(id) => {
+            activePersona = id;
+            timelineStep = 0;
+          }}
+          onSelectSurface={selectSurface}
+          onSelectCutline={(tier) => { cutline = tier; }}
+          onSelectVariant={(idx) => { variantByScreen = { ...variantByScreen, [activeScreenId]: idx }; }}
+          onSelectScreen={jumpToScreen}
+          onWatchJourney={watchJourney}
+        />
+      {/if}
+    </div>
+
+    <!-- Compact Bottom Timeline & Zoom Bar -->
+    <footer class="sg-timeline" aria-label="Persona and Build Timeline">
+      <div class="sg-timeline__play">
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Previous step" onclick={() => stepTimeline(-1)}>⏮</button>
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs sg-watch-btn" onclick={toggleTimelinePlay}>
+          {timelinePlaying ? '⏸ Pause' : '▶ Watch'}
+        </button>
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Next step" onclick={() => stepTimeline(1)}>⏭</button>
+      </div>
+
+      <div class="sg-timeline__modes" role="group" aria-label="Timeline mode">
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'persona'}
+          onclick={() => { timelineMode = 'persona'; stopTimelinePlay(); }}>Persona</button>
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'builds'}
+          onclick={() => { timelineMode = 'builds'; stopTimelinePlay(); }}>Builds</button>
+      </div>
+
+      <div class="sg-timeline__scrub">
+        {#if timelineMode === 'persona'}
+          <input type="range" min="0" max={Math.max(0, resolvedHops.length - 1)} bind:value={timelineStep}
+            oninput={() => { const h = resolvedHops[timelineStep]; if (h) selected = { kind: 'screen', id: h.resolvedScreenId }; }}
+            aria-label="Scrub persona journey steps" />
+          <span class="sg-timeline__caption">
+            {#if currentHop}
+              <strong>{safeTimelineStep + 1}/{resolvedHops.length}</strong>
+              <span class="sg-hop-name">{currentHop.stepLabel}</span>
+              {#if currentHop.status === 'failed'}<span class="sg-fail-mark">▲ Fail</span>{/if}
+            {/if}
+          </span>
+        {:else}
+          <input type="range" min="0" max={Math.max(0, BUILD_REVISIONS.length - 1)} bind:value={buildStep}
+            aria-label="Scrub build revisions" />
+          <span class="sg-timeline__caption">
+            <strong>{activeBuild.label}</strong>
+            <span>· Δ {activeBuild.driftCount} · AR {activeBuild.arScore}</span>
+          </span>
+        {/if}
+      </div>
+
+      <div class="sg-timeline__zoom">
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom out" onclick={() => stepZoom(-0.15)}>−</button>
+        <span class="sg-zoom-readout">{Math.round(scaleOf('stage') * 100)}%</span>
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom in" onclick={() => stepZoom(0.15)}>+</button>
+        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={fit} aria-pressed={fit} onclick={resetView}>Fit</button>
+      </div>
+    </footer>
+
+    {@render journeyList(`sg-stage-journey-${runId}`)}
+  </div>
+{/snippet}
+
+<div class="sg" class:sg--standalone={standalone} bind:this={host}>
+  {#if standalone}
+    {#if graphFailure}
+      <RunDiagnosticNotice tone="error" code="SCREENGRAPH_UNAVAILABLE" title="Could not load ScreenGraph" detail={graphFailure} actionLabel="Retry" onAction={onRetry} />
+    {:else if graph === undefined}
+      <p class="sg-note" role="status">Loading ScreenGraph Studio…</p>
+    {:else if !drawable}
+      <div class="sg-standalone-empty" data-testid="sg-standalone-empty">
+        <strong>No screens mapped yet</strong>
+        <p>Run a flow or explore a route and QA.army maps every screen and transition automatically.</p>
+        <div class="sg-standalone-empty__actions">
+          {#if standaloneActionLabel && onStandaloneAction}
+            <button type="button" class="sg-open sg-open--primary" onclick={onStandaloneAction}>{standaloneActionLabel}</button>
+          {/if}
+        </div>
+      </div>
+    {:else}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="sg-stage sg-stage--standalone"
+        data-testid="sg-standalone-studio"
+        data-surface={deviceSurface}
+        data-lod={effectiveLod}
+        role="region"
+        aria-label={standaloneTitle ?? stageTitle}
+        onkeydown={handleStageKeydown}
+      >
+        {@render stageStudioBody()}
+      </div>
+    {/if}
+  {:else if !terminal}
     <p class="sg-note" role="status">The screengraph is drawn when the run ends.</p>
     <RunScreenshots {runs} {runId} {events} {terminal} {viewport} {planSteps} title="Screengraph" graph {selectedStepId} {onSelect} />
   {:else if graphFailure}
@@ -1631,254 +2369,9 @@
     </div>
     {@render journeyList(`sg-journey-${runId}`)}
 
-    <dialog bind:this={stage} class="sg-stage" class:sg-stage--halo={halo} data-surface={deviceSurface} aria-label={stageTitle} oncancel={cancelled} onclose={closed}>
+    <dialog bind:this={stage} class="sg-stage" class:sg-stage--halo={halo} data-surface={deviceSurface} data-lod={effectiveLod} aria-label={stageTitle} oncancel={cancelled} onclose={closed} onkeydown={handleStageKeydown}>
       {#if expanded}
-        <div class="sg-stage__body" bind:this={stageBody}>
-          <!-- Top Aligned Liquid-Glass Header Bar -->
-          <header class="sg-topbar">
-            <div class="sg-topbar__left">
-              <div class="sg-brand-pill">
-                <span class="sg-halo-dot" aria-hidden="true"></span>
-                <span class="sg-topbar__title">{stageTitle}</span>
-              </div>
-              <div class="sg-surface-toggle" data-testid="sg-surface-toggle" role="group" aria-label="Target device surface">
-                <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'desktop'}
-                  aria-pressed={deviceSurface === 'desktop'} onclick={() => selectSurface('desktop')}>Desktop</button>
-                <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={deviceSurface === 'mobile'}
-                  aria-pressed={deviceSurface === 'mobile'} onclick={() => selectSurface('mobile')}>Mobile</button>
-              </div>
-              <label class="sg-persona-select">
-                <span class="visually-hidden">Persona lens</span>
-                <select bind:value={activePersona} onchange={() => { timelineStep = 0; }}>
-                  {#each livePersonas as p (p.id)}
-                    <option value={p.id}>{p.shortName} · {p.roleTag}</option>
-                  {/each}
-                </select>
-              </label>
-            </div>
-
-            <nav class="sg-stage-tabs" aria-label="Screengraph views">
-              <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'graph'} onclick={() => { stageTab = 'graph'; }}>Graph</button>
-              <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'studio'} onclick={() => { stageTab = 'studio'; }}>Node Studio ✦</button>
-              <button type="button" class="sg-lg-btn sg-tab-btn" class:is-active={stageTab === 'intel'} onclick={() => { stageTab = 'intel'; }}>Journeys &amp; Intel</button>
-            </nav>
-
-            <div class="sg-topbar__right">
-              <div class="sg-sushi-wrap">
-                <button type="button" class="sg-lg-btn sg-sushi-trigger" aria-expanded={sushiOpen} aria-haspopup="true"
-                  onclick={() => { sushiOpen = !sushiOpen; }}>
-                  ☰ Lenses
-                </button>
-                {#if sushiOpen}
-                  <div class="sg-sushi-menu" role="menu" aria-label="Screengraph lenses and cutlines">
-                    <span class="sg-sushi-title">Knowledge Lenses</span>
-                    <div class="sg-sushi-checks">
-                      <label><input type="checkbox" checked={lenses.areas} onchange={() => toggleLens('areas')} /> Product Areas</label>
-                      <label><input type="checkbox" checked={lenses.variants} onchange={() => toggleLens('variants')} /> 1/N Variants</label>
-                      <label><input type="checkbox" checked={lenses.ar} onchange={() => toggleLens('ar')} /> Agent Readiness</label>
-                      <label><input type="checkbox" checked={lenses.drift} onchange={() => toggleLens('drift')} /> Build Drift</label>
-                      <label><input type="checkbox" checked={lenses.rbac} onchange={() => toggleLens('rbac')} /> RBAC Guards</label>
-                      <label><input type="checkbox" checked={lenses.code} onchange={() => toggleLens('code')} /> Code Lineage</label>
-                    </div>
-                    <span class="sg-sushi-title">Journey Cutline</span>
-                    <div class="sg-sushi-tiers">
-                      {#each CUTLINE_TIERS as tier (tier)}
-                        <button type="button" class="sg-lg-btn sg-tier-chip" class:is-active={cutline === tier}
-                          onclick={() => { cutline = tier; }}>{tier}</button>
-                      {/each}
-                    </div>
-                    <div class="sg-sushi-actions">
-                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { resetView(); sushiOpen = false; }}>Reset Canvas</button>
-                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = !asideOpen; sushiOpen = false; }}>
-                        {asideOpen ? 'Hide Inspector' : 'Show Inspector'}
-                      </button>
-                    </div>
-                  </div>
-                {/if}
-              </div>
-
-              <button type="button" class="sg-lg-btn sg-collapse" onclick={() => { void collapse(); }}>Collapse</button>
-            </div>
-          </header>
-
-          <!-- Main Stage Viewport -->
-          <div class="sg-stage__workspace">
-            {#if stageTab === 'graph'}
-              <div class="sg-stage__main" class:has-aside={asideOpen}>
-                <div class="sg-stage__canvas-wrap">
-                  <!-- Compact Legend & Coverage Strip inside Canvas Top -->
-                  <div class="sg-canvas-meta">
-                    <span class="sg-muted">
-                      {#if graphSource === 'crawl' && crawlGraph}
-                        {crawlGraph.coverage.screens} screens · {crawlGraph.coverage.edges} edges · depth {crawlGraph.coverage.depth_reached} · {crawlEventsSeen} events
-                      {:else if renderGraph}
-                        {coverageWords(renderGraph)}{#if renderGraph.end?.failed && !renderGraph.screens.every(screen => screen.setupOnly)} · Failed step flagged{/if}
-                      {/if}
-                    </span>
-                    {#if backendBridge}
-                      <div class="sg-source-toggle" data-testid="sg-source-toggle" role="group" aria-label="Graph data source">
-                        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'run'}
-                          onclick={() => { graphSource = 'run'; resetView(); }}>Run Map</button>
-                        <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={graphSource === 'crawl'}
-                          onclick={() => {
-                            if (crawlGraph) { graphSource = 'crawl'; resetView(); }
-                            else { void askCopilot('Crawl Web ScreenGraph'); }
-                          }}>
-                          {crawlBusy ? 'Crawling…' : crawlGraph ? `Web Crawl (${crawlGraph.coverage.screens})` : 'Start Web Crawl'}
-                        </button>
-                      </div>
-                    {/if}
-                    {#if livePlan}
-                      <span class="sg-step-pill" data-testid="sg-plan-pill">{livePlan.name} · {livePlan.max_saved_tests ?? '∞'} Tests · {livePlan.included_runs} Runs</span>
-                    {/if}
-                    {#if crawlError}
-                      <span class="sg-fail-mark" role="alert">{crawlError}</span>
-                    {/if}
-                    <ul class="sg-legend" aria-label="Legend">
-                      <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" /></svg>first visit</li>
-                      <li><svg aria-hidden="true" width="18" height="8"><line x1="0" y1="4" x2="18" y2="4" stroke-dasharray={EDGE_DASH} /></svg>revisit</li>
-                      {#if view}<li><span class="sg-legend__lit" aria-hidden="true"></span>this run</li>{/if}
-                    </ul>
-                    {#if !asideOpen}
-                      <button type="button" class="sg-lg-btn sg-lg-btn--xs" onclick={() => { asideOpen = true; }}>Inspector</button>
-                    {/if}
-                  </div>
-
-                  <!-- Pan / Zoom / Drag Surface -->
-                  <div class="sg-stage__canvas" role="application" aria-label="Interactive Screengraph canvas" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}
-                    onpointerdown={beginPan} onpointermove={moveCanvasPointer} onpointerup={endCanvasPointer} onpointercancel={endCanvasPointer}>
-                    {@render canvas('stage')}
-                  </div>
-
-                  <!-- Floating CopilotKit Compact Bar -->
-                  <div class="sg-copilot" role="region" aria-label="Screengraph Copilot">
-                    {#if copilotOpen && copilotAnswer}
-                      <div class="sg-copilot__answer">
-                        <div class="sg-copilot__answer-top">
-                          <span class="sg-copilot__tag">QA.army Copilot{copilotAnswer.copilotAction ? ` · ${copilotAnswer.copilotAction}` : ''}</span>
-                          <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Close Copilot answer" onclick={() => { copilotOpen = false; }}>×</button>
-                        </div>
-                        <p>{copilotAnswer.summary}</p>
-                        <div class="sg-copilot__cites">
-                          {#each copilotAnswer.citations as cite (cite)}<span>{cite}</span>{/each}
-                        </div>
-                        <div class="sg-copilot__act">
-                          {#if copilotAnswer.askActCost}
-                            <span class="sg-copilot__cost">{copilotAnswer.askActCost}</span>
-                          {/if}
-                          {#if copilotAnswer.actionLabel}
-                            <button type="button" class="sg-lg-btn sg-lg-btn--primary" disabled={copilotBusy} onclick={() => { void runCopilotAction(); }}>
-                              {copilotBusy ? 'Working…' : copilotDraftConfirmed ? '✓ Draft PR #543 Queued (5 Runs)' : copilotAnswer.actionLabel}
-                            </button>
-                          {/if}
-                        </div>
-                      </div>
-                    {/if}
-
-                    <div class="sg-copilot__chips">
-                      {#each COPILOT_SUGGESTIONS as s (s)}
-                        <button type="button" class="sg-lg-btn sg-chip-btn" onclick={() => { void askCopilot(s); }}>{s}</button>
-                      {/each}
-                    </div>
-                    <form class="sg-copilot__form" onsubmit={(e) => { e.preventDefault(); void askCopilot(); }}>
-                      <input type="text" class="sg-copilot__input" bind:value={copilotInput}
-                        placeholder="Ask Copilot about failures, personas, or UI polish…" aria-label="Ask Screengraph Copilot" />
-                      <button type="submit" class="sg-lg-btn sg-copilot__send" disabled={copilotBusy}>{copilotBusy ? '…' : 'Ask'}</button>
-                    </form>
-                  </div>
-                </div>
-
-                {#if asideOpen}
-                  <aside class="sg-aside" aria-live="polite" aria-label="Details">
-                    {#if selected?.kind === 'screen' && nodes.get(selected.id)}
-                      {@render asideScreen(nodes.get(selected.id)!)}
-                    {:else if selected?.kind === 'move'}
-                      {@render asideMove(selected.id)}
-                    {:else}
-                      <p class="sg-muted">Pick a screen or move to inspect its receipt, controls, and Studio polish.</p>
-                    {/if}
-                    <p class="sg-footnote">{FOOTNOTE}</p>
-                  </aside>
-                {/if}
-              </div>
-            {:else if activeProfile}
-              <ScreengraphNodeStudio
-                mode={stageTab === 'studio' ? 'node' : 'intel'}
-                screenId={activeScreenId}
-                screenName={activeScreenInfo?.name ?? 'Screen'}
-                screenshotUrl={urlOf(activeScreenInfo)}
-                profile={activeProfile}
-                {activePersona}
-                {deviceSurface}
-                {cutline}
-                selectedVariantIdx={variantOf(activeScreenId)}
-                primitives={screenPrimitives.get(activeScreenId)}
-                allPrimitives={screenPrimitives}
-                personas={livePersonas}
-                journeys={liveJourneys}
-                v0Screen={activeV0Screen}
-                onSelectPersona={(id) => {
-                  activePersona = id;
-                  timelineStep = 0;
-                }}
-                onSelectSurface={selectSurface}
-                onSelectCutline={(tier) => { cutline = tier; }}
-                onSelectVariant={(idx) => { variantByScreen = { ...variantByScreen, [activeScreenId]: idx }; }}
-                onSelectScreen={jumpToScreen}
-                onWatchJourney={watchJourney}
-              />
-            {/if}
-          </div>
-
-          <!-- Compact Bottom Timeline & Zoom Bar -->
-          <footer class="sg-timeline" aria-label="Persona and Build Timeline">
-            <div class="sg-timeline__play">
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Previous step" onclick={() => stepTimeline(-1)}>⏮</button>
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs sg-watch-btn" onclick={toggleTimelinePlay}>
-                {timelinePlaying ? '⏸ Pause' : '▶ Watch'}
-              </button>
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Next step" onclick={() => stepTimeline(1)}>⏭</button>
-            </div>
-
-            <div class="sg-timeline__modes" role="group" aria-label="Timeline mode">
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'persona'}
-                onclick={() => { timelineMode = 'persona'; stopTimelinePlay(); }}>Persona</button>
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={timelineMode === 'builds'}
-                onclick={() => { timelineMode = 'builds'; stopTimelinePlay(); }}>Builds</button>
-            </div>
-
-            <div class="sg-timeline__scrub">
-              {#if timelineMode === 'persona'}
-                <input type="range" min="0" max={Math.max(0, resolvedHops.length - 1)} bind:value={timelineStep}
-                  oninput={() => { const h = resolvedHops[timelineStep]; if (h) selected = { kind: 'screen', id: h.resolvedScreenId }; }}
-                  aria-label="Scrub persona journey steps" />
-                <span class="sg-timeline__caption">
-                  {#if currentHop}
-                    <strong>{safeTimelineStep + 1}/{resolvedHops.length}</strong>
-                    <span class="sg-hop-name">{currentHop.stepLabel}</span>
-                    {#if currentHop.status === 'failed'}<span class="sg-fail-mark">▲ Fail</span>{/if}
-                  {/if}
-                </span>
-              {:else}
-                <input type="range" min="0" max={Math.max(0, BUILD_REVISIONS.length - 1)} bind:value={buildStep}
-                  aria-label="Scrub build revisions" />
-                <span class="sg-timeline__caption">
-                  <strong>{activeBuild.label}</strong>
-                  <span>· Δ {activeBuild.driftCount} · AR {activeBuild.arScore}</span>
-                </span>
-              {/if}
-            </div>
-
-            <div class="sg-timeline__zoom">
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom out" onclick={() => stepZoom(-0.15)}>−</button>
-              <span class="sg-zoom-readout">{Math.round(scaleOf('stage') * 100)}%</span>
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs" aria-label="Zoom in" onclick={() => stepZoom(0.15)}>+</button>
-              <button type="button" class="sg-lg-btn sg-lg-btn--xs" class:is-active={fit} aria-pressed={fit} onclick={resetView}>Fit</button>
-            </div>
-          </footer>
-
-          {@render journeyList(`sg-stage-journey-${runId}`)}
-        </div>
+        {@render stageStudioBody()}
       {/if}
     </dialog>
   {/if}
@@ -1912,22 +2405,22 @@
   /* Compact vs Stage Screen Cards */
   .sg-node { position: absolute; box-sizing: border-box; border: 1px solid var(--line-soft); background: var(--surface-raised); transition: opacity .2s, box-shadow .2s; }
   .sg-node--stage {
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid color-mix(in srgb, var(--line-soft) 75%, var(--role-accent, #6d71ed) 25%);
     background: rgba(255, 255, 255, 0.9);
     box-shadow: 0 6px 20px rgba(15, 16, 30, 0.06);
     cursor: grab;
   }
   .sg-node--stage.is-mobile {
-    border-radius: 16px;
+    border-radius: 0;
   }
   :global(:root[data-theme='dark']) .sg-node--stage { background: rgba(26, 26, 34, 0.92); }
   .sg-node.is-thin { border-style: dashed; border-color: var(--muted); }
   .sg-node.is-lit { box-shadow: 0 0 0 2px var(--accent); }
   .sg-node.is-playing { box-shadow: 0 0 0 2px var(--accent-strong), 0 0 0 6px color-mix(in srgb, var(--accent) 32%, transparent); opacity: 1; }
   .sg .sg-node__button { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; padding: 0; background: transparent; color: var(--text); cursor: pointer; text-align: left; }
-  .sg-node--stage .sg-node__button { padding-bottom: 24px; border-radius: 10px !important; overflow: hidden; }
-  .sg-node--stage.is-mobile .sg-node__button { border-radius: 16px !important; }
+  .sg-node--stage .sg-node__button { padding-bottom: 24px; border-radius: 0 !important; overflow: hidden; }
+  .sg-node--stage.is-mobile .sg-node__button { border-radius: 0 !important; }
   .sg .sg-node__button.is-selected { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 
   .sg-node-top {
@@ -1958,7 +2451,7 @@
   .sg-shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
   .sg-node-seek {
     position: absolute; right: 5px; bottom: 5px; z-index: 2;
-    padding: 1px 5px; border-radius: 4px;
+    padding: 1px 5px; border-radius: 0;
     background: rgba(11, 11, 14, 0.78); color: #ffffff;
     font: 600 8.5px var(--font-mono); pointer-events: none;
   }
@@ -1974,10 +2467,10 @@
     position: absolute; left: 0; right: 0; bottom: 0; height: 24px;
     display: flex; align-items: center; justify-content: space-between; gap: 3px;
     padding: 0 5px; border-top: 1px solid color-mix(in srgb, var(--line-soft) 75%, transparent);
-    background: rgba(255, 255, 255, 0.92); border-radius: 0 0 9px 9px;
+    background: rgba(255, 255, 255, 0.92); border-radius: 0;
     font: 600 9px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden;
   }
-  .sg-node.is-mobile .sg-node-foot { font-size: 8px; gap: 2px; padding: 0 4px; border-radius: 0 0 15px 15px; }
+  .sg-node.is-mobile .sg-node-foot { font-size: 8px; gap: 2px; padding: 0 4px; border-radius: 0; }
   .sg-node.is-mobile .sg-node-foot .sg-node-ar { display: none; }
   .sg-node.is-mobile .sg-badge { top: 44px; }
   .sg-mini-variants { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
@@ -1989,24 +2482,24 @@
   /* Persona Live Thought Bubble anchored above node during replay */
   .sg-persona-bubble {
     position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%);
-    width: 218px; padding: 7px 9px; border-radius: 9px;
+    width: 218px; padding: 7px 9px; border-radius: 0;
     background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px);
     border: 1px solid color-mix(in srgb, var(--p-color, #6d71ed) 48%, var(--line-soft));
     box-shadow: 0 8px 24px rgba(15, 16, 30, 0.14);
     z-index: 5; pointer-events: none;
   }
   .sg-persona-bubble__head { display: flex; align-items: center; gap: 5px; font-size: 10px; margin-bottom: 3px; }
-  .sg-p-orb { width: 7px; height: 7px; border-radius: 99px; flex-shrink: 0; }
+  .sg-p-orb { width: 7px; height: 7px; border-radius: 0; flex-shrink: 0; }
   .sg-hop-status { margin-left: auto; font: 600 9px var(--font-mono); text-transform: uppercase; color: #145c36; }
   .sg-hop-status.is-friction { color: #b45309; }
   .sg-hop-status.is-failed { color: var(--run-failed); }
   .sg-persona-bubble p { margin: 0; font-size: 10.5px; line-height: 1.3; color: var(--text); }
 
   .sg-badge, .sg-stays, .sg-tag--node { position: absolute; left: 4px; padding: 2px 5px; font: 600 9.5px var(--font-mono); pointer-events: none; }
-  .sg-badge { top: 28px; background: var(--accent); color: var(--ink); border-radius: 5px; }
+  .sg-badge { top: 28px; background: var(--accent); color: var(--ink); border-radius: 0; }
   :global(:root[data-theme='dark']) .sg-badge { color: var(--paper); }
   .sg-tag--node { top: 50px; }
-  .sg-stays { bottom: 60px; left: 6px; background: rgba(255, 255, 255, 0.92); color: var(--muted); border: 1px solid var(--line-soft); border-radius: 5px; }
+  .sg-stays { bottom: 60px; left: 6px; background: rgba(255, 255, 255, 0.92); color: var(--muted); border: 1px solid var(--line-soft); border-radius: 0; }
   .sg-tag { display: inline-block; padding: 1px 5px; border: 1px solid var(--line-soft); background: var(--paper-soft); color: var(--muted); font: 600 10px var(--font-mono); text-transform: uppercase; vertical-align: middle; }
   .sg .sg-edge-label {
     position: absolute; transform: translate(-50%, -50%);
@@ -2014,7 +2507,7 @@
     max-width: 196px; min-height: 0; padding: 2px 6px 2px 3px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     background: var(--surface-raised); color: var(--muted); font: 10.5px var(--font-body); cursor: pointer;
-    border-radius: 5px; border: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
+    border-radius: 0; border: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
   }
   .sg .sg-edge-label :global(.step-kind-badge) { padding: 1px 2px; }
   .sg .sg-edge-label :global(.step-kind-badge svg) { width: 12px; height: 12px; flex-basis: 12px; }
@@ -2036,7 +2529,7 @@
     padding: 0;
     overflow: hidden;
     border: 1px solid color-mix(in srgb, var(--accent-strong) 42%, var(--line-soft));
-    border-radius: 12px;
+    border-radius: 0;
     background: rgba(247, 245, 241, 0.92);
     backdrop-filter: blur(22px) saturate(150%);
     -webkit-backdrop-filter: blur(22px) saturate(150%);
@@ -2076,7 +2569,7 @@
   .sg-stage button.sg-lg-btn {
     min-height: 0;
     border: 1px solid var(--line-soft) !important;
-    border-radius: 7px !important;
+    border-radius: 0 !important;
     background: rgba(255, 255, 255, 0.78);
     color: var(--text);
     font: 600 11px/1.2 var(--font-body);
@@ -2107,11 +2600,11 @@
     color: #ffffff !important;
   }
   :global(.run-shell) .sg-stage button.sg-lg-btn--xs,
-  .sg-stage button.sg-lg-btn--xs { padding: 3px 7px; font-size: 10px; border-radius: 6px !important; }
+  .sg-stage button.sg-lg-btn--xs { padding: 3px 7px; font-size: 10px; border-radius: 0 !important; }
   :global(.run-shell) .sg-stage button.sg-mini-step,
   .sg-stage button.sg-mini-step,
   :global(.run-shell) .sg-stage button.sg-polish-jump,
-  .sg-stage button.sg-polish-jump { padding: 1px 4px; font-size: 9.5px; border-radius: 5px !important; line-height: 1.1; flex-shrink: 0; }
+  .sg-stage button.sg-polish-jump { padding: 1px 4px; font-size: 9.5px; border-radius: 0 !important; line-height: 1.1; flex-shrink: 0; }
   :global(.run-shell) .sg-stage button.sg-polish-jump,
   .sg-stage button.sg-polish-jump { color: var(--accent-strong); }
 
@@ -2128,24 +2621,24 @@
   :global(:root[data-theme='dark']) .sg-topbar { background: rgba(24, 24, 30, 0.78); }
   .sg-topbar__left, .sg-topbar__right, .sg-stage-tabs { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .sg-brand-pill { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-  .sg-halo-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--accent-strong); box-shadow: 0 0 10px var(--accent-strong); flex-shrink: 0; }
+  .sg-halo-dot { width: 8px; height: 8px; border-radius: 0; background: var(--accent-strong); box-shadow: 0 0 10px var(--accent-strong); flex-shrink: 0; }
   .sg-topbar__title { font: 700 12px var(--font-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px; }
   .sg-persona-select select {
-    padding: 4px 8px; border: 1px solid var(--line-soft); border-radius: 7px;
+    padding: 4px 8px; border: 1px solid var(--line-soft); border-radius: 0;
     background: rgba(255, 255, 255, 0.85); color: var(--text); font: 600 11px var(--font-body);
   }
-  .sg-stage-tabs, .sg-surface-toggle, .sg-source-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(247, 245, 241, 0.85); border: 1px solid var(--line-soft); flex-shrink: 0; }
-  .sg-canvas-meta .sg-step-pill { padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 5px; background: rgba(255, 255, 255, 0.85); font: 600 10px var(--font-mono); color: var(--muted); }
-  .sg-v0-card { margin: 8px 0; padding: 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent-strong) 34%, var(--line-soft)); background: rgba(244, 245, 255, 0.72); display: grid; gap: 4px; }
-  .sg-v0-note { padding: 4px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.86); font-size: 10.5px; color: var(--ink); border: 1px solid var(--line-soft); }
+  .sg-stage-tabs, .sg-surface-toggle, .sg-source-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 0; background: rgba(247, 245, 241, 0.85); border: 1px solid var(--line-soft); flex-shrink: 0; }
+  .sg-canvas-meta .sg-step-pill { padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 0; background: rgba(255, 255, 255, 0.85); font: 600 10px var(--font-mono); color: var(--muted); }
+  .sg-v0-card { margin: 8px 0; padding: 8px; border-radius: 0; border: 1px solid color-mix(in srgb, var(--accent-strong) 34%, var(--line-soft)); background: rgba(244, 245, 255, 0.72); display: grid; gap: 4px; }
+  .sg-v0-note { padding: 4px 6px; border-radius: 0; background: rgba(255, 255, 255, 0.86); font-size: 10.5px; color: var(--ink); border: 1px solid var(--line-soft); }
   :global(.run-shell) .sg-stage button.sg-tab-btn,
-  .sg-stage button.sg-tab-btn { min-height: 26px !important; border: 0 !important; box-shadow: none !important; padding: 4px 10px; border-radius: 6px !important; background: transparent; line-height: 1; }
+  .sg-stage button.sg-tab-btn { min-height: 26px !important; border: 0 !important; box-shadow: none !important; padding: 4px 10px; border-radius: 0 !important; background: transparent; line-height: 1; }
 
   /* Sushi Menu Popover */
   .sg-sushi-wrap { position: relative; }
   .sg-sushi-menu {
     position: absolute; right: 0; top: calc(100% + 6px); width: 224px; padding: 10px; z-index: 30;
-    border-radius: 10px; border: 1px solid color-mix(in srgb, var(--accent-strong) 30%, var(--line-soft));
+    border-radius: 0; border: 1px solid color-mix(in srgb, var(--accent-strong) 30%, var(--line-soft));
     background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(18px);
     box-shadow: 0 12px 30px rgba(15, 16, 30, 0.14); display: grid; gap: 7px;
   }
@@ -2156,36 +2649,46 @@
   :global(.run-shell) .sg-stage button.sg-tier-chip, .sg-stage button.sg-tier-chip { padding: 2px 6px; font-size: 10px; }
   .sg-sushi-actions { display: flex; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-soft); }
 
-  /* Workspace & Main Graph Split */
+  /* Workspace & Main Graph Split (3-Zone Figma Studio: Navigator Rail + Infinite Canvas + Inspector) */
   .sg-stage__workspace { min-height: 0; height: 100%; overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); }
-  .sg-stage__main { height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .sg-stage__main { position: relative; height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .sg-stage__main.has-nav { grid-template-columns: 196px minmax(0, 1fr); }
   .sg-stage__main.has-aside { grid-template-columns: minmax(0, 1fr) 296px; }
+  .sg-stage__main.has-nav.has-aside { grid-template-columns: 196px minmax(0, 1fr) 296px; }
   .sg-stage__canvas-wrap { position: relative; height: 100%; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
   .sg-canvas-meta {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
-    padding: 6px 12px; border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
-    background: rgba(255, 255, 255, 0.56); font: 10.5px var(--font-body);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+    padding: 5px 10px; border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 75%, transparent);
+    background: var(--surface-raised, rgba(255, 255, 255, 0.82)); font: 10.5px var(--font-body);
   }
   .sg-stage__canvas {
-    width: 100%; height: 100%; min-width: 0; min-height: 180px; overflow: hidden; position: relative; cursor: grab;
-    background:
-      radial-gradient(circle at 50% 42%, rgba(138, 141, 255, 0.14) 0%, rgba(247, 245, 241, 0.92) 72%),
-      radial-gradient(#d8d4cb 1px, transparent 1px);
-    background-size: auto, 18px 18px;
+    width: 100%; height: 100%; min-width: 0; min-height: 180px; overflow: hidden; position: relative; cursor: grab; touch-action: none;
+    background-color: var(--stage-canvas, var(--surface, #f7f5f1));
+    background-image: radial-gradient(circle, color-mix(in srgb, var(--ink, #18181b) 18%, transparent) 1px, transparent 1.2px);
+    background-size: 18px 18px;
   }
 
   /* Legend */
   .sg-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 0 auto; padding: 0; list-style: none; color: var(--muted); font: 10.5px var(--font-body); }
   .sg-legend li { display: inline-flex; align-items: center; gap: 5px; }
-  .sg-legend__lit { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line-soft); box-shadow: 0 0 0 2px var(--accent); }
+  .sg-legend__lit { display: inline-block; width: 12px; height: 12px; border-radius: 0; border: 1px solid var(--line-soft); box-shadow: 0 0 0 2px var(--accent); }
 
-  /* Floating CopilotKit Bar */
+  /* Floating CopilotKit Bar — shifted clear of bottom-left 132×84 Minimap */
   .sg-copilot {
-    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
-    width: min(560px, calc(100% - 24px)); z-index: 15; display: grid; gap: 5px;
+    position: absolute;
+    left: 156px;
+    right: 12px;
+    bottom: 10px;
+    transform: none;
+    width: auto;
+    max-width: 540px;
+    margin-inline: auto;
+    z-index: 15;
+    display: grid;
+    gap: 4px;
   }
   .sg-copilot__answer {
-    padding: 9px 11px; border-radius: 10px;
+    padding: 9px 11px; border-radius: 0;
     background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(18px);
     border: 1px solid color-mix(in srgb, var(--accent-strong) 36%, var(--line-soft));
     box-shadow: 0 10px 28px rgba(15, 16, 30, 0.12); display: grid; gap: 6px;
@@ -2194,28 +2697,36 @@
   .sg-copilot__tag { font: 700 10px var(--font-mono); color: var(--accent-strong); text-transform: uppercase; }
   .sg-copilot__answer p { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--ink); }
   .sg-copilot__cites { display: flex; flex-wrap: wrap; gap: 4px; }
-  .sg-copilot__cites span { padding: 2px 6px; border-radius: 5px; background: rgba(138, 141, 255, 0.12); font: 600 9.5px var(--font-mono); color: #4338ca; }
+  .sg-copilot__cites span { padding: 2px 6px; border-radius: 0; background: rgba(138, 141, 255, 0.12); font: 600 9.5px var(--font-mono); color: #4338ca; }
   .sg-copilot__act { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
   .sg-copilot__cost { font: 600 10px var(--font-mono); color: var(--muted); }
 
-  .sg-copilot__chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+  .sg-copilot__chips {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+  .sg-copilot__chips::-webkit-scrollbar { display: none; }
   :global(.run-shell) .sg-stage button.sg-chip-btn,
-  .sg-stage button.sg-chip-btn { padding: 3px 8px; font-size: 10px; border-radius: 8px !important; background: rgba(255, 255, 255, 0.86); }
+  .sg-stage button.sg-chip-btn { padding: 3px 8px; font-size: 10px; border-radius: 0 !important; background: rgba(255, 255, 255, 0.86); white-space: nowrap; flex-shrink: 0; }
   .sg-copilot__form {
     display: flex; align-items: center; gap: 6px; padding: 4px 5px 4px 10px;
-    border-radius: 9px; background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(16px);
+    border-radius: 0; background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(16px);
     border: 1px solid color-mix(in srgb, var(--accent-strong) 30%, var(--line-soft));
     box-shadow: 0 6px 20px rgba(15, 16, 30, 0.08);
   }
   .sg-copilot__input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink); font: 11.5px var(--font-body); outline: none; }
-  :global(.run-shell) .sg-stage button.sg-copilot__send, .sg-stage button.sg-copilot__send { padding: 4px 10px; border-radius: 6px !important; }
+  :global(.run-shell) .sg-stage button.sg-copilot__send, .sg-stage button.sg-copilot__send { padding: 4px 10px; border-radius: 0 !important; }
 
   /* Right Inspector */
   .sg-aside { min-height: 0; overflow: auto; padding: 12px; border-left: 1px solid var(--line-soft); background: rgba(255, 255, 255, 0.84); font-size: 11.5px; line-height: 1.45; }
   .sg-aside-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .sg-aside-prims { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
   .sg-aside-outcome { display: inline-flex; align-items: center; gap: 4px; font: 700 10px var(--font-mono); color: var(--ink); }
-  .sg-surface-pill { padding: 1px 6px; border: 1px solid var(--line-soft); border-radius: 5px; background: var(--paper-soft); font: 600 9.5px var(--font-mono); color: var(--muted); }
+  .sg-surface-pill { padding: 1px 6px; border: 1px solid var(--line-soft); border-radius: 0; background: var(--paper-soft); font: 600 9.5px var(--font-mono); color: var(--muted); }
   .sg-aside-judged { margin: 4px 0; padding: 4px 7px; border-left: 2px solid var(--accent-strong); background: rgba(138, 141, 255, 0.08); font: 500 10px var(--font-mono); color: var(--text); }
   .sg-aside h3 { margin: 0; font: 700 13px var(--font-body); color: var(--ink); }
   .sg-aside h4 { margin: 12px 0 5px; font: 700 10px var(--font-mono); text-transform: uppercase; color: var(--muted); }
@@ -2223,16 +2734,16 @@
   .sg-aside-cta-row { margin: 6px 0 8px; }
   :global(.run-shell) .sg-stage button.sg-aside-studio-btn, .sg-stage button.sg-aside-studio-btn { width: 100%; justify-content: center; background: color-mix(in srgb, var(--accent) 13%, #fff); border-color: color-mix(in srgb, var(--accent-strong) 40%, var(--line-soft)) !important; color: #3639b5; }
   .sg-muted { color: var(--muted); margin: 3px 0; }
-  .sg-shot { margin: 8px 0; width: 100%; aspect-ratio: 16 / 9; height: auto; max-height: 180px; background: var(--stage-canvas); border: 1px solid var(--line-soft); border-radius: 7px; overflow: hidden; }
-  .sg-shot.is-mobile { width: 132px; aspect-ratio: 390 / 844; max-height: 286px; margin: 8px auto; border-radius: 14px; border-width: 2px; }
+  .sg-shot { margin: 8px 0; width: 100%; aspect-ratio: 16 / 9; height: auto; max-height: 180px; background: var(--stage-canvas); border: 1px solid var(--line-soft); border-radius: 0; overflow: hidden; }
+  .sg-shot.is-mobile { width: 132px; aspect-ratio: 390 / 844; max-height: 286px; margin: 8px auto; border-radius: 0; border-width: 2px; }
   .sg-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .sg-pair .sg-shot { height: 180px; display: flex; flex-direction: column; }
   .sg-pair .sg-shot img, .sg-pair .sg-shot .sg-thumb__empty { flex: 1; min-height: 0; }
   .sg-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
-  .sg-list button, .sg-pair figcaption button { padding: 4px 6px; background: var(--paper-soft); color: var(--text); font: 11px var(--font-body); text-align: left; cursor: pointer; border-radius: 6px; }
+  .sg-list button, .sg-pair figcaption button { padding: 4px 6px; background: var(--paper-soft); color: var(--text); font: 11px var(--font-body); text-align: left; cursor: pointer; border-radius: 0; }
   .sg-taking { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .sg-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
-  .sg-chips li { padding: 2px 6px; background: var(--paper-soft); border: 1px solid var(--line-soft); border-radius: 5px; font: 9.5px var(--font-mono); overflow-wrap: anywhere; }
+  .sg-chips li { padding: 2px 6px; background: var(--paper-soft); border: 1px solid var(--line-soft); border-radius: 0; font: 9.5px var(--font-mono); overflow-wrap: anywhere; }
   .sg-footnote { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 10.5px; }
 
   /* Bottom Timeline Bar */
@@ -2245,12 +2756,327 @@
   .sg-timeline__scrub { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
   .sg-timeline__scrub input { flex: 1; min-width: 60px; accent-color: var(--accent-strong); }
   .sg-timeline__caption { display: inline-flex; align-items: center; gap: 5px; font: 500 10.5px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
-  .sg-fail-mark { padding: 1px 5px; border-radius: 4px; background: rgba(196, 51, 51, 0.14); color: var(--run-failed); font-weight: 700; }
+  .sg-fail-mark { padding: 1px 5px; border-radius: 0; background: rgba(196, 51, 51, 0.14); color: var(--run-failed); font-weight: 700; }
   .sg-zoom-readout { font: 600 10px var(--font-mono); color: var(--muted); min-width: 34px; text-align: center; }
+
+  /* Standalone Left-Sidebar Studio Mode */
+  .sg--standalone { height: min(calc(100dvh - 116px), 900px); min-height: 540px; }
+  .sg-stage--standalone {
+    position: relative;
+    inset: auto;
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    border: 1px solid var(--line-soft);
+    border-radius: 0;
+    background: var(--surface, #f7f5f1);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+  :global(:root[data-theme='dark']) .sg-stage--standalone {
+    background: var(--surface, #121218);
+    border-color: var(--line-soft, #2b2b36);
+  }
+  .sg-standalone-empty {
+    flex: 1;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 8px;
+    padding: 32px 20px;
+    border: 1px solid var(--line-soft);
+    border-radius: 0;
+    background: var(--surface-raised);
+    text-align: center;
+  }
+  .sg-standalone-empty strong { font: 600 15px var(--font-display, var(--font-body)); color: var(--ink); }
+  .sg-standalone-empty p { margin: 0; max-width: 420px; font-size: 12.5px; color: var(--muted); }
+  .sg-open--primary {
+    border: 1px solid #5b5bd6 !important;
+    border-radius: 0;
+    background: #5b5bd6;
+    color: #ffffff;
+  }
+  .sg-open--primary:hover { background: #4e4ec8; color: #ffffff; }
+
+  /* Figma Section Cluster Frames & Semantic Zoom Summary Cards */
+  .sg-sec-frame {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px solid color-mix(in srgb, var(--sec-color, #5b5bd6) 34%, var(--line-soft));
+    border-radius: 0;
+    background: color-mix(in srgb, var(--sec-color, #5b5bd6) 4%, var(--surface-raised, #ffffff));
+    pointer-events: none;
+  }
+  :global(:root[data-theme='dark']) .sg-sec-frame {
+    background: color-mix(in srgb, var(--sec-color, #5b5bd6) 7%, rgba(22, 22, 30, 0.72));
+  }
+  .sg-sec-frame__tab {
+    position: absolute;
+    left: -1px;
+    top: -1px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border: 1px solid color-mix(in srgb, var(--sec-color, #5b5bd6) 38%, var(--line-soft)) !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: var(--surface-raised, #ffffff);
+    color: var(--ink);
+    font: 700 10px/1 var(--font-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .sg-sec-frame__tab small { color: var(--muted); font-weight: 500; }
+  .sg-sec-swatch { width: 7px; height: 7px; flex: none; border-radius: 0; }
+  .sg-sec-card {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px solid color-mix(in srgb, var(--sec-color, #5b5bd6) 45%, var(--line-soft));
+    border-radius: 0;
+    background: var(--surface-raised, #ffffff);
+    overflow: hidden;
+  }
+  .sg-sec-card__btn {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 5px;
+    padding: 0 16px;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: transparent;
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .sg-sec-card__head { display: inline-flex; align-items: center; gap: 7px; width: 100%; overflow: hidden; }
+  .sg-sec-card__head strong { font: 700 12px/1.2 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sg-sec-card__meta { font: 500 11px/1.2 var(--font-body); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+
+  .sg-edge--bundle { stroke-width: 2.2 !important; stroke: var(--accent-strong) !important; }
+  .sg-port { fill: var(--surface-raised, #ffffff); stroke: var(--accent-strong, #5b5bd6); stroke-width: 1.2; }
+  .sg-bundle-chip {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    padding: 2px 7px;
+    border: 1px solid var(--accent-strong);
+    border-radius: 0;
+    background: var(--surface-raised);
+    color: var(--ink);
+    font: 600 10px/1.2 var(--font-mono);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .sg-sel-handle {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    background: var(--surface-raised, #ffffff);
+    border: 1px solid var(--accent-strong, #5b5bd6);
+    border-radius: 0;
+    pointer-events: none;
+    z-index: 4;
+  }
+  .sg-sel-handle--tl { left: -4px; top: -4px; }
+  .sg-sel-handle--tr { right: -4px; top: -4px; }
+  .sg-sel-handle--bl { left: -4px; bottom: -4px; }
+  .sg-sel-handle--br { right: -4px; bottom: -4px; }
+
+  /* Left Collapsible Figma Navigator Rail */
+  .sg-mobile-nav-btn { display: none; }
+  .sg-lod-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line-soft);
+    border-radius: 0;
+    background: var(--paper-soft, rgba(247, 245, 241, 0.85));
+    flex-shrink: 0;
+  }
+  .sg-nav-rail {
+    min-height: 0;
+    height: 100%;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    border-right: 1px solid var(--line-soft);
+    background: var(--surface-raised, #ffffff);
+    overflow: hidden;
+  }
+  .sg-nav-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--surface, #fafafa);
+  }
+  .sg-nav-kbd { font: 500 10px var(--font-mono); color: var(--muted); }
+  .sg-nav-search input {
+    flex: 1;
+    min-width: 0;
+    border: 0 !important;
+    outline: none;
+    background: transparent;
+    color: var(--ink);
+    font: 400 11.5px var(--font-body);
+    padding: 0;
+  }
+  .sg-nav-list { overflow-y: auto; padding: 4px 0; }
+  .sg-nav-group { border-bottom: 1px solid var(--line-soft); padding: 3px 0; }
+  .sg-nav-group:last-child { border-bottom: 0; }
+  .sg-nav-group__head { display: flex; align-items: center; }
+  .sg-nav-chev,
+  .sg-nav-area,
+  .sg-nav-item {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --control-border-color: transparent;
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .sg-nav-chev { width: 22px; height: 24px; padding: 0; color: var(--muted); font-size: 11px; }
+  .sg-nav-area {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px 0 0;
+    font: 700 10px/1 var(--font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    text-align: left;
+  }
+  .sg-nav-area__name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sg-nav-area small { color: var(--muted); font-weight: 500; }
+  .sg-nav-items { list-style: none; margin: 0; padding: 0; }
+  .sg-nav-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    padding: 2px 8px 2px 24px;
+    font: 400 11.5px/1.25 var(--font-body);
+    text-align: left;
+  }
+  .sg-nav-item span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sg-nav-item.is-selected { background: color-mix(in srgb, var(--accent-strong, #5b5bd6) 14%, transparent); font-weight: 600; }
+  .sg-nav-dot { width: 6px; height: 6px; flex: none; background: #079447; }
+  .sg-nav-item[data-outcome='FAILED'] .sg-nav-dot,
+  .sg-nav-item[data-outcome='ERROR'] .sg-nav-dot { background: #c4372d; }
+  .sg-nav-item[data-outcome='UNEXECUTED'] .sg-nav-dot { background: transparent; border: 1px solid var(--muted); }
+  .sg-nav-more, .sg-nav-empty { margin: 0; padding: 4px 12px; font-size: 11px; color: var(--muted); }
+
+  /* Interactive Bottom-Left Minimap */
+  .sg-minimap {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    z-index: 12;
+    border: 1px solid var(--line-soft);
+    border-radius: 0;
+    background: var(--surface-raised, rgba(255, 255, 255, 0.92));
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .sg-mini-frame { fill: color-mix(in srgb, var(--ink) 12%, transparent); stroke: var(--line-soft); }
+  .sg-mini-view { fill: color-mix(in srgb, var(--accent-strong, #5b5bd6) 14%, transparent); stroke: var(--accent-strong, #5b5bd6); stroke-width: 1.2; }
+
+  .sg-copilot.is-minimized {
+    left: auto;
+    right: 12px;
+    transform: none;
+    width: auto;
+    max-width: none;
+    margin-inline: 0;
+  }
+
+  /* Dark Mode Token Parity */
+  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-lg-btn:hover,
+  :global(:root[data-theme='dark']) .sg-stage button.sg-lg-btn:hover {
+    background: rgba(91, 87, 214, 0.24);
+    border-color: #7c79f2 !important;
+    color: #f5f5f7;
+  }
+  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-lg-btn.is-active,
+  :global(:root[data-theme='dark']) .sg-stage button.sg-lg-btn.is-active,
+  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-tab-btn.is-active,
+  :global(:root[data-theme='dark']) .sg-stage button.sg-tab-btn.is-active {
+    background: #5b57d6 !important;
+    border-color: #7c79f2 !important;
+    color: #ffffff !important;
+  }
+  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-chip-btn,
+  :global(:root[data-theme='dark']) .sg-stage button.sg-chip-btn {
+    background: rgba(28, 28, 38, 0.92);
+    color: var(--text);
+  }
+  :global(:root[data-theme='dark']) :global(.run-shell) .sg-stage button.sg-aside-studio-btn,
+  :global(:root[data-theme='dark']) .sg-stage button.sg-aside-studio-btn {
+    background: rgba(91, 87, 214, 0.22);
+    border-color: #7c79f2 !important;
+    color: #c7c5ff;
+  }
+  :global(:root[data-theme='dark']) .sg-copilot__cites span {
+    background: rgba(138, 141, 255, 0.18);
+    color: #b8b5ff;
+  }
+  :global(:root[data-theme='dark']) .sg-node-ar { color: #4ade80; }
+  :global(:root[data-theme='dark']) .sg-drift-chip { color: #fbbf24; }
+  :global(:root[data-theme='dark']) .sg-rbac-chip { color: #a5b4fc; }
+  :global(:root[data-theme='dark']) .sg-code-chip { color: #5eead4; }
+  :global(:root[data-theme='dark']) .sg-node-top,
+  :global(:root[data-theme='dark']) .sg-thumb-chrome,
+  :global(:root[data-theme='dark']) .sg-node-foot,
+  :global(:root[data-theme='dark']) .sg-canvas-meta,
+  :global(:root[data-theme='dark']) .sg-canvas-meta .sg-step-pill,
+  :global(:root[data-theme='dark']) .sg-v0-card,
+  :global(:root[data-theme='dark']) .sg-v0-note,
+  :global(:root[data-theme='dark']) .sg-stays,
+  :global(:root[data-theme='dark']) .sg-aside,
+  :global(:root[data-theme='dark']) .sg-timeline,
+  :global(:root[data-theme='dark']) .sg-nav-rail,
+  :global(:root[data-theme='dark']) .sg-minimap,
+  :global(:root[data-theme='dark']) .sg-sushi-menu,
+  :global(:root[data-theme='dark']) .sg-copilot__answer,
+  :global(:root[data-theme='dark']) .sg-copilot__form,
+  :global(:root[data-theme='dark']) .sg-persona-bubble,
+  :global(:root[data-theme='dark']) .sg-persona-select select {
+    background: var(--surface-raised, #1b1b24);
+    border-color: var(--line-soft, #2c2c38);
+    color: var(--text);
+  }
+  :global(:root[data-theme='dark']) .sg-stage-tabs,
+  :global(:root[data-theme='dark']) .sg-surface-toggle,
+  :global(:root[data-theme='dark']) .sg-source-toggle,
+  :global(:root[data-theme='dark']) .sg-lod-toggle {
+    background: var(--surface, #13131a);
+    border-color: var(--line-soft, #2c2c38);
+  }
 
   /* Mobile (390px / <= 820px) Alignment */
   @media (max-width: 820px) {
-    .sg-stage { width: calc(100vw - 12px); height: calc(100dvh - 12px); border-radius: 10px; }
+    .sg-stage { width: calc(100vw - 12px); height: calc(100dvh - 12px); border-radius: 0; }
     .sg-topbar { flex-wrap: wrap; padding: 7px 9px; gap: 6px; }
     .sg-topbar__left { flex: 1 1 auto; min-width: 0; gap: 4px; flex-wrap: wrap; align-items: center; }
     .sg-topbar__right { gap: 5px; flex-shrink: 0; }
@@ -2263,11 +3089,19 @@
     .sg-stage-tabs { order: 3; width: 100%; justify-content: space-between; }
     .sg-stage-tabs button.sg-tab-btn { flex: 1; text-align: center; font-size: 10.5px; }
     .sg-stage__canvas-wrap { grid-template-rows: minmax(0, 1fr); }
-    .sg-stage__main.has-aside { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 210px; }
+    .sg-stage--standalone { width: 100%; height: 100%; }
+    .sg-mobile-nav-btn { display: inline-flex; }
+    .sg-stage__main.has-nav,
+    .sg-stage__main.has-aside,
+    .sg-stage__main.has-nav.has-aside { grid-template-columns: 1fr; }
+    .sg-stage__main.has-aside,
+    .sg-stage__main.has-nav.has-aside { grid-template-rows: minmax(0, 1fr) 210px; }
+    .sg-nav-rail { position: absolute; z-index: 26; left: 0; top: 0; bottom: 0; width: 204px; box-shadow: 2px 0 0 var(--line-soft); }
+    .sg-minimap { display: none; }
     .sg-aside { border-left: 0; border-top: 1px solid var(--line-soft); padding: 10px; }
     .sg-canvas-meta { display: none; }
     .sg-copilot__chips { display: none; }
-    .sg-copilot { width: calc(100% - 16px); bottom: 8px; }
+    .sg-copilot { left: 8px; right: 8px; width: auto; max-width: none; margin-inline: 0; bottom: 8px; }
     .sg-timeline { flex-wrap: wrap; padding: 6px 8px; gap: 6px; }
     .sg-timeline__scrub { order: 4; width: 100%; }
     .sg-timeline__zoom { margin-left: auto; }

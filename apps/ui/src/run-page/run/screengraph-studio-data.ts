@@ -208,6 +208,10 @@ export const ROLE_META: Record<ScreenRole, { label: string; accent: string }> = 
 };
 
 export const AREA_COLORS: Record<string, string> = {
+  'Shop & Catalog': '#2563eb',
+  'Cart & Checkout': '#5b5bd6',
+  'Auth & Account': '#0f766e',
+  'Store Admin': '#52525b',
   Acquisition: '#6d71ed',
   'Execution & Flows': '#0f766e',
   'Billing & Upgrades': '#b45309',
@@ -628,10 +632,28 @@ function inferRole(id: string, name: string, setupOnly: boolean, isEntry: boolea
 
 function inferArea(id: string, name: string): string {
   const lower = `${id} ${name}`.toLowerCase();
-  if (lower.includes('billing') || lower.includes('usage') || lower.includes('upgrade') || lower.includes('plan')) return 'Billing & Upgrades';
-  if (lower.includes('settings') || lower.includes('member') || lower.includes('login')) return 'Workspace & Auth';
+  if (/\b(admin|backoffice|console)\b/.test(lower)) {
+    return 'Store Admin';
+  }
+  if (lower.includes('billing') || lower.includes('usage') || lower.includes('upgrade') || lower.includes('plan') || lower.includes('invoice')) {
+    return 'Billing & Upgrades';
+  }
+  if (lower.includes('workspace') || lower.includes('member')) {
+    return 'Workspace & Auth';
+  }
+  if (/\b(settings|login|log-in|signin|sign-in|signup|sign-up|signout|sign-out|logout|register|auth|oauth|sso|account|profile|password|forgot|reset)\b/.test(lower)) {
+    return 'Auth & Account';
+  }
+  if (/\b(cart|basket|bag|checkout|orders?|payments?|pay|delivery|shipping|address|save-delivery|coupon|promo)\b/.test(lower)) {
+    return 'Cart & Checkout';
+  }
+  if (/\b(products?|search|shop|catalog|collections?|categor|parka|storefront|browse)\b/.test(lower)) {
+    return 'Shop & Catalog';
+  }
   if (lower.includes('pricing') || lower.includes('home') || lower.includes('showcase')) return 'Acquisition';
-  if (lower.includes('concurrency') || lower.includes('integrat') || lower.includes('flow') || lower.includes('project') || lower.includes('cli')) return 'Execution & Flows';
+  if (lower.includes('concurrency') || lower.includes('integrat') || lower.includes('flow') || lower.includes('project') || lower.includes('cli') || lower.includes('mcp')) {
+    return 'Execution & Flows';
+  }
   return 'Verification';
 }
 
@@ -907,7 +929,7 @@ export function buildCopilotAnswer(
     return {
       summary: `Ready to open a Verified Fix Draft PR compacting ${activeScreenName} + adding deterministic [data-plan] & aria-errormessage anchors before human review.`,
       citations: ['Verified Fix Draft PR contract', '5 Run Wallet Meter', 'SHA-256 Receipt Ready'],
-      actionLabel: 'Confirm Draft Fix PR (5 Runs)',
+      actionLabel: 'Confirm Draft Fix PR',
       actionKind: 'draft-pr',
       askActCost: '5 Runs (Human-reviewed Draft PR · never auto-merges)',
     };
