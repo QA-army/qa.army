@@ -63,6 +63,7 @@
   let busy = $derived(actionBusy || settingsBusy);
   let actionError = $state("");
   let statusMessage = $state("");
+  let lastWorkflowId = $state("");
 
   async function refresh() {
     loading = true;
@@ -159,9 +160,10 @@
     try {
       const targetMode = bug.prNumber ? "PR_HEAD" : "DEFAULT_BRANCH";
       const res = await adapter.dispatchFix(bug.id, targetMode);
+      lastWorkflowId = res.workflowId ?? "";
       statusMessage = res.status === "WORKFLOW_STARTED"
-        ? `Started Temporal DraftFixPrWorkflow (${res.workflowId}).`
-        : `Prepared local agent handoff (${res.workflowId}).`;
+        ? "Verified Fix pipeline started."
+        : "Local agent fix handoff ready.";
       await refresh();
       selectedDetail = await adapter.getBug(bug.id);
     } catch (err) {
@@ -306,7 +308,7 @@
   {/if}
 
   {#if statusMessage}
-    <p class="bugs-status-banner" role="status">{statusMessage}</p>
+    <p class="bugs-status-banner" role="status" data-workflow-id={lastWorkflowId || undefined}>{statusMessage}</p>
   {/if}
 
   {#if actionError}
@@ -392,17 +394,17 @@
 </section>
 
 <style>
-  .bugs-workbench { display: grid; gap: 12px; }
+  .bugs-workbench { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; }
   .bugs-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line-soft, #e4e4e7); padding-bottom: 10px; }
   .bugs-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
-  .bugs-tabs button { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fff); padding: 7px 12px; font: 600 12px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; }
-  .bugs-tabs button.active { background: #18181b; color: #fff; border-color: #18181b; }
+  .bugs-tabs button { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fff); color: var(--ink, var(--text, #18181b)); padding: 7px 12px; font: 600 12px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; }
+  .bugs-tabs button.active { background: var(--ink, #18181b); color: var(--surface, #fff); border-color: var(--ink, #18181b); }
   .bugs-filters { display: flex; gap: 8px; }
-  .bugs-filters select { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fff); padding: 6px 8px; font-size: 12px; border-radius: 0; }
+  .bugs-filters select { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fff); color: var(--ink, var(--text, #18181b)); padding: 6px 8px; font-size: 12px; border-radius: 0; }
   .bugs-settings { display: flex; flex-wrap: wrap; gap: 14px; padding: 9px 12px; border: 1px solid var(--line-soft, #e4e4e7); background: var(--surface, #fafafa); font-size: 12px; border-radius: 0; }
   .bugs-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .bugs-status-banner { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #f4f4f5); padding: 8px 10px; border-radius: 0; font-size: 12px; margin: 0; font-family: var(--font-mono, monospace); }
-  .bugs-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+  .bugs-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
   .bugs-layout--split { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
   @media (max-width: 960px) { .bugs-layout--split { grid-template-columns: minmax(0, 1fr); } }
   .bugs-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line-soft, #d4d4d8); border-radius: 0; }
@@ -421,8 +423,8 @@
   .bug-row__chips { display: flex; flex-wrap: wrap; gap: 6px; font: 500 11px / 1.2 var(--font-mono, monospace); color: var(--muted, #52525b); }
   .bug-row__chips span { padding: 2px 5px; border: 1px solid var(--line-soft, #e4e4e7); border-radius: 0; }
   .bug-row__cta { padding-right: 12px; flex-shrink: 0; }
-  .bug-row__btn { border: 1px solid var(--line-strong, #18181b); background: var(--surface, #fff); padding: 6px 10px; font: 600 11px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; text-decoration: none; color: inherit; }
-  .bug-row__btn--fix { background: #18181b; color: #fff; }
+  .bug-row__btn { border: 1px solid var(--line-strong, var(--ink, #18181b)); background: var(--surface, #fff); padding: 6px 10px; font: 600 11px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; text-decoration: none; color: inherit; }
+  .bug-row__btn--fix { background: #5b5bd6; border-color: #5b5bd6; color: #fff; }
   .bug-row__state { font: 600 11px / 1.2 var(--font-mono, monospace); color: var(--muted, #71717a); }
   .bugs-empty { border: 1px solid var(--line-soft, #d4d4d8); padding: 20px; border-radius: 0; background: var(--surface, #fff); }
   .bugs-empty p { margin: 6px 0 0; font-size: 13px; color: var(--muted, #52525b); }

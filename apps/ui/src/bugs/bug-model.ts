@@ -149,3 +149,117 @@ export function buildAgentFixPrompt(bug: ProjectBug): string {
     ev.consoleLines?.length ? `Console:\n${ev.consoleLines.join("\n")}` : "",
   ].filter(Boolean).join("\n\n");
 }
+
+export type BugPipelineStageStatus = "done" | "active" | "pending" | "failed";
+
+export interface BugPipelineStageSpec {
+  readonly id: "reproduce" | "patch" | "verify" | "draft";
+  readonly number: "01" | "02" | "03" | "04";
+  readonly label: string;
+  readonly primary: string;
+  readonly secondary: string;
+  readonly status: BugPipelineStageStatus;
+}
+
+function shortRunLabel(runId?: string | null): string {
+  if (!runId) return "Captured Run";
+  const clean = runId.replace(/^run_/, "");
+  return `Run ${clean.slice(0, 6)}`;
+}
+
+export function buildBugFixPipelineStages(
+  bug?: Pick<
+    ProjectBug,
+    | "projectKey"
+    | "stateGroup"
+    | "draftPrUrl"
+    | "draftPrNumber"
+    | "occurrencesCount"
+    | "prNumber"
+    | "lastSeenRunId"
+    | "latestEvidence"
+  > | null,
+): readonly BugPipelineStageSpec[] {
+  if (!bug) {
+    return [
+      {
+        id: "reproduce",
+        number: "01",
+        label: "Reproduce",
+        primary: "Failure captured",
+        secondary: "Frozen Run & trace",
+        status: "done",
+      },
+      {
+        id: "patch",
+        number: "02",
+        label: "Scoped Patch",
+        primary: "fix/verified",
+        secondary: "No push to main",
+        status: "pending",
+      },
+      {
+        id: "verify",
+        number: "03",
+        label: "Verify Green",
+        primary: "Rerun frozen Test",
+        secondary: "Step gate passes",
+        status: "pending",
+      },
+      {
+        id: "draft",
+        number: "04",
+        label: "Draft PR",
+        primary: "Video + diff PR",
+        secondary: "You review & merge",
+        status: "pending",
+      },
+    ];
+  }
+
+  const count = Math.max(1, bug.occurrencesCount || 1);
+  const runText = shortRunLabel(bug.lastSeenRunId);
+  const branchSlug = (bug.projectKey || "bug").toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  const branchLabel = bug.prNumber ? `fix/pr-${bug.prNumber}` : `fix/${branchSlug}`;
+  const stepSeq = bug.latestEvidence.stepSequence;
+  const hasDraft =
+    Boolean(bug.draftPrUrl) ||
+    bug.stateGroup === "DRAFT_PR" ||
+    bug.stateGroup === "RESOLVED";
+  const isFixing = !hasDraft && bug.stateGroup === "FIXING";
+
+  return [
+    {
+      id: "reproduce",
+      number: "01",
+      label: "Reproduce",
+      primary: `${count}/${count} reproduced`,
+      secondary: `${runText} · step ${stepSeq}`,
+      status: "done",
+    },
+    {
+      id: "patch",
+      number: "02",
+      label: "Scoped Patch",
+      primary: branchLabel,
+      secondary: "No push to main",
+      status: hasDraft ? "done" : isFixing ? "active" : "pending",
+    },
+    {
+      id: "verify",
+      number: "03",
+      label: "Verify Green",
+      primary: `Rerun ${runText}`,
+      secondary: `Step ${stepSeq} passes`,
+      status: hasDraft ? "done" : isFixing ? "active" : "pending",
+    },
+    {
+      id: "draft",
+      number: "04",
+      label: "Draft PR",
+      primary: bug.draftPrNumber ? `Draft PR #${bug.draftPrNumber}` : "Video + diff PR",
+      secondary: "You review & merge",
+      status: hasDraft ? "done" : "pending",
+    },
+  ];
+}
