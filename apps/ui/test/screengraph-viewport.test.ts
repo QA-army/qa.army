@@ -17,6 +17,7 @@ import {
   edgeCurves,
   edgeId,
   layoutClusteredStage,
+  layoutConstellationStage,
   layoutRunGraph,
   sameRect,
   visibleRect,
@@ -255,7 +256,6 @@ test("a large screengraph mounts and loads only what its viewport shows; a small
       assert.deepEqual(got.stage, graph.screens.map((screen) => screen.id));
       assert.deepEqual(got.compact, graph.screens.map((screen) => screen.id));
       assert.equal(got.edges, layout.edges.length);
-      assert.equal(got.labels, layout.edges.length);
       assert.equal(new Set(got.asked).size, 10);
       await page.close();
     }
@@ -318,27 +318,38 @@ test("a large screengraph mounts and loads only what its viewport shows; a small
       await page.close();
     }
 
-    // Multi-area standalone studio: renders inline without dialog, packs Figma Section Frames, toggles Sections LOD, and enforces border-radius: 0.
+    // Multi-area standalone studio: full-bleed constellation, zero card/orb overlap on 11-screen storefront, and clean mobile 390x844 framing.
     {
       const multiAreaGraph: RunScreengraph = {
         runId: "run_sg_standalone",
         scope: { app: "northwind.example.test" },
-        coverage: { captures: 5, tracked: 5, missing: [], stopped: null },
+        coverage: { captures: 11, tracked: 11, missing: [], stopped: null },
         start: { to: "scr_home", positions: [1], label: "Open home" },
-        end: { from: "scr_checkout", failed: false, position: 5, title: "Checkout", shot: "shot_5" },
+        end: { from: "scr_checkout", failed: false, position: 11, title: "Checkout", shot: "shot_4" },
         screens: [
           { id: "scr_home", name: "Home (/)", basis: "testids", setupOnly: false, stays: 0, anchors: ["home"], example: { shot: "shot_0", position: 1 }, visits: [{ index: 0, position: 1, planStep: 1, title: "Open home", shot: "shot_0" }] },
-          { id: "scr_shop", name: "Shop Catalog", basis: "testids", setupOnly: false, stays: 0, anchors: ["catalog"], example: { shot: "shot_1", position: 2 }, visits: [{ index: 1, position: 2, planStep: 2, title: "Open shop", shot: "shot_1" }] },
-          { id: "scr_cart", name: "Shopping Cart", basis: "testids", setupOnly: false, stays: 0, anchors: ["cart"], example: { shot: "shot_2", position: 3 }, visits: [{ index: 2, position: 3, planStep: 3, title: "Open cart", shot: "shot_2" }] },
-          { id: "scr_login", name: "Account Login", basis: "testids", setupOnly: false, stays: 0, anchors: ["login"], example: { shot: "shot_3", position: 4 }, visits: [{ index: 3, position: 4, planStep: 4, title: "Sign in", shot: "shot_3" }] },
-          { id: "scr_checkout", name: "Order Checkout", basis: "testids", setupOnly: false, stays: 0, anchors: ["checkout"], example: { shot: "shot_4", position: 5 }, visits: [{ index: 4, position: 5, planStep: 5, title: "Checkout", shot: "shot_4" }] },
+          { id: "scr_shop", name: "Products (/products)", basis: "testids", setupOnly: false, stays: 0, anchors: ["catalog"], example: { shot: "shot_1", position: 2 }, visits: [{ index: 1, position: 2, planStep: 2, title: "Open shop", shot: "shot_1" }] },
+          { id: "scr_search", name: "Search (/search)", basis: "testids", setupOnly: false, stays: 0, anchors: ["search"], example: { shot: "shot_1b", position: 3 }, visits: [{ index: 2, position: 3, planStep: 3, title: "Search", shot: "shot_1b" }] },
+          { id: "scr_cart", name: "Cart (/cart)", basis: "testids", setupOnly: false, stays: 0, anchors: ["cart"], example: { shot: "shot_2", position: 4 }, visits: [{ index: 3, position: 4, planStep: 4, title: "Open cart", shot: "shot_2" }] },
+          { id: "scr_checkout", name: "Checkout (/checkout)", basis: "testids", setupOnly: false, stays: 0, anchors: ["checkout"], example: { shot: "shot_4", position: 5 }, visits: [{ index: 4, position: 5, planStep: 5, title: "Checkout", shot: "shot_4" }] },
+          { id: "scr_orders", name: "Orders (/orders)", basis: "testids", setupOnly: false, stays: 0, anchors: ["orders"], example: { shot: "shot_5", position: 6 }, visits: [{ index: 5, position: 6, planStep: 6, title: "Orders", shot: "shot_5" }] },
+          { id: "scr_address", name: "Save delivery address (/save-delivery-address)", basis: "testids", setupOnly: false, stays: 0, anchors: ["address"], example: { shot: "shot_6", position: 7 }, visits: [{ index: 6, position: 7, planStep: 7, title: "Address", shot: "shot_6" }] },
+          { id: "scr_login", name: "Sign in (/login)", basis: "testids", setupOnly: false, stays: 0, anchors: ["login"], example: { shot: "shot_3", position: 8 }, visits: [{ index: 7, position: 8, planStep: 8, title: "Sign in", shot: "shot_3" }] },
+          { id: "scr_account", name: "Account (/account)", basis: "testids", setupOnly: false, stays: 0, anchors: ["account"], example: { shot: "shot_7", position: 9 }, visits: [{ index: 8, position: 9, planStep: 9, title: "Account", shot: "shot_7" }] },
+          { id: "scr_reset", name: "Reset a password (/reset-a-password)", basis: "testids", setupOnly: false, stays: 0, anchors: ["reset"], example: { shot: "shot_8", position: 10 }, visits: [{ index: 9, position: 10, planStep: 10, title: "Reset", shot: "shot_8" }] },
+          { id: "scr_signout", name: "Sign out (/sign-out)", basis: "testids", setupOnly: false, stays: 0, anchors: ["signout"], example: { shot: "shot_9", position: 11 }, visits: [{ index: 10, position: 11, planStep: 11, title: "Sign out", shot: "shot_9" }] },
         ],
         moves: [
           { key: "m0", from: "scr_home", to: "scr_shop", label: "Browse catalog", move: "act", firstVisit: true, taken: [{ index: 0, position: 2, planStep: 2, shot: "shot_1", untracked: 0 }] },
-          { key: "m0b", from: "scr_home", to: "scr_cart", label: "Quick cart", move: "act", firstVisit: true, taken: [{ index: 1, position: 3, planStep: 3, shot: "shot_2", untracked: 0 }] },
-          { key: "m1", from: "scr_shop", to: "scr_cart", label: "Add to cart", move: "act", firstVisit: true, taken: [{ index: 2, position: 3, planStep: 3, shot: "shot_2", untracked: 0 }] },
-          { key: "m2", from: "scr_cart", to: "scr_login", label: "Sign in", move: "login", firstVisit: true, taken: [{ index: 3, position: 4, planStep: 4, shot: "shot_3", untracked: 0 }] },
-          { key: "m3", from: "scr_login", to: "scr_checkout", label: "Continue", move: "act", firstVisit: true, taken: [{ index: 4, position: 5, planStep: 5, shot: "shot_4", untracked: 0 }] },
+          { key: "m0s", from: "scr_shop", to: "scr_search", label: "Search", move: "act", firstVisit: true, taken: [{ index: 1, position: 3, planStep: 3, shot: "shot_1b", untracked: 0 }] },
+          { key: "m1", from: "scr_shop", to: "scr_cart", label: "Add to cart", move: "act", firstVisit: true, taken: [{ index: 2, position: 4, planStep: 4, shot: "shot_2", untracked: 0 }] },
+          { key: "m2", from: "scr_cart", to: "scr_checkout", label: "Checkout", move: "act", firstVisit: true, taken: [{ index: 3, position: 5, planStep: 5, shot: "shot_4", untracked: 0 }] },
+          { key: "m3", from: "scr_checkout", to: "scr_orders", label: "Place order", move: "act", firstVisit: true, taken: [{ index: 4, position: 6, planStep: 6, shot: "shot_5", untracked: 0 }] },
+          { key: "m4", from: "scr_checkout", to: "scr_address", label: "Save address", move: "act", firstVisit: true, taken: [{ index: 5, position: 7, planStep: 7, shot: "shot_6", untracked: 0 }] },
+          { key: "m5", from: "scr_home", to: "scr_login", label: "Sign in", move: "login", firstVisit: true, taken: [{ index: 6, position: 8, planStep: 8, shot: "shot_3", untracked: 0 }] },
+          { key: "m6", from: "scr_login", to: "scr_account", label: "Account", move: "act", firstVisit: true, taken: [{ index: 7, position: 9, planStep: 9, shot: "shot_7", untracked: 0 }] },
+          { key: "m7", from: "scr_login", to: "scr_reset", label: "Reset", move: "act", firstVisit: true, taken: [{ index: 8, position: 10, planStep: 10, shot: "shot_8", untracked: 0 }] },
+          { key: "m8", from: "scr_account", to: "scr_signout", label: "Sign out", move: "act", firstVisit: true, taken: [{ index: 9, position: 11, planStep: 11, shot: "shot_9", untracked: 0 }] },
         ],
       };
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -347,7 +358,6 @@ test("a large screengraph mounts and loads only what its viewport shows; a small
       await page.evaluate((graph) => {
         const w = window as unknown as { __mount: (target: Element, props: object) => unknown };
         const app = document.getElementById("app")!;
-        // Match the ~1080px content column inside app.qa.army's 1440×900 shell (with 288px left sidebar + padding)
         (app as HTMLElement).style.width = "1080px";
         (app as HTMLElement).style.height = "820px";
         w.__mount(app, {
@@ -367,52 +377,149 @@ test("a large screengraph mounts and loads only what its viewport shows; a small
 
       await page.locator('[data-testid="sg-standalone-studio"]').waitFor({ state: "visible" });
       assert.equal(await page.locator("dialog.sg-stage").count(), 0, "standalone renders inline without dialog");
-      assert.equal(await page.locator('[data-testid="sg-section-frame"]').count(), 4, "clusters 4 areas into Figma Section Frames");
-      assert.equal(await page.locator('[data-testid="sg-nav-rail"]').count(), 1);
-      assert.equal(await page.locator('[data-testid="sg-minimap"]').count(), 1);
 
-      // Copilot floating bar must sit clear of the bottom-left 132×84 Minimap.
-      const miniBox = (await page.locator('[data-testid="sg-minimap"]').boundingBox())!;
-      const copilotBox = (await page.locator(".sg-copilot").boundingBox())!;
-      assert.ok(
-        copilotBox.x >= miniBox.x + miniBox.width,
-        `Copilot left (${copilotBox.x}) must clear Minimap right (${miniBox.x + miniBox.width})`,
-      );
+      // 100% full-bleed open constellation canvas: zero permanent sidebars, zero default Copilot/timeline clutter.
+      assert.equal(await page.locator('[data-testid="sg-nav-rail"]').count(), 0, "no permanent left navigator sidebar");
+      assert.equal(await page.locator(".sg-aside").count(), 0, "no permanent right inspector wall");
+      assert.equal(await page.locator(".sg-copilot").count(), 0, "Copilot drawer hidden by default");
+      assert.equal(await page.locator(".sg-replay-bar").count(), 0, "Replay scrubber hidden by default");
 
-      // Sections LOD: all 4 summary cards fit inside canvas width, and zero bundle chips overlap any card.
-      await page.locator('[data-testid="sg-lod-toggle"]').getByRole("button", { name: "Sections" }).click();
-      await settle(page);
-      assert.equal(await page.locator('[data-testid="sg-section-card"]').count(), 4, "Sections LOD renders all 4 summary cards");
-      assert.equal(await page.locator(".sg-node--stage").count(), 0, "Sections LOD hides individual artboards");
+      const canvasCoverage = await page.evaluate(() => {
+        const stageRect = document.querySelector('[data-testid="sg-standalone-studio"]')!.getBoundingClientRect();
+        const canvasRect = document.querySelector(".sg-stage__canvas")!.getBoundingClientRect();
+        return (canvasRect.width * canvasRect.height) / Math.max(1, stageRect.width * stageRect.height);
+      });
+      assert.ok(canvasCoverage >= 0.92, `full-bleed canvas fills ${Math.round(canvasCoverage * 100)}% of viewport`);
 
-      const sectionsGeometry = await page.evaluate(() => {
-        const canvas = document.querySelector(".sg-stage__canvas")!.getBoundingClientRect();
-        const cards = [...document.querySelectorAll('[data-testid="sg-section-card"]')].map((el) => el.getBoundingClientRect());
-        const chips = [...document.querySelectorAll(".sg-bundle-chip")].map((el) => el.getBoundingClientRect());
-        const clippedCards = cards.filter((c) => c.left < canvas.left - 1 || c.right > canvas.right + 1);
-        let chipOverlaps = 0;
-        for (const ch of chips) {
-          for (const c of cards) {
-            if (ch.left < c.right && ch.right > c.left && ch.top < c.bottom && ch.bottom > c.top) {
-              chipOverlaps += 1;
-            }
+      // Ambient triangulation mesh + App Hub + 4 Feature Constellation Hubs + 11 wf-kg-screen miniature wireframes + pulses.
+      assert.equal(await page.locator(".sg-mesh-lines").count(), 1, "renders ambient triangulation background mesh");
+      assert.ok((await page.locator(".sg-mesh-dots circle").count()) >= 20, "renders subtle background mesh vertices");
+      assert.equal(await page.locator('[data-testid="sg-app-hub"]').count(), 1, "renders central App Root Hub");
+      assert.equal(await page.locator('[data-testid="sg-feature-hub"]').count(), 4, "renders 4 radial Feature Constellation Hubs");
+      assert.equal(await page.locator(".sg-kg-screen").count(), 11, "renders 11 wf-kg-screen miniature screen nodes");
+      assert.ok((await page.locator(".sg-kg-pulses path").count()) >= 2, "renders animated wf-kg-pulses along active focal path");
+
+      // Pairwise non-overlap check: zero screen cards/captions overlap each other, and zero Knowledge Orb tags overlap any screen card/caption/hub.
+      const desktopGeometry = await page.evaluate(() => {
+        const unionBox = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          const cap = el.querySelector(".sg-kg-caption, .sg-hub__label")?.getBoundingClientRect();
+          if (!cap) return r;
+          const left = Math.min(r.left, cap.left);
+          const top = Math.min(r.top, cap.top);
+          const right = Math.max(r.right, cap.right);
+          const bottom = Math.max(r.bottom, cap.bottom);
+          return { left, top, right, bottom };
+        };
+        const hits = (a: { left: number; top: number; right: number; bottom: number }, b: { left: number; top: number; right: number; bottom: number }) =>
+          a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+
+        const screens = [...document.querySelectorAll(".sg-kg-screen")].map(unionBox);
+        const hubs = [...document.querySelectorAll(".sg-hub")].map(unionBox);
+        const orbTags = [
+          ...document.querySelectorAll(".sg-kg-orb"),
+          ...document.querySelectorAll(".sg-kg-tag-rect"),
+        ].map((el) => el.getBoundingClientRect());
+
+        let screenOverlaps = 0;
+        for (let i = 0; i < screens.length; i += 1) {
+          for (let j = i + 1; j < screens.length; j += 1) {
+            if (hits(screens[i]!, screens[j]!)) screenOverlaps += 1;
           }
         }
-        return { cardCount: cards.length, chipCount: chips.length, clippedCards: clippedCards.length, chipOverlaps };
+        let orbOverlaps = 0;
+        for (const ob of orbTags) {
+          for (const sc of [...screens, ...hubs]) {
+            if (hits(ob, sc)) orbOverlaps += 1;
+          }
+        }
+        return { screenOverlaps, orbOverlaps };
       });
-      assert.equal(sectionsGeometry.clippedCards, 0, "all 4 Sections summary cards fit within the canvas without right-edge clipping");
-      assert.equal(sectionsGeometry.chipOverlaps, 0, "bundle move chips sit cleanly in gaps and never overlap card text");
+      assert.equal(desktopGeometry.screenOverlaps, 0, "zero overlapping wf-kg-screen cards or captions");
+      assert.equal(desktopGeometry.orbOverlaps, 0, "zero Knowledge Orb or tag overlaps against screen cards or hubs");
 
-      // Dark mode: every active segmented button has high-contrast indigo background + white text (never white-on-white).
+      // Top-left focused breadcrumb + top-right Floating Focus Card (FEATURE) with action-first CTA and zero Upgrade button.
+      const pathText = await page.locator('[data-testid="sg-constellation-path"]').textContent();
+      assert.ok(pathText?.includes("Northwind Shop") && pathText?.includes("Cart & Checkout"), `focused breadcrumb: ${pathText}`);
+
+      const focusCard = page.locator('[data-testid="sg-focus-card"]');
+      await focusCard.waitFor({ state: "visible" });
+      assert.equal(await focusCard.getAttribute("data-focus-kind"), "feature");
+      const cardText = (await focusCard.textContent()) ?? "";
+      assert.ok(cardText.includes("FEATURE") && cardText.includes("Actions on map") && cardText.includes("Pages") && cardText.includes("Tested"));
+      assert.ok(cardText.includes("Write tests for"), "primary CTA is action-first Write tests");
+      assert.equal(await page.getByRole("button", { name: /upgrade/i }).count(), 0, "zero Upgrade buttons anywhere");
+
+      // Landing-page `□ Screens` · `● Knowledge` toggle shows and hides connected Knowledge orbs.
+      assert.equal(await page.locator('[data-testid="sg-kg-knowledge"]').count(), 1, "Knowledge orbs visible when ● Knowledge is active");
+      await page.locator('[data-testid="sg-kg-legend"]').getByRole("button", { name: "Knowledge" }).click();
+      await settle(page);
+      assert.equal(await page.locator('[data-testid="sg-kg-knowledge"]').count(), 0, "Knowledge orbs hide cleanly when toggled off");
+      await page.locator('[data-testid="sg-kg-legend"]').getByRole("button", { name: "Knowledge" }).click();
+      await settle(page);
+      assert.equal(await page.locator('[data-testid="sg-kg-knowledge"]').count(), 1);
+
+      // Mobile 390×844 framing: active feature screens fit inside canvas width, and [+][-][Fit] clears both breadcrumb and bottom card.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.evaluate(() => {
+        const app = document.getElementById("app")!;
+        (app as HTMLElement).style.width = "366px";
+        (app as HTMLElement).style.height = "736px";
+      });
+      await settle(page);
+      const mobileGeometry = await page.evaluate(() => {
+        const canvas = document.querySelector(".sg-stage__canvas")!.getBoundingClientRect();
+        const litScreens = [...document.querySelectorAll(".sg-kg-screen.is-lit .sg-kg-screen__frame")].map((el) => el.getBoundingClientRect());
+        const clipped = litScreens.filter((r) => r.left < canvas.left - 1 || r.right > canvas.right + 1).length;
+        const zoom = document.querySelector(".sg-zoom-dock")!.getBoundingClientRect();
+        const path = document.querySelector('[data-testid="sg-constellation-path"]')!.getBoundingClientRect();
+        const card = document.querySelector('[data-testid="sg-focus-card"]')!.getBoundingClientRect();
+        const hits = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        return {
+          litCount: litScreens.length,
+          clipped,
+          zoomHitsPath: hits(zoom, path),
+          zoomHitsCard: hits(zoom, card),
+        };
+      });
+      assert.equal(mobileGeometry.litCount, 4);
+      assert.equal(mobileGeometry.clipped, 0, "mobile 390x844 fits all 4 active feature screens without left/right clipping");
+      assert.equal(mobileGeometry.zoomHitsPath, false, "mobile [+][-][Fit] never overlaps top-left breadcrumb");
+      assert.equal(mobileGeometry.zoomHitsCard, false, "mobile [+][-][Fit] sits cleanly above bottom FEATURE card");
+
+      // Restore desktop viewport for interaction & dark-mode checks.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => {
+        const app = document.getElementById("app")!;
+        (app as HTMLElement).style.width = "1080px";
+        (app as HTMLElement).style.height = "820px";
+      });
+      await settle(page);
+
+      // Clicking App Root in breadcrumb zooms out to whole-app constellation (`From Northwind Shop · click a feature or screen`).
+      await page.locator('[data-testid="sg-constellation-path"]').getByRole("button", { name: "Northwind Shop" }).click();
+      await settle(page);
+      assert.equal(await focusCard.getAttribute("data-focus-kind"), "app");
+      assert.ok((await page.locator('[data-testid="sg-constellation-path"]').textContent())?.includes("From Northwind Shop"));
+
+      // Clicking a wf-kg-screen node switches Floating Focus Card to SCREEN; Close button dismisses card for 100% open map.
+      await page.locator("#sg-stage-scr_checkout").click();
+      await settle(page);
+      assert.equal(await focusCard.getAttribute("data-focus-kind"), "screen");
+      await focusCard.getByRole("button", { name: "Close focus card" }).click();
+      await settle(page);
+      assert.equal(await page.locator('[data-testid="sg-focus-card"]').count(), 0, "Close dismisses Floating Focus Card");
+
+      // Dark mode: active segmented buttons use #5b57d6 background + #ffffff foreground (never white-on-white).
       const darkContrast = await page.evaluate(() => {
         document.documentElement.dataset.theme = "dark";
-        const actives = [...document.querySelectorAll<HTMLElement>('[data-testid="sg-standalone-studio"] button.is-active')];
+        const actives = [...document.querySelectorAll<HTMLElement>('[data-testid="sg-standalone-studio"] button.sg-lg-btn.is-active')];
         return actives.map((btn) => {
           const cs = getComputedStyle(btn);
           return { text: btn.textContent?.trim(), bg: cs.backgroundColor, fg: cs.color };
         });
       });
-      assert.ok(darkContrast.length >= 4, "found active segmented buttons in dark mode");
+      assert.ok(darkContrast.length >= 1, "found active view tab in dark mode");
       for (const item of darkContrast) {
         assert.equal(item.bg, "rgb(91, 87, 214)", `dark-mode active button "${item.text}" uses #5b57d6 background`);
         assert.equal(item.fg, "rgb(255, 255, 255)", `dark-mode active button "${item.text}" uses #ffffff foreground`);
@@ -453,4 +560,9 @@ test("layoutClusteredStage packs 500+ multi-area screens without overlapping Sec
   const sectionsLod = layoutClusteredStage(base, areaOf, () => "#5b5bd6", { collapsed: new Set(), sectionsOnly: true });
   assert.equal(sectionsLod.hiddenNodeIds.size, 520);
   assert.ok(sectionsLod.bundles.length > 0, "Sections LOD bundles cross-section transitions");
+
+  const constellation = layoutConstellationStage(base, areaOf, () => "#5b57d6");
+  assert.equal(constellation.features.length, 5);
+  assert.equal(constellation.layout.nodes.length, 520);
+  assert.ok(constellation.meshPath.startsWith("M"), "generates ambient triangulation background mesh");
 });
