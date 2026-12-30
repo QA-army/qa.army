@@ -10,6 +10,7 @@ import { createServer } from "vite";
 import {
   bugStateGroupToTab,
   bugTabToStateGroup,
+  buildBugFixPipelineStages,
   buildOpenRunArgs,
   isEditableKeyboardTarget,
   normalizeCategoryFilter,
@@ -102,10 +103,23 @@ test("bug-model helpers map state groups, categories, openRun args, and keyboard
   assert.equal(resolveBugTriageShortcut("s", "OPEN"), "snooze");
   assert.equal(resolveBugTriageShortcut("s", "IGNORED"), null);
   assert.equal(resolveBugTriageShortcut("x", "TRIAGE"), null);
+
+  assert.deepEqual(
+    buildBugFixPipelineStages(makeBug({ stateGroup: "TRIAGE" })).map((s) => s.status),
+    ["done", "pending", "pending", "pending"],
+  );
+  assert.deepEqual(
+    buildBugFixPipelineStages(makeBug({ stateGroup: "FIXING" })).map((s) => s.status),
+    ["done", "active", "active", "pending"],
+  );
+  assert.deepEqual(
+    buildBugFixPipelineStages(makeBug({ stateGroup: "DRAFT_PR", draftPrNumber: 88, draftPrUrl: "https://github.com/org/repo/pull/88" })).map((s) => s.status),
+    ["done", "done", "done", "done"],
+  );
 });
 
 test("Bugs UI stylesheets strictly enforce square corners (border-radius: 0)", () => {
-  for (const file of ["ProjectBugsWorkbench.svelte", "BugDetailDrawer.svelte"]) {
+  for (const file of ["ProjectBugsWorkbench.svelte", "BugDetailDrawer.svelte", "VerifiedFixPipelineRail.svelte"]) {
     const src = readFileSync(join(uiRoot, "src/bugs", file), "utf8");
     const radii = [...src.matchAll(/border-radius\s*:\s*([^;}\n]+)/g)].map((m) => m[1]!.trim());
     assert.ok(radii.length > 0, `Expected border-radius declarations in ${file}`);
@@ -230,7 +244,17 @@ test("ProjectBugsWorkbench + BugDetailDrawer support initial props, callbacks, t
           async getBug(id: string) {
             const bug = store.get(id);
             if (!bug) throw new Error(`Missing bug ${id}`);
-            return { bug: { ...bug }, occurrences: [] };
+            return {
+              bug: { ...bug },
+              occurrences: [
+                {
+                  id: "occ_1",
+                  runId: "run_13900000000000000000000000139",
+                  prNumber: 139,
+                  createdAt: "2026-12-30T08:00:00.000Z",
+                },
+              ],
+            };
           },
           async triageBug(id: string, input: { action: string }) {
             await hostRecord("triage", { bugId: id, action: input.action });
@@ -282,15 +306,28 @@ test("ProjectBugsWorkbench + BugDetailDrawer support initial props, callbacks, t
     await page.getByRole("button", { name: /Open Run @/ }).click();
     assert.deepEqual(openRunCalls, [{ runId: "run_lat_1", replayOffsetMs: 4250, testId: "tst_lat_1" }]);
 
-    // Verify square corners (border-radius: 0)
+    // Verify square corners (border-radius: 0) including 4-stage Verified Fix visual pipeline
+    assert.equal(await page.locator("[data-verified-fix-pipeline] .vf-node").count(), 4);
     const radii = await page.evaluate(() => {
       const els = [
-        ...document.querySelectorAll(".bugs-tabs button, .bugs-filters select, .bug-drawer, .bug-btn, .bug-kbd, .bug-input"),
+        ...document.querySelectorAll(".bugs-tabs button, .bugs-filters select, .bug-drawer, .bug-btn, .bug-kbd, .bug-input, .vf-node, .vf-node__art"),
       ];
       return els.map((el) => getComputedStyle(el).borderRadius);
     });
     assert.ok(radii.length > 0);
     assert.ok(radii.every((r) => r === "0px"), `Expected all borderRadius === '0px', got: ${radii.join(", ")}`);
+
+    // Verify 390x844 mobile viewport has zero horizontal overflow with 36-char run IDs and drawer open
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.ok(
+      mobileOverflow.scrollWidth <= mobileOverflow.innerWidth,
+      `Expected mobile scrollWidth (${mobileOverflow.scrollWidth}) <= innerWidth (${mobileOverflow.innerWidth})`,
+    );
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     // 4. Keyboard shortcuts are ignored inside input / textarea / select / contentEditable
     await page.locator(".bug-input").focus();

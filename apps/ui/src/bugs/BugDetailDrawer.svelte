@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 QA.army -->
 <script lang="ts">
+  import VerifiedFixPipelineRail from "./VerifiedFixPipelineRail.svelte";
   import {
     buildAgentFixPrompt,
     buildOpenRunArgs,
@@ -194,6 +195,15 @@
   {/if}
 
   <section class="bug-section bug-actions" aria-label="Fix and Triage actions">
+    {#if allowCloudFix || bug.draftPrUrl}
+      <div class="bug-pipeline-block">
+        <div class="bug-pipeline-block__head">
+          <span class="bug-pipeline-block__title">Verified Fix Loop</span>
+          <span class="bug-pipeline-block__trust">Draft PR · Never auto-merges</span>
+        </div>
+        <VerifiedFixPipelineRail {bug} />
+      </div>
+    {/if}
     {#if statusMessage}
       <p class="bug-status" role="status">{statusMessage}</p>
     {/if}
@@ -279,6 +289,9 @@
     background: var(--surface-raised, #ffffff);
     padding: 16px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    box-sizing: border-box;
     gap: 14px;
     align-content: start;
   }
@@ -298,25 +311,32 @@
   .bug-sev--p3 { background: #52525b; color: #fff; }
   .bug-state, .bug-regressed { font: 600 11px / 1.2 var(--font-mono, monospace); padding: 3px 6px; border: 1px solid var(--line-soft, #d4d4d8); border-radius: 0; }
   .bug-regressed { border-color: #c4372d; color: #c4372d; }
-  .bug-drawer__title { margin: 0; font-size: 16px; line-height: 1.35; }
-  .bug-drawer__summary { margin: 0; font-size: 13px; color: var(--muted, #52525b); }
-  .bug-meta-strip { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted, #52525b); }
-  .bug-section { border-top: 1px solid var(--line-soft, #e4e4e7); padding-top: 12px; display: grid; gap: 8px; }
-  .bug-metrics-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line-soft, #e4e4e7); border: 1px solid var(--line-soft, #e4e4e7); margin: 0; }
-  .bug-metrics-grid div { background: var(--surface, #fafafa); padding: 8px; }
+  .bug-drawer__title { margin: 0; font-size: 16px; line-height: 1.35; min-width: 0; overflow-wrap: anywhere; }
+  .bug-drawer__summary { margin: 0; font-size: 13px; color: var(--muted, #52525b); min-width: 0; overflow-wrap: anywhere; }
+  .bug-meta-strip { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted, #52525b); min-width: 0; overflow-wrap: anywhere; }
+  .bug-section { border-top: 1px solid var(--line-soft, #e4e4e7); padding-top: 12px; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 8px; }
+  .bug-metrics-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line-soft, #e4e4e7); border: 1px solid var(--line-soft, #e4e4e7); margin: 0; min-width: 0; }
+  .bug-metrics-grid div { background: var(--surface, #fafafa); padding: 8px; min-width: 0; }
   .bug-metrics-grid dt { font: 600 10px / 1.2 var(--font-mono, monospace); text-transform: uppercase; color: var(--muted, #71717a); }
-  .bug-metrics-grid dd { margin: 4px 0 0; font: 600 13px / 1.2 var(--font-mono, monospace); }
-  .bug-logs { margin: 0; padding: 10px; background: #111827; color: #f4f4f5; font: 12px / 1.45 var(--font-mono, monospace); overflow-x: auto; border-radius: 0; max-height: 200px; }
-  .bug-btn { border: 1px solid var(--line-strong, #18181b); background: var(--surface, #fff); color: var(--text, #18181b); padding: 7px 11px; font: 600 12px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  .bug-metrics-grid dd { margin: 4px 0 0; font: 600 13px / 1.2 var(--font-mono, monospace); overflow-wrap: anywhere; }
+  .bug-logs { margin: 0; padding: 10px; background: #111827; color: #f4f4f5; font: 12px / 1.45 var(--font-mono, monospace); overflow-x: auto; border-radius: 0; max-height: 200px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .bug-btn { border: 1px solid var(--line-strong, var(--ink, #18181b)); background: var(--surface, #fff); color: var(--ink, var(--text, #18181b)); padding: 7px 11px; font: 600 12px / 1.2 var(--font-mono, monospace); border-radius: 0; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
   .bug-kbd { border: 1px solid currentColor; padding: 1px 4px; font: 600 10px / 1.1 var(--font-mono, monospace); opacity: 0.72; border-radius: 0; }
-  .bug-btn--primary { background: #18181b; color: #fff; border-color: #18181b; }
+  .bug-btn--primary { background: #5b5bd6; color: #fff; border-color: #5b5bd6; }
   .bug-btn--ghost { border-color: var(--line-soft, #d4d4d8); }
   .bug-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-  .bug-dup-form { display: flex; gap: 6px; }
+  .bug-pipeline-block { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; border-radius: 0; }
+  .bug-pipeline-block__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-width: 0; }
+  .bug-pipeline-block__title { font: 700 10.5px / 1.2 var(--font-mono, monospace); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink, var(--text, #18181b)); }
+  .bug-pipeline-block__trust { font: 500 11px / 1.2 var(--font-mono, monospace); color: var(--muted, #71717a); }
+  .bug-dup-form { display: flex; gap: 6px; min-width: 0; }
   .bug-input { flex: 1; min-width: 0; border: 1px solid var(--line-soft, #d4d4d8); padding: 6px 8px; font-size: 12px; border-radius: 0; }
-  .bug-occ-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 12px; }
-  .bug-occ-list li { display: flex; justify-content: space-between; gap: 8px; }
-  .bug-muted { margin: 0; font-size: 12px; color: var(--muted, #71717a); }
+  .bug-occ-list { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; font-size: 12px; }
+  .bug-occ-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+  .bug-occ-list li code { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bug-occ-list li span { flex: 0 0 auto; white-space: nowrap; }
+  .bug-muted { margin: 0; font-size: 12px; color: var(--muted, #71717a); min-width: 0; overflow-wrap: anywhere; }
+  .bug-muted code { overflow-wrap: anywhere; word-break: break-all; }
   .bug-status { margin: 0; padding: 6px 8px; border: 1px solid var(--line-soft, #d4d4d8); font-size: 12px; border-radius: 0; }
   .bug-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
   .bug-compare-box { border: 1px solid var(--line-soft, #d4d4d8); background: var(--surface, #fafafa); padding: 10px; display: grid; gap: 4px; border-radius: 0; }
