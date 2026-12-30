@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertSafeBedrockRun, parseBedrockEndpoints } from "../e2e-bench-local.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BENCH_DIR = resolve(HERE, "..");
@@ -114,4 +115,67 @@ test("published e2e-bench files contain zero workstation paths, AWS account IDs,
       );
     }
   }
+});
+
+test("assertSafeBedrockRun blocks AWS root credentials and multi-region fan-out by default", () => {
+  const singleRegion = parseBedrockEndpoints(undefined, "us-west-2", "us.anthropic.claude-sonnet-4-6");
+  const multiRegion = parseBedrockEndpoints(
+    "us-west-2:us.anthropic.claude-opus-4-6-v1,us-east-1:us.anthropic.claude-opus-4-6-v1",
+    "us-west-2",
+    "us.anthropic.claude-opus-4-6-v1",
+  );
+
+  assert.throws(
+    () =>
+      assertSafeBedrockRun({
+        provider: "amazon-bedrock",
+        endpoints: singleRegion,
+        callerArn: "arn:aws:iam::example-acct:root",
+      }),
+    /Refusing to run Amazon Bedrock benchmarks using AWS root credentials/,
+  );
+
+  assert.doesNotThrow(() =>
+    assertSafeBedrockRun({
+      provider: "amazon-bedrock",
+      endpoints: singleRegion,
+      callerArn: "arn:aws:iam::example-acct:root",
+      allowAwsRoot: true,
+    }),
+  );
+
+  assert.doesNotThrow(() =>
+    assertSafeBedrockRun({
+      provider: "amazon-bedrock",
+      endpoints: singleRegion,
+      callerArn: "arn:aws:sts::example-acct:assumed-role/bench-runner/session",
+    }),
+  );
+
+  assert.throws(
+    () =>
+      assertSafeBedrockRun({
+        provider: "amazon-bedrock",
+        endpoints: multiRegion,
+        callerArn: "arn:aws:iam::example-acct:user/bench-runner",
+      }),
+    /Refusing to fan out Amazon Bedrock calls across multiple regions/,
+  );
+
+  assert.doesNotThrow(() =>
+    assertSafeBedrockRun({
+      provider: "amazon-bedrock",
+      endpoints: multiRegion,
+      callerArn: "arn:aws:iam::example-acct:user/bench-runner",
+      allowMultiRegion: true,
+    }),
+  );
+
+  assert.doesNotThrow(() =>
+    assertSafeBedrockRun({
+      provider: "openai",
+      endpoints: multiRegion,
+      callerArn: "arn:aws:iam::example-acct:root",
+    }),
+  );
 });

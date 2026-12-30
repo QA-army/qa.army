@@ -518,7 +518,7 @@ function canonicalModelId(id) {
   return String(id).replace(/^(?:global|us|eu|apac|au|ca|jp)\./, "");
 }
 
-function parseBedrockEndpoints(raw, defaultRegion, defaultModel) {
+export function parseBedrockEndpoints(raw, defaultRegion, defaultModel) {
   if (!raw) return [{ region: defaultRegion, model: defaultModel }];
   const entries = raw
     .split(",")
@@ -533,6 +533,42 @@ function parseBedrockEndpoints(raw, defaultRegion, defaultModel) {
     });
   if (entries.length === 0) throw new Error("--bedrock-endpoints cannot be empty");
   return entries;
+}
+
+export function resolveAwsCallerArn(env = process.env) {
+  try {
+    const out = execFileSync(
+      "aws",
+      ["sts", "get-caller-identity", "--query", "Arn", "--output", "text"],
+      { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 },
+    ).trim();
+    return out && out !== "None" ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+export function assertSafeBedrockRun({
+  provider,
+  endpoints,
+  callerArn = null,
+  allowAwsRoot = false,
+  allowMultiRegion = false,
+}) {
+  if (provider !== "amazon-bedrock") return;
+  if (!allowAwsRoot && typeof callerArn === "string" && /:root$/i.test(callerArn.trim())) {
+    throw new Error(
+      `Refusing to run Amazon Bedrock benchmarks using AWS root credentials (${callerArn.trim()}). `
+        + `Use a non-root IAM role/user profile or --provider openai, or pass --allow-aws-root to override.`,
+    );
+  }
+  const distinctRegions = [...new Set((endpoints ?? []).map((e) => e.region).filter(Boolean))];
+  if (!allowMultiRegion && distinctRegions.length > 1) {
+    throw new Error(
+      `Refusing to fan out Amazon Bedrock calls across multiple regions (${distinctRegions.join(", ")}) `
+        + `without --allow-multi-region. Pin a single region via --region or pass --allow-multi-region to override.`,
+    );
+  }
 }
 
 function attemptKey(a) {
@@ -909,6 +945,8 @@ async function main() {
       "attempts-log": { type: "string" },
       out: { type: "string", default: join("bench", "e2e-bench.results.json") },
       "no-adaptive-reasoning": { type: "boolean", default: false },
+      "allow-aws-root": { type: "boolean", default: false },
+      "allow-multi-region": { type: "boolean", default: false },
     },
   });
 
@@ -1005,6 +1043,16 @@ async function main() {
     const pending = planned.filter(
       (p) => !completedKeys.has(`${canonicalModel}:${p.caseSpec.id}:${p.variant}:r${p.repeat}`),
     );
+
+    if (pending.length > 0 && provider === "amazon-bedrock") {
+      assertSafeBedrockRun({
+        provider,
+        endpoints,
+        callerArn: resolveAwsCallerArn(process.env),
+        allowAwsRoot: Boolean(values["allow-aws-root"]),
+        allowMultiRegion: Boolean(values["allow-multi-region"]),
+      });
+    }
 
     console.error(
       `e2e-bench-local: provider=${provider} model=${canonicalModel} effort=${effort} endpoints=${endpoints.map((e) => `${e.region}:${e.model}`).join(",")} cases=${selectedCases.length} repeats=${repeats} total=${planned.length} resumeSkipped=${planned.length - pending.length} pending=${pending.length} concurrency=${concurrency}`,
