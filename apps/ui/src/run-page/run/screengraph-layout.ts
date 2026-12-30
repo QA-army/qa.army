@@ -871,3 +871,424 @@ export function screenWords(input: { index: number; total: number; name: string;
   if (!input.onMap) return head;
   return `${head}, not in this run${input.runs !== undefined ? `, seen in ${input.runs} ${input.runs === 1 ? "run" : "runs"}` : ""}`;
 }
+
+// --- Figma Section Cluster Frames & Semantic Zoom LOD ---
+
+export interface ClusterSectionFrame {
+  readonly id: string;
+  readonly area: string;
+  readonly color: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly collapsed: boolean;
+  readonly screenIds: readonly string[];
+}
+
+export interface SectionBundleEdge {
+  readonly id: string;
+  readonly fromSectionId: string;
+  readonly toSectionId: string;
+  readonly count: number;
+  readonly path: string;
+  readonly mid: { readonly x: number; readonly y: number };
+  readonly fromPort: { readonly x: number; readonly y: number };
+  readonly toPort: { readonly x: number; readonly y: number };
+}
+
+export interface ClusteredStageLayout {
+  readonly layout: Layout;
+  readonly frames: readonly ClusterSectionFrame[];
+  readonly bundles: readonly SectionBundleEdge[];
+  readonly sectionOf: ReadonlyMap<string, string>;
+  readonly hiddenNodeIds: ReadonlySet<string>;
+}
+
+const CLUSTER_FRAME_HEAD = 32;
+const CLUSTER_FRAME_PAD = 18;
+const CLUSTER_GAP_X = 64;
+const CLUSTER_GAP_Y = 38;
+const CLUSTER_FRAME_GAP = 56;
+const CLUSTER_SECTION_GAP_X = 116;
+const CLUSTER_SECTION_GAP_Y = 76;
+export const SECTION_SUMMARY_W = 264;
+export const SECTION_SUMMARY_H = 96;
+
+export function clusterSectionId(area: string): string {
+  return `sec:${area.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "general"}`;
+}
+
+function cubicMidpoint(p0: Point, c1: Point, c2: Point, p3: Point): Point {
+  return {
+    x: 0.125 * p0.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * p3.x,
+    y: 0.125 * p0.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * p3.y,
+  };
+}
+
+function bezierBetweenBoxes(
+  from: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  to: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  laneOffset = 0,
+): { path: string; mid: { x: number; y: number }; fromPort: { x: number; y: number }; toPort: { x: number; y: number } } {
+  const fcx = from.x + from.width / 2;
+  const fcy = from.y + from.height / 2;
+  const tcx = to.x + to.width / 2;
+  const tcy = to.y + to.height / 2;
+  const dx = tcx - fcx;
+  const dy = tcy - fcy;
+  let p0: Point;
+  let p3: Point;
+  let c1: Point;
+  let c2: Point;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const oy = Math.max(-from.height * 0.28, Math.min(from.height * 0.28, laneOffset));
+    p0 = dx >= 0 ? { x: from.x + from.width, y: fcy + oy } : { x: from.x, y: fcy + oy };
+    p3 = dx >= 0 ? { x: to.x, y: tcy + oy } : { x: to.x + to.width, y: tcy + oy };
+    const pull = Math.max(40, Math.abs(p3.x - p0.x) * 0.45) * (dx >= 0 ? 1 : -1);
+    c1 = { x: p0.x + pull, y: p0.y };
+    c2 = { x: p3.x - pull, y: p3.y };
+  } else {
+    const ox = Math.max(-from.width * 0.28, Math.min(from.width * 0.28, laneOffset));
+    p0 = dy >= 0 ? { x: fcx + ox, y: from.y + from.height } : { x: fcx + ox, y: from.y };
+    p3 = dy >= 0 ? { x: tcx + ox, y: to.y } : { x: tcx + ox, y: to.y + to.height };
+    const pull = Math.max(40, Math.abs(p3.y - p0.y) * 0.45) * (dy >= 0 ? 1 : -1);
+    c1 = { x: p0.x, y: p0.y + pull };
+    c2 = { x: p3.x, y: p3.y - pull };
+  }
+  const f = (n: number) => Math.round(n * 10) / 10;
+  const mid = cubicMidpoint(p0, c1, c2, p3);
+  return {
+    path: `M ${f(p0.x)} ${f(p0.y)} C ${f(c1.x)} ${f(c1.y)}, ${f(c2.x)} ${f(c2.y)}, ${f(p3.x)} ${f(p3.y)}`,
+    mid: { x: f(mid.x), y: f(mid.y) },
+    fromPort: { x: f(p0.x), y: f(p0.y) },
+    toPort: { x: f(p3.x), y: f(p3.y) },
+  };
+}
+
+function pointHitsFrame(
+  pt: { readonly x: number; readonly y: number },
+  frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  padX = 36,
+  padY = 14,
+): boolean {
+  return (
+    pt.x >= frame.x - padX &&
+    pt.x <= frame.x + frame.width + padX &&
+    pt.y >= frame.y - padY &&
+    pt.y <= frame.y + frame.height + padY
+  );
+}
+
+function routeBundleBetweenFrames(
+  fa: ClusterSectionFrame,
+  fb: ClusterSectionFrame,
+  allFrames: readonly ClusterSectionFrame[],
+  laneOffset: number,
+): { path: string; mid: { x: number; y: number }; fromPort: { x: number; y: number }; toPort: { x: number; y: number }; maxX: number; maxY: number } {
+  const f = (n: number) => Math.round(n * 10) / 10;
+  const others = allFrames.filter((fr) => fr.id !== fa.id && fr.id !== fb.id);
+  const direct = bezierBetweenBoxes(fa, fb, laneOffset);
+  const blocked = others.some((fr) => pointHitsFrame(direct.mid, fr));
+
+  if (!blocked) {
+    return {
+      ...direct,
+      maxX: Math.max(direct.fromPort.x, direct.toPort.x, direct.mid.x + 44),
+      maxY: Math.max(direct.fromPort.y, direct.toPort.y, direct.mid.y + 20),
+    };
+  }
+
+  const sameRowBand = Math.abs((fa.y + fa.height / 2) - (fb.y + fb.height / 2)) < Math.max(fa.height, fb.height) * 0.75;
+  if (sameRowBand) {
+    const goOver = fa.y >= 64 && laneOffset <= 0;
+    const p0: Point = { x: fa.x + fa.width / 2 + laneOffset, y: goOver ? fa.y : fa.y + fa.height };
+    const p3: Point = { x: fb.x + fb.width / 2 + laneOffset, y: goOver ? fb.y : fb.y + fb.height };
+    const alleyY = goOver
+      ? Math.max(16, Math.min(fa.y, fb.y) - 38)
+      : Math.max(fa.y + fa.height, fb.y + fb.height) + 42 + Math.max(0, laneOffset);
+    const c1: Point = { x: p0.x, y: alleyY };
+    const c2: Point = { x: p3.x, y: alleyY };
+    const mid = cubicMidpoint(p0, c1, c2, p3);
+    return {
+      path: `M ${f(p0.x)} ${f(p0.y)} C ${f(c1.x)} ${f(c1.y)}, ${f(c2.x)} ${f(c2.y)}, ${f(p3.x)} ${f(p3.y)}`,
+      mid: { x: f(mid.x), y: f(mid.y) },
+      fromPort: { x: f(p0.x), y: f(p0.y) },
+      toPort: { x: f(p3.x), y: f(p3.y) },
+      maxX: Math.max(p0.x, p3.x, mid.x + 44),
+      maxY: Math.max(p0.y, p3.y, mid.y + 22),
+    };
+  }
+
+  const p0: Point = { x: fa.x + fa.width, y: fa.y + fa.height / 2 + laneOffset };
+  const p3: Point = { x: fb.x + fb.width, y: fb.y + fb.height / 2 + laneOffset };
+  const alleyX = Math.max(fa.x + fa.width, fb.x + fb.width) + 64 + Math.max(0, laneOffset);
+  const c1: Point = { x: alleyX, y: p0.y };
+  const c2: Point = { x: alleyX, y: p3.y };
+  const mid = cubicMidpoint(p0, c1, c2, p3);
+  return {
+    path: `M ${f(p0.x)} ${f(p0.y)} C ${f(c1.x)} ${f(c1.y)}, ${f(c2.x)} ${f(c2.y)}, ${f(p3.x)} ${f(p3.y)}`,
+    mid: { x: f(mid.x), y: f(mid.y) },
+    fromPort: { x: f(p0.x), y: f(p0.y) },
+    toPort: { x: f(p3.x), y: f(p3.y) },
+    maxX: Math.max(p0.x, p3.x, mid.x + 48),
+    maxY: Math.max(p0.y, p3.y, mid.y + 22),
+  };
+}
+
+/**
+ * Group screens into collapsible Figma Section Cluster Frames for the Stage workspace.
+ *
+ * When a graph has a single area and is neither collapsed nor in `Sections` LOD mode,
+ * `baseLayout`'s exact BFS coordinates and curves are preserved verbatim inside one
+ * bounding Section Frame so 400+ screen culling and deterministic BFS expectations hold.
+ * Multi-area graphs (or `Sections` / collapsed states) shelf-pack Section Frames cleanly
+ * and bundle transitions touching collapsed sections.
+ */
+export function layoutClusteredStage(
+  baseLayout: Layout,
+  areaOf: ReadonlyMap<string, string>,
+  colorOf: (area: string) => string,
+  options: { readonly collapsed: ReadonlySet<string>; readonly sectionsOnly: boolean },
+): ClusteredStageLayout {
+  const nw = baseLayout.nodeWidth ?? NODE_WIDTH;
+  const nh = baseLayout.nodeHeight ?? NODE_HEIGHT;
+  if (baseLayout.nodes.length === 0) {
+    return {
+      layout: baseLayout,
+      frames: [],
+      bundles: [],
+      sectionOf: new Map(),
+      hiddenNodeIds: new Set(),
+    };
+  }
+
+  const groups: Array<{ id: string; area: string; nodes: LayoutNode[] }> = [];
+  const groupByArea = new Map<string, { id: string; area: string; nodes: LayoutNode[] }>();
+  const sectionOf = new Map<string, string>();
+
+  for (const node of baseLayout.nodes) {
+    const area = areaOf.get(node.id) ?? "Verification";
+    let group = groupByArea.get(area);
+    if (!group) {
+      group = { id: clusterSectionId(area), area, nodes: [] };
+      groupByArea.set(area, group);
+      groups.push(group);
+    }
+    group.nodes.push(node);
+    sectionOf.set(node.id, group.id);
+  }
+
+  const singleExpanded =
+    groups.length === 1 &&
+    !options.sectionsOnly &&
+    !options.collapsed.has(groups[0]!.id);
+
+  if (singleExpanded) {
+    const only = groups[0]!;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of only.nodes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + nw);
+      maxY = Math.max(maxY, n.y + nh);
+    }
+    const frameX = Math.max(4, minX - CLUSTER_FRAME_PAD);
+    const frameY = Math.max(4, minY - CLUSTER_FRAME_HEAD - 8);
+    const frame: ClusterSectionFrame = {
+      id: only.id,
+      area: only.area,
+      color: colorOf(only.area),
+      x: frameX,
+      y: frameY,
+      width: maxX - frameX + CLUSTER_FRAME_PAD,
+      height: maxY - frameY + CLUSTER_FRAME_PAD,
+      collapsed: false,
+      screenIds: only.nodes.map((n) => n.id),
+    };
+    return {
+      layout: baseLayout,
+      frames: [frame],
+      bundles: [],
+      sectionOf,
+      hiddenNodeIds: new Set(),
+    };
+  }
+
+  const allCollapsed = options.sectionsOnly || groups.every((g) => options.collapsed.has(g.id));
+  const summaryCols =
+    groups.length <= 1 ? 1 : groups.length <= 6 ? 2 : groups.length <= 12 ? 3 : 4;
+  const gapX = allCollapsed ? CLUSTER_SECTION_GAP_X : CLUSTER_FRAME_GAP;
+  const gapY = allCollapsed ? CLUSTER_SECTION_GAP_Y : CLUSTER_FRAME_GAP;
+  const maxRowWidth = allCollapsed
+    ? PADDING * 2 + summaryCols * SECTION_SUMMARY_W + (summaryCols - 1) * gapX
+    : Math.max(1560, nw * 6 + 380);
+  const frames: ClusterSectionFrame[] = [];
+  const placedById = new Map<string, LayoutNode>();
+  const hiddenNodeIds = new Set<string>();
+  let cursorX = PADDING;
+  let cursorY = PADDING + (allCollapsed ? 28 : 12);
+  let rowHeight = 0;
+  let maxRight = 0;
+  let maxBottom = 0;
+  let colOffset = 0;
+
+  for (const group of groups) {
+    const collapsed = options.sectionsOnly || options.collapsed.has(group.id);
+    const count = group.nodes.length;
+    const cols = collapsed ? 1 : Math.min(4, Math.max(1, Math.ceil(Math.sqrt(count))));
+    const rows = collapsed ? 1 : Math.ceil(count / cols);
+    const width = collapsed
+      ? SECTION_SUMMARY_W
+      : CLUSTER_FRAME_PAD * 2 + cols * nw + (cols - 1) * CLUSTER_GAP_X;
+    const height = collapsed
+      ? SECTION_SUMMARY_H
+      : CLUSTER_FRAME_HEAD + CLUSTER_FRAME_PAD * 2 + rows * nh + (rows - 1) * CLUSTER_GAP_Y;
+
+    if (cursorX > PADDING && cursorX + width > maxRowWidth) {
+      cursorX = PADDING;
+      cursorY += rowHeight + gapY;
+      rowHeight = 0;
+    }
+
+    const frame: ClusterSectionFrame = {
+      id: group.id,
+      area: group.area,
+      color: colorOf(group.area),
+      x: cursorX,
+      y: cursorY,
+      width,
+      height,
+      collapsed,
+      screenIds: group.nodes.map((n) => n.id),
+    };
+    frames.push(frame);
+
+    group.nodes.forEach((orig, idx) => {
+      if (collapsed) {
+        hiddenNodeIds.add(orig.id);
+        placedById.set(orig.id, {
+          id: orig.id,
+          x: frame.x,
+          y: frame.y,
+          column: colOffset + 1,
+          row: idx,
+        });
+      } else {
+        const c = idx % cols;
+        const r = Math.floor(idx / cols);
+        placedById.set(orig.id, {
+          id: orig.id,
+          x: frame.x + CLUSTER_FRAME_PAD + c * (nw + CLUSTER_GAP_X),
+          y: frame.y + CLUSTER_FRAME_HEAD + CLUSTER_FRAME_PAD + r * (nh + CLUSTER_GAP_Y),
+          column: colOffset + c + 1,
+          row: r,
+        });
+      }
+    });
+
+    colOffset += cols;
+    cursorX += width + gapX;
+    rowHeight = Math.max(rowHeight, height);
+    maxRight = Math.max(maxRight, frame.x + frame.width);
+    maxBottom = Math.max(maxBottom, frame.y + frame.height);
+  }
+
+  // Preserve original node iteration order for keyboard Home/End/ArrowLeft/ArrowRight
+  const nodes = baseLayout.nodes.map((n) => placedById.get(n.id)!);
+  const frameById = new Map(frames.map((f) => [f.id, f]));
+  const edges: LayoutEdge[] = [];
+  const bundleCounts = new Map<string, { from: string; to: string; count: number }>();
+
+  for (const origEdge of baseLayout.edges) {
+    const secA = sectionOf.get(origEdge.from);
+    const secB = sectionOf.get(origEdge.to);
+    const hideA = hiddenNodeIds.has(origEdge.from);
+    const hideB = hiddenNodeIds.has(origEdge.to);
+
+    if (hideA || hideB) {
+      if (secA && secB && secA !== secB) {
+        const bid = `${secA}->${secB}`;
+        const prev = bundleCounts.get(bid);
+        bundleCounts.set(bid, { from: secA, to: secB, count: (prev?.count ?? 0) + 1 });
+      }
+      continue;
+    }
+
+    const fromNode = placedById.get(origEdge.from);
+    const toNode = placedById.get(origEdge.to);
+    if (!fromNode || !toNode) continue;
+    const routed = bezierBetweenBoxes(
+      { x: fromNode.x, y: fromNode.y, width: nw, height: nh },
+      { x: toNode.x, y: toNode.y, width: nw, height: nh },
+    );
+    edges.push({
+      from: origEdge.from,
+      to: origEdge.to,
+      tree: origEdge.tree,
+      dashed: origEdge.dashed,
+      dotted: origEdge.dotted,
+      path: routed.path,
+      label: { x: routed.mid.x, y: routed.mid.y, text: origEdge.label.text },
+    });
+  }
+
+  const bundles: SectionBundleEdge[] = [];
+  const placedMids: Array<{ x: number; y: number }> = [];
+  for (const [id, item] of bundleCounts) {
+    const fa = frameById.get(item.from);
+    const fb = frameById.get(item.to);
+    if (!fa || !fb) continue;
+    const hasReverse = bundleCounts.has(`${item.to}->${item.from}`);
+    const laneOffset = hasReverse ? (item.from < item.to ? -15 : 15) : 0;
+    const routed = routeBundleBetweenFrames(fa, fb, frames, laneOffset);
+    let mx = routed.mid.x;
+    let my = routed.mid.y;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const hitFrame = frames.find((fr) => pointHitsFrame({ x: mx, y: my }, fr, 38, 15));
+      const hitChip = placedMids.find((m) => Math.abs(m.x - mx) < 68 && Math.abs(m.y - my) < 23);
+      if (!hitFrame && !hitChip) break;
+      if (hitFrame) {
+        const above = hitFrame.y - 20;
+        const below = hitFrame.y + hitFrame.height + 20;
+        my = my <= hitFrame.y + hitFrame.height / 2 && above >= 16 ? above : below;
+      } else if (hitChip) {
+        my = my < hitChip.y ? hitChip.y - 24 : hitChip.y + 24;
+      }
+    }
+    const finalMid = { x: Math.round(mx * 10) / 10, y: Math.round(my * 10) / 10 };
+    placedMids.push(finalMid);
+    maxRight = Math.max(maxRight, routed.maxX, finalMid.x + 44);
+    maxBottom = Math.max(maxBottom, routed.maxY, finalMid.y + 22);
+    bundles.push({
+      id,
+      fromSectionId: item.from,
+      toSectionId: item.to,
+      count: item.count,
+      path: routed.path,
+      mid: finalMid,
+      fromPort: routed.fromPort,
+      toPort: routed.toPort,
+    });
+  }
+
+  return {
+    layout: {
+      width: Math.max(maxRight + PADDING, allCollapsed ? SECTION_SUMMARY_W + PADDING * 2 : nw + PADDING * 2),
+      height: Math.max(maxBottom + PADDING, allCollapsed ? SECTION_SUMMARY_H + PADDING * 2 : nh + PADDING * 2),
+      nodeWidth: nw,
+      nodeHeight: nh,
+      nodes,
+      edges,
+      start: null,
+      unreached: [],
+    },
+    frames,
+    bundles,
+    sectionOf,
+    hiddenNodeIds,
+  };
+}
