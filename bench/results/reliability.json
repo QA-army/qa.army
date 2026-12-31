@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-12-25T08:28:29.321Z",
+  "summary": null,
+  "retrospective": {
+    "schema": "qa.reliability-retrospective.v1",
+    "source": {
+      "recordedAt": "2026-12-19T04:31:59.138Z",
+      "model": {
+        "provider": "openai",
+        "id": "gpt-6.3-astra",
+        "effort": "high"
+      },
+      "upstream": {
+        "repo": "https://github.com/e2e-inc/e2e-bench",
+        "commit": "e12f20bca512506fd98b00b8850e8e799e36f174",
+        "track": "dashboard"
+      }
+    },
+    "repeats": 3,
+    "cells": {
+      "total": 30,
+      "complete": 30,
+      "allCorrect": 23,
+      "mixed": 3,
+      "alwaysWrong": 4
+    },
+    "passAt1": {
+      "value": 0.8333,
+      "ci95": [
+        0.7431,
+        0.8963
+      ]
+    },
+    "passHatK": {
+      "value": 0.7667,
+      "ci95": [
+        0.5907,
+        0.8821
+      ]
+    },
+    "passHatCurve": [
+      {
+        "j": 1,
+        "value": 0.8333
+      },
+      {
+        "j": 2,
+        "value": 0.8
+      },
+      {
+        "j": 3,
+        "value": 0.7667
+      }
+    ],
+    "mixedResultRate": {
+      "value": 0.1,
+      "ci95": [
+        0.0346,
+        0.2562
+      ]
+    },
+    "mixedCells": [
+      "pipeline-stage:buggy 2/3",
+      "widget-order:clean 2/3",
+      "widget-order:decoy 2/3"
+    ],
+    "perAttempt": {
+      "costUsd": null,
+      "timeSec": 36,
+      "tokens": 179431,
+      "reasoningTokens": 15,
+      "cachedTokens": 177549,
+      "steps": 9
+    }
+  }
+}
