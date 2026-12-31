@@ -284,7 +284,7 @@ Choose [QA.army Cloud](https://www.qa.army/) as your managed verification layer 
 
 | Area | QA.army Cloud | QA.army Open-source (self-hosted) |
 |---|---|---|
-| **Cost** | **Free** (`10` saved Tests + `100` Cloud Runs/mo renewing monthly, no credit card) · **Hobby** `$39/mo` (`150` Runs/mo) · **Startup** `$149/mo` (`750` Runs/mo) · **Boost** `$499/mo` (`3,000` Runs/mo) | Free forever (`AGPL-3.0-only` root, `MIT` workspace packages per `NOTICE`); you pay only for your own infra |
+| **Cost** | **Free** (`10` saved Tests + `100` Cloud Runs/mo renewing monthly, no credit card) · **Hobby** `$39/mo` (`150` Runs/mo) · **Startup** `$249/mo` (`750` Runs/mo; launch offer `$149/mo` for the first 20 teams) · **Boost** `$499/mo` (`3,000` Runs/mo) | Free forever (`AGPL-3.0-only` root, `MIT` workspace packages per `NOTICE`); you pay only for your own infra |
 | **Setup time** | Sign up at [app.qa.army](https://app.qa.army), connect a repo or preview URL, and run in minutes | Deploy via Docker Compose on macOS or Linux (`arm64` / `amd64`) with Postgres & Temporal |
 | **Hosting & data** | Managed AWS `us-west-2` infrastructure | Runs on your own laptop, CI runner, or private server; data never leaves your environment |
 | **Saved Tests & team seats** | Unlimited seats (`$0` seat tax); `10` saved Tests on Free, unlimited on Hobby / Startup / Boost | Unlimited saved Tests and unlimited local usage |
