@@ -36,6 +36,7 @@ import {
   type StepSubstepFacts,
   type StepSubstepSource,
 } from '../session-handle.ts';
+import { MAIL_SOCKET_ENV, MAIL_WAIT_MS, type MailSocket, serveSignupMail, waitsForMail } from '../signup-mail.ts';
 import { webViewportEnv } from '../web-viewport.ts';
 import { resolveE2eCommand } from './command.ts';
 import type { E2eCachePort, TestUser } from './device-engine.ts';
@@ -196,6 +197,8 @@ export interface E2eStepRunnerOptions {
   /** Optional host live-page accessor (e.g. `(id) => sessionManager.getLivePage(id)`) used to preserve URL/scroll/sessionStorage across per-step `e2e` slices. */
   readonly getLivePage?: (sessionId: string) => Page | null;
   readonly recordFallbackFrame?: (sessionId: string, pngBytes: Buffer) => void;
+  /** Values the Run was given after its session opened (a code or link from its inbox), to keep out of the session's own records. */
+  readonly addSecrets?: (sessionId: string, values: readonly string[]) => void;
   readonly now?: () => number;
   /** Optional `.e2e/cache/` bundle store (S3-backed in Cloud, local file store in OSS) for 0-LLM deterministic replay. */
   readonly e2eCache?: E2eCachePort;
@@ -516,6 +519,9 @@ interface PersistentE2eSession {
   readonly exited: Promise<number | null>;
   readonly cache?: PersistentE2eSessionCache;
   readonly strictReplay: boolean;
+  readonly mail?: MailSocket;
+  /** Adds what the inbox gave out to the step that is running. */
+  onMail: (() => void) | null;
   exitCode: number | null | undefined;
   hasFailure: boolean;
   ready: boolean;
@@ -645,6 +651,7 @@ export class E2eStepRunner implements StepRunnerPort {
         await rm(entry.cache.dir, { recursive: true, force: true }).catch(() => {});
       }
     }
+    await entry.mail?.close().catch(() => {});
     await rm(entry.sessionDir, { recursive: true, force: true }).catch(() => {});
     await rm(entry.socketPath, { force: true }).catch(() => {});
   }
@@ -665,11 +672,13 @@ export class E2eStepRunner implements StepRunnerPort {
     /** The session's steps each have their own short limit (an exploration). */
     readonly shortSteps: boolean;
     readonly onLine: (line: string) => void;
+    readonly onMail: () => void;
     readonly scrub: (text: string | undefined) => string | undefined;
   }): Promise<PersistentE2eSession> {
     const existing = this.#sessions.get(params.session.sessionId);
     if (existing && existing.exitCode === undefined && existing.ready && existing.socket && !existing.socket.destroyed) {
       existing.onLine = params.onLine;
+      existing.onMail = params.onMail;
       existing.scrub = params.scrub;
       return existing;
     }
@@ -726,6 +735,18 @@ export class E2eStepRunner implements StepRunnerPort {
     };
     await writeFile(planFile, JSON.stringify(planDoc, null, 2), 'utf8');
 
+    const inbox = params.user?.inbox;
+    const mail = inbox
+      ? await serveSignupMail(inbox, {
+          siteUrl: params.job.targetUrl ?? params.session.targetOrigin,
+          onValue: () => {
+            this.#o.addSecrets?.(params.session.sessionId, inbox.values);
+            entry.onMail?.();
+          },
+          onWait: () => entry.onLine?.('waiting for the sign-up email'),
+        })
+      : undefined;
+
     const scrubEnvFn = this.#o.scrubEnv ?? defaultScrubEnv;
     const baseEnv = withModelTier(scrubEnvFn({ ...process.env, ...this.#o.env }), params.job.teamId, {
       ...(params.job.modelTier ? { explicitTier: params.job.modelTier } : {}),
@@ -777,6 +798,7 @@ export class E2eStepRunner implements StepRunnerPort {
               QAARMY_USER_PASSWORD: params.user.password,
               [SIGN_IN_ORIGINS_ENV]: JSON.stringify(params.user.origins ?? []),
               ...(params.user.otp ? { QAARMY_USER_OTP: params.user.otp } : {}),
+              ...(mail ? { [MAIL_SOCKET_ENV]: mail.path } : {}),
             }
           : {}),
         E2E_TELEMETRY_DISABLED: '1',
@@ -816,6 +838,7 @@ export class E2eStepRunner implements StepRunnerPort {
         onLine: handleLine,
       });
     } catch (err) {
+      await mail?.close().catch(() => {});
       if (cache) await rm(cache.dir, { recursive: true, force: true }).catch(() => {});
       await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
       await rm(socketPath, { force: true }).catch(() => {});
@@ -850,6 +873,8 @@ export class E2eStepRunner implements StepRunnerPort {
       ),
       ...(cache ? { cache } : {}),
       strictReplay: Boolean(params.job.strictReplay),
+      ...(mail ? { mail } : {}),
+      onMail: params.onMail,
       exitCode: undefined,
       hasFailure: false,
       ready: false,
@@ -997,13 +1022,16 @@ export class E2eStepRunner implements StepRunnerPort {
       logDir: params.logDir,
       shortSteps: context.timeoutMs !== undefined,
       onLine,
+      onMail: () => secrets.push(...(params.user?.inbox?.values ?? []).filter((value) => !secrets.includes(value))),
       scrub,
     });
 
     const reqId = `req-${++entry.reqSeq}`;
     const limitMs = context.timeoutMs;
+    // The wait for the mail is not the step's own time.
+    const mailMs = params.user?.inbox && waitsForMail(step) ? MAIL_WAIT_MS : 0;
     const timeoutMs = Math.min(
-      this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+      (this.#o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS) + mailMs,
       limitMs ? limitMs + (entry.reqSeq === 1 ? FIRST_OPEN_GRACE_MS : STEP_LIMIT_GRACE_MS) : Infinity,
     );
     const response = await new Promise<StepServerResponse>((res, rej) => {
@@ -1075,7 +1103,9 @@ export class E2eStepRunner implements StepRunnerPort {
       }
     }
 
-    const observedUrl = (response.observedUrl ?? (typeof livePage?.url === 'function' ? livePage.url() : undefined)) || undefined;
+    const seenUrl = (response.observedUrl ?? (typeof livePage?.url === 'function' ? livePage.url() : undefined)) || undefined;
+    // After a sign-up's link the address can carry its token, or a new one, so only the page is kept.
+    const observedUrl = params.user?.inbox ? scrub(seenUrl?.replace(/[?#].*$/, '')) : seenUrl;
     let status: StepAttemptStatus = 'PASSED';
     let failureCode: StepAttemptFailureCode | undefined;
     let reason: string | undefined;
@@ -1222,6 +1252,7 @@ export class E2eStepRunner implements StepRunnerPort {
       user?.password,
       user?.otp,
       user?.email,
+      ...(user?.inbox?.values ?? []),
       job.disposableInbox?.address,
       resolved.vercelBypassSecret,
       resolved.cdpEndpoint,

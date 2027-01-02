@@ -123,10 +123,12 @@ export const STEP_RUNNER_ACTIVITY_TIMEOUTS = {
   heartbeatTimeout: '45 seconds',
 } as const;
 
-function stepRunnerProxy(taskQueue: string) {
+function stepRunnerProxy(taskQueue: string, step?: TestStep) {
   return proxyActivities<Pick<RunActivities, 'runStepActivity'>>({
     taskQueue,
     ...STEP_RUNNER_ACTIVITY_TIMEOUTS,
+    // These may first wait a minute for the sign-up's email (runs/signup-mail.ts).
+    ...(['verify_otp', 'verify_link'].includes(String(step?.type)) ? { startToCloseTimeout: '215 seconds' } : {}),
     retry: { maximumAttempts: 1 },
   });
 }
@@ -729,7 +731,7 @@ async function runWebStepsOnSession(
           runner: initialRunner,
           userRef,
         };
-        const attempt1 = await stepRunnerProxy(runnerQueueFor(initialRunner)).runStepActivity(stepInput1);
+        const attempt1 = await stepRunnerProxy(runnerQueueFor(initialRunner), planned.step).runStepActivity(stepInput1);
         allAttemptSummaries.push(attempt1);
 
         if (attempt1.status === 'PASSED' || attempt1.status === 'SKIPPED') {

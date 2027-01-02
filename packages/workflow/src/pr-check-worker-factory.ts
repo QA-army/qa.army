@@ -92,12 +92,19 @@ import {
   type StepCombinationActivities,
 } from './temporal/step-combination.ts';
 import type { TestGenerationActivities } from './temporal/test-generation.ts';
+import { withSignupUsers } from './qa-army/signup-users.ts';
+import type { SignupMailbox } from './runs/signup-mail.ts';
 
 export const WORKFLOWS_PATH = fileURLToPath(new URL('./temporal/workflows.ts', import.meta.url));
 export const WEB_PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../e2e/web');
 
 /** A Test Account pool the engine can also ask for the leased account's credentials (in-process only). */
-export type PrCheckUserPool = UserPool & { credentials(ref: string): TestUser | undefined | Promise<TestUser | undefined>; describe?(): string };
+export type PrCheckUserPool = UserPool & {
+  credentials(ref: string): TestUser | undefined | Promise<TestUser | undefined>;
+  /** The credentials for a new attempt, where they are not the same for all of them (qa-army/signup-users.ts). */
+  startAttempt?(ref: string): Promise<TestUser | undefined>;
+  describe?(): string;
+};
 
 /** Configuration for Wave 1–3 step-level execution & turn-level discovery wiring. */
 export interface StepLevelExecutionConfig {
@@ -112,6 +119,8 @@ export interface PrCheckWorkerPorts extends PrCheckPorts {
   evidence: EvidenceStore;
   /** null: no pool, the Web lane runs signed out and a login step is refused. */
   users: PrCheckUserPool | null;
+  /** Inboxes for Runs that sign up as a new user. Without one, a sign-up step is given no address, and no email is read. */
+  signupMailbox?: SignupMailbox;
   /** Optional origin-scoped preview bypass header resolver for protected Vercel previews. */
   resolvePreviewHeaders?: PreviewHeaderResolver;
   /**
@@ -766,7 +775,8 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
   const ports: Partial<PrCheckWorkerPorts> = options.hosted ? options.ports : { ...localPorts(options.env, log), ...options.ports };
   const store = ports.store!;
   const evidence = ports.evidence!;
-  const users = ports.users ?? null;
+  const pool = ports.users ?? null;
+  const users = ports.signupMailbox ? withSignupUsers(pool, ports.signupMailbox) : pool;
 
   const role: PrCheckWorkerRole = options.workerRole ?? 'all';
   const workDir = resolve(options.workDir);
@@ -911,18 +921,20 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
     });
     const e2eCache = ports.e2eCache ?? (!options.hosted ? createFileE2eCachePort(join(workDir, 'e2e-cache-bundles')) : undefined);
     const resolveUser = users ? (ref: string) => users.credentials(ref) : undefined;
+    const startAttempt = users ? async (ref: string) => await (users.startAttempt ? users.startAttempt(ref) : users.credentials(ref)) : undefined;
     const engine = new E2eDeviceEngine({
       e2eRoot,
       farm,
       build: async () => previewBuild({ targetUrl: null }),
       // The reference real lane's wiring when there is a pool; signed-out Web plain-language jobs skip user lease.
-      ...(users
+      ...(startAttempt
         ? {
-            user: (ref: string) => users.credentials(ref),
+            user: startAttempt,
             needsUser: (job) =>
-              Boolean(job.e2e) ||
-              [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login') ||
-              (job.stepHandoff?.authContinuation?.authPrefixSteps ?? []).some((s) => s.type === 'login'),
+              pool !== null &&
+              (Boolean(job.e2e) ||
+                [...(job.setup ?? []), ...(job.steps ?? [])].some((s) => !s.disabled && s.type === 'login') ||
+                (job.stepHandoff?.authContinuation?.authPrefixSteps ?? []).some((s) => s.type === 'login')),
           }
         : { user: () => undefined, needsUser: false }),
       evidence,
@@ -939,7 +951,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
       workDir,
       backend: 'PR preview',
       env: options.env,
-      ...(users
+      ...(pool && users
         ? {
             user: (ref: string) => users.credentials(ref),
             needsUser: (job) =>
@@ -1007,6 +1019,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           spawn: pgidRecordingSpawn(spawnRunner),
           persistentServer: true,
           recordFallbackFrame: (id, png) => activeSessionManager.recordFallbackFrame(id, png),
+          addSecrets: (id, values) => activeSessionManager.addSecrets(id, values),
         });
       midsceneStepRunner =
         options.stepRunners?.midscene ??
@@ -1039,7 +1052,7 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
           }
           try {
             ctx.heartbeat(`opening local Chromium session (${stickyQueue})`);
-            const user = input.userRef && resolveUser ? await resolveUser(input.userRef) : undefined;
+            const user = input.userRef && startAttempt ? await startAttempt(input.userRef) : undefined;
             const guard = allowRunAddress ? await startRunAddressGuard(input.runId, allowRunAddress) : undefined;
             try {
               const session = await activeSessionManager.openSession({

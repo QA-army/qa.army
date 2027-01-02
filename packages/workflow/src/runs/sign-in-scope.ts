@@ -82,11 +82,15 @@ export function mayUseSignIn(origin: string, { own, listed }: SignInSites): bool
 
 export class SignInSiteError extends Error {
   readonly code = 'POLICY_DENIED';
-  constructor(site: string | null) {
-    super(site
+  readonly site: string | null;
+  constructor(site: string | null, newUser = false) {
+    super(site && newUser
+      ? `Sign-up goes on at ${site}, which is not the site under test, so the new test user's details were not entered there.`
+      : site
       ? `The saved sign-in was not entered on ${site}, because that site is not one of the Test Account's login sites. If people sign in there, add ${site} to the Test Account's login sites and run the Test again.`
       : 'The saved sign-in was not entered, because the page has no web address to check against the Test Account.');
     this.name = 'SignInSiteError';
+    this.site = site;
   }
 }
 

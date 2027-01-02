@@ -44,7 +44,8 @@ import { endWhereTheSiteLeads, usesOnlyAControl } from '../../lib/click-only.ts'
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import { writeSettledCheck } from '../../lib/judged.ts';
-import { assertSignInEntered, stopAtRefusal } from '../../lib/sign-in-scope.ts';
+import { assertSignInEntered, mailedCodeSecret, stopAtRefusal } from '../../lib/sign-in-scope.ts';
+import { fromMail, hasOwnInbox, openMailedLink, SIGN_UP_LIMITS, signUp } from '../../lib/sign-up.ts';
 import { type DecidedOn, earlyLook, isAnswer, livePage, pageSays, pictureNow, ScreenTrail, secondLook } from '../../lib/second-look.ts';
 import { WaitGate } from '../../lib/wait-gate.ts';
 import {
@@ -425,7 +426,12 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
       }
       const email = process.env.QAARMY_USER_EMAIL;
       const password = process.env.QAARMY_USER_PASSWORD;
-      if (email && password) {
+      if (email && password && hasOwnInbox()) {
+        await signUp((hooks) => agent.act(`${step.title} using email {email} and password {password}.${SIGN_UP_LIMITS}`, {
+          params: { email, password: secrets.get('qaarmy-user-password') },
+          ...hooks,
+        }));
+      } else if (email && password) {
         await agent.act(`${step.title} using email {email} and password {password}.`, {
           params: { email, password: secrets.get('qaarmy-user-password') },
           ...stopAtRefusal,
@@ -436,14 +442,19 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
       return;
     }
     case 'verify_otp': {
-      if (step.selector) {
+      if (step.selector && !hasOwnInbox()) {
         await browser.locator(step.selector).tap();
         return;
+      }
+      if (hasOwnInbox()) {
+        process.env.QAARMY_USER_OTP = await fromMail('code');
+        await mailedCodeSecret();
       }
       const otp = process.env.QAARMY_USER_OTP;
       if (otp) {
         await agent.act(`${step.title} using passcode {otp}.`, {
-          params: { otp: secrets.get('qaarmy-user-otp') },
+          // e2e keeps no value under 6 characters as a secret. A shorter code is good for this one throwaway user.
+          params: { otp: hasOwnInbox() && otp.length < 6 ? otp : secrets.get('qaarmy-user-otp') },
           ...stopAtRefusal,
         });
       } else {
@@ -452,11 +463,12 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
       return;
     }
     case 'verify_link': {
-      if (step.selector) {
+      if (step.selector && !hasOwnInbox()) {
         await browser.locator(step.selector).tap();
         return;
       }
-      await agent.act(step.title);
+      if (hasOwnInbox()) await openMailedLink(await fromMail('link'));
+      else await agent.act(step.title);
       return;
     }
     case 'files': {

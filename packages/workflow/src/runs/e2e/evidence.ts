@@ -95,7 +95,7 @@ function evidenceName(name: string): string {
  *
  * `stepsKept` is the files keepE2eEvidence already kept for the attempt's steps (absolute paths): with
  * it, those, report.json, trace.md and ai-trace.json (which keepE2eEvidence keeps too) are not put again.
- * `secrets` are scrubbed from the model trace.
+ * `secrets` are scrubbed from every text file.
  */
 export async function keepAttemptFiles(evidence: EvidenceStore, job: RunJob, outDir: string, stepsKept?: ReadonlySet<string>, secrets?: readonly (string | undefined)[]): Promise<string[]> {
   const kept: string[] = [];
@@ -103,7 +103,7 @@ export async function keepAttemptFiles(evidence: EvidenceStore, job: RunJob, out
     if (stepsKept?.has(path)) return;
     const bytes = await readFile(path).catch(() => null);
     if (!bytes) return;
-    await evidence.put(job.teamId, job.runId, name, bytes, { mediaType });
+    await evidence.put(job.teamId, job.runId, name, mediaType === 'text/plain' ? scrubbedFile(bytes, secrets ?? []) : bytes, { mediaType });
     kept.push(name);
   };
   if (!stepsKept) {
@@ -131,6 +131,11 @@ export async function keepAttemptFiles(evidence: EvidenceStore, job: RunJob, out
   if (!stepsKept && (await keepDebuggerNdjson(evidence, job, CONSOLE_NDJSON_FILE, join(outDir, CONSOLE_NDJSON_FILE), secrets ?? []))) kept.push(CONSOLE_NDJSON_FILE);
   if (!stepsKept && (await keepDebuggerNdjson(evidence, job, NETWORK_NDJSON_FILE, join(outDir, NETWORK_NDJSON_FILE), secrets ?? []))) kept.push(NETWORK_NDJSON_FILE);
   return kept;
+}
+
+/** A text file e2e wrote, without the test user's values: what was typed is quoted in its trace and its screens. */
+function scrubbedFile(bytes: Uint8Array, secrets: readonly (string | undefined)[]): Uint8Array {
+  return new TextEncoder().encode(scrubText(new TextDecoder().decode(bytes), scrubPatternsFor(secrets)));
 }
 
 function scrubPatternsFor(secrets: readonly (string | undefined)[]): RegExp[] {
@@ -477,7 +482,7 @@ export async function keepE2eEvidence(evidence: EvidenceStore, job: RunJob, a: A
     const logs = a.attemptLogs ?? [];
     for (const path of [...logs, ...(await traceFiles(a.reportDir))]) {
       const bytes = await readFile(join(a.reportDir, path)).catch(() => null);
-      if (bytes) await put(basename(path), bytes, 'text/plain');
+      if (bytes) await put(basename(path), scrubbedFile(bytes, a.secrets ?? []), 'text/plain');
     }
     if (a.reportFile) {
       const rawReport = await readBoundedText(a.reportFile).catch(() => null);
