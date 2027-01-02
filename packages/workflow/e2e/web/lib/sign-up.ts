@@ -37,9 +37,12 @@ const WALLS = {
   address: 'The site does not accept the test email address, so a new test user could not be made.',
 } as const;
 
-const STOPPED = new RegExp(`SIGN-UP STOPPED: (${Object.keys(WALLS).join('|')})`, 'i');
+const STOPPED = new RegExp(`SIGN-UP STOPPED:\\s*(${Object.keys(WALLS).join('|')})?`, 'i');
+/** The agent stopped by itself without one of the words above. Its own account of the page is no verdict about the site. */
+const STOPPED_OTHERWISE = 'Sign-up stopped before a new test user was made, for a reason QA.army could not name. This says nothing about the site.';
 
-export const SIGN_UP_LIMITS = ' Never touch a CAPTCHA or any other check for robots, never enter a phone number or payment details, and never sign up through another company such as Google. '
+export const SIGN_UP_LIMITS = ' A site that asks for a code or a link it sent by email has accepted the sign-up: this step is then complete and passed. Leave that code or link alone, because a later step handles it. '
+  + 'Never touch a CAPTCHA or any other check for robots, never enter a phone number or payment details, and never sign up through another company such as Google. '
   + 'Leave optional fields of that kind empty. If sign-up cannot go on without one of them, or the site refuses the email address itself, do nothing more: complete the step as failed, '
   + 'with a summary that starts with "SIGN-UP STOPPED: " and one of these words: captcha, phone, payment, provider, address.';
 
@@ -72,8 +75,9 @@ export async function signUp(act: (hooks: { onBeforeAction: () => Promise<void> 
       },
     });
   } catch (err) {
-    const wall = captcha ? 'captcha' : STOPPED.exec((err as Error).message ?? '')?.[1]?.toLowerCase();
-    throw wall ? undecided(WALLS[wall as keyof typeof WALLS]) : err;
+    const stopped = captcha ? ['', 'captcha'] : STOPPED.exec((err as Error).message ?? '');
+    if (!stopped) throw err;
+    throw undecided(WALLS[stopped[1]?.toLowerCase() as keyof typeof WALLS] ?? STOPPED_OTHERWISE);
   }
 }
 
