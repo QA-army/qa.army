@@ -40,6 +40,7 @@ import { ConfigurationError } from '@e2e-dev/core/engine';
 import { classifyStepComplexity, navigationTarget, parseRelativeNavigationStep, type PlainStep, readPlan, secondLookModel, SETUP_FAILED_FILE, visionFor } from '../../lib/agent.ts';
 import { isFieldCheck, readFields } from '../../lib/field-values.ts';
 import { readLinkParams } from '../../lib/link-targets.ts';
+import { endWhereTheSiteLeads, usesOnlyAControl } from '../../lib/click-only.ts';
 import { attachLiveFrameCapture, getActiveWebSurface } from '../../lib/live-frame-capture.ts';
 import { createE2ePerfMemorySensor, NOOP_STEP_SENSOR } from '../../lib/perf-memory-sensor.ts';
 import { writeSettledCheck } from '../../lib/judged.ts';
@@ -379,10 +380,17 @@ async function doStep(step: PlainStep, { app, agent, browser }: Pick<Fixtures, '
         await browser.locator(step.selector).tap();
         return;
       }
-      await agent.act(step.title, {
-        ...(classifyStepComplexity(step) === 'simple' ? { agent: 'fast' } : {}),
-        ...(timeoutMs ? { timeout: timeoutMs } : {}),
-      });
+      const clickOnly = usesOnlyAControl(step.title) ? endWhereTheSiteLeads(() => resolveCurrentPageUrl(browser)) : undefined;
+      try {
+        await agent.act(step.title, {
+          ...(classifyStepComplexity(step) === 'simple' ? { agent: 'fast' } : {}),
+          ...(timeoutMs ? { timeout: timeoutMs } : {}),
+          ...clickOnly?.options,
+        });
+      } catch (error) {
+        const broken = clickOnly?.broken();
+        throw broken ? new Error(broken) : error;
+      }
       return;
     }
     case 'assert':
