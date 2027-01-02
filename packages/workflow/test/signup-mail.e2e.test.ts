@@ -88,7 +88,7 @@ test('a Run signs up with an inbox of its own', { timeout: 900_000 }, async (t) 
     }
     const captcha = url.pathname === '/captcha' ? '<iframe title="reCAPTCHA" src="/recaptcha/api2/anchor" width="304" height="78"></iframe>' : '';
     if (url.pathname.startsWith('/recaptcha/')) return html('<label><input type="checkbox"> I am not a robot</label>');
-    html(`<h1>Join</h1><form method="post" action="/join"><input type="hidden" name="mode" value="${url.pathname.slice(1)}">
+    html(`<h1>${url.pathname === '/odd' ? 'Join by invitation' : 'Join'}</h1><form method="post" action="/join"><input type="hidden" name="mode" value="${url.pathname.slice(1)}">
       <label>Email <input name="email" type="email"></label><label>Password <input name="password" type="password"></label>${captcha}<button>Sign up</button></form>`);
   });
   origin = await listen(site);
@@ -116,7 +116,8 @@ test('a Run signs up with an inbox of its own', { timeout: 900_000 }, async (t) 
       else if (!done.includes('tap')) [name, input] = ['tap', { target: ref('button "Verify"') }];
     } else if (text.includes('using email')) {
       const email = /[\w.-]+@inbox\.test/.exec(text)?.[0];
-      if (!done.includes('type')) [name, input] = ['type', { target: ref('textbox "Email"'), value: email }];
+      if (shown.includes('Join by invitation')) [name, input] = ['complete_step', { status: 'failed', summary: 'SIGN-UP STOPPED: The form asks for an invitation.' }];
+      else if (!done.includes('type')) [name, input] = ['type', { target: ref('textbox "Email"'), value: email }];
       else if (!done.includes('type_secret')) [name, input] = ['type_secret', { target: ref('textbox "Password"'), name: 'qaarmy-user-password' }];
       else if (!done.includes('tap')) [name, input] = ['tap', { target: ref('button "Sign up"') }];
     }
@@ -242,6 +243,12 @@ test('a Run signs up with an inbox of its own', { timeout: 900_000 }, async (t) 
         noVerdict(r);
         assert.match(r.why, /asks for a CAPTCHA/);
         assert.equal(r.account, undefined, 'nothing was sent');
+        keptNothing(r);
+      });
+      await t.test(`${engine}: a stop the agent words in its own way is no verdict`, async () => {
+        const r = await run('/odd', [SIGN_UP, CODE, WELCOME]);
+        noVerdict(r);
+        assert.match(r.why, /could not name/);
         keptNothing(r);
       });
       if (engine === 'step by step') {
