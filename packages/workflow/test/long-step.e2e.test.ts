@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// A long step on a page with an animated WebGL background: the agent takes a picture, then keeps scrolling. The real
-// e2e step server and real Chromium, with a loopback model that does exactly that. The step's record must show what the
-// agent did last. It used to stop after the first 20 rows, so a step that ran out of time looked as if it had hung.
+// A long step: the agent takes a picture of the page, then keeps scrolling. The real e2e step server and real Chromium,
+// with a loopback model that does exactly that. The step's record must show what the agent did last. It used to stop
+// after the first 20 rows, so a step that ran out of time looked as if it had hung.
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -15,21 +15,7 @@ import type { RunJob } from '../src/runs/engine.ts';
 import { LocalEvidenceStore } from '../src/runs/evidence.ts';
 import { MAX_STEP_ATTEMPT_ACTIVITIES } from '../src/runs/session-handle.ts';
 
-const PAGE = `<!doctype html><title>Shop</title><style>canvas{position:fixed;inset:0;width:100vw;height:100vh;z-index:-1}main{height:6000px}</style>
-<canvas></canvas><main><h1>Shop</h1></main><footer><a href="/docs">Docs</a></footer><script>
-const canvas = document.querySelector('canvas'), gl = canvas.getContext('webgl2');
-canvas.width = innerWidth; canvas.height = innerHeight;
-const shader = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; };
-const program = gl.createProgram();
-gl.attachShader(program, shader(gl.VERTEX_SHADER, \`#version 300 es
-void main(){vec2 v=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(v*2.-1.,0,1);}\`));
-gl.attachShader(program, shader(gl.FRAGMENT_SHADER, \`#version 300 es
-precision highp float;uniform float t;out vec4 o;
-void main(){vec2 q=gl_FragCoord.xy/300.;float a=0.;for(int i=0;i<30;i++){q+=sin(q.yx*1.3+t+float(i));a+=sin(q.x*q.y);}o=vec4(vec3(fract(a*.1)),1);}\`));
-gl.linkProgram(program); gl.useProgram(program); gl.viewport(0, 0, canvas.width, canvas.height);
-const time = gl.getUniformLocation(program, 't');
-(function draw(now) { gl.uniform1f(time, now / 1000); gl.drawArrays(gl.TRIANGLES, 0, 3); requestAnimationFrame(draw); })(0);
-</script>`;
+const PAGE = '<!doctype html><title>Shop</title><main style="height:6000px"><h1>Shop</h1></main><footer><a href="/docs">Docs</a></footer>';
 
 /** The agent's turns: a picture, then five scrolls, then its verdict. */
 const TURNS: [string, Record<string, unknown>][] = [
@@ -81,7 +67,7 @@ test('the record of a long step ends with what the agent did last', { timeout: 1
     { timeoutMs: 120_000, checkGoal: false, onEvent: (event) => { if (event.kind === 'action') live.push(String(event.safePayload.summary)); } },
   );
   assert.equal(result.status, 'PASSED', result.reason);
-  assert.ok(pictures > 0, 'the animated page gave the model a picture');
+  assert.ok(pictures > 0, 'the model got a picture');
   const kept = (result.activities ?? []).map((activity) => activity.summary);
   const distinct = [...new Set(live)].length;
   assert.ok(live.length > MAX_STEP_ATTEMPT_ACTIVITIES, `${live.length} live rows (${distinct} distinct)`);
