@@ -20,10 +20,12 @@ import {
   type LocalChromiumOdrSession,
 } from '@qa-army/runner/local-chromium';
 import { chromium, type Browser, type BrowserContext, type Page } from '@qa-army/runner/midscene';
+import { attachPerfMemorySensor } from '@qa-army/runner/perf-memory-sensor';
+import { parse } from 'tldts';
 import { EngineError, type RunJob } from '../../runs/engine.ts';
 import { type EvidenceStore, redactLogLine } from '../../runs/evidence.ts';
 import { liveViewHiddenFor, resolveEffectiveCapturePolicy, type TestUser } from '../../runs/e2e/device-engine.ts';
-import { CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, VIDEO_FILE } from '../../runs/e2e/evidence.ts';
+import { BUG_CANDIDATES_FILE, CONSOLE_NDJSON_FILE, NETWORK_NDJSON_FILE, STEP_TELEMETRY_FILE, VIDEO_FILE } from '../../runs/e2e/evidence.ts';
 import { emailPatterns, scrubText as scrubPatternText, secretPatterns } from '../../runs/e2e/substeps.ts';
 import { pushNewest, startLiveActivityPublisher } from '../../runs/live-activity.ts';
 import { startPageLiveFramePublisher } from '../../runs/live-frame.ts';
@@ -100,12 +102,36 @@ interface ActiveLocalSession {
   readonly consoleLines: string[];
   readonly networkLines: string[];
   readonly fallbackFrames: Buffer[];
+  /** Watches each step for the site's own faults: uncaught errors, server errors, slow or unstable pages. */
+  sensor?: Awaited<ReturnType<typeof attachPerfMemorySensor>>;
   /** Saves the logs every LOG_FLUSH_MS while the session runs, so a worker that dies mid-Run still leaves them. */
   logFlush?: ReturnType<typeof setInterval>;
   /** The record counts last saved, so an unchanged log isn't written again. */
   logsSaved?: { console: number; network: number };
   finalizing?: Promise<FinalizedSessionArtifacts>;
   finalized?: FinalizedSessionArtifacts;
+}
+
+/** What a step sensor may take. A page that hangs must not hold the step with it. */
+const SENSOR_TIMEOUT_MS = 2_000;
+const PUBLISHER_STOP_TIMEOUT_MS = 3_000;
+
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The site's own hosts, its API's included. A fault on somebody else's host is not this site's bug. */
+function sameSite(url: string, targetOrigin: string): boolean {
+  const own = parse(targetOrigin, { allowPrivateDomains: true });
+  const other = parse(url, { allowPrivateDomains: true });
+  return other.hostname !== null && (other.hostname === own.hostname || (own.domain !== null && other.domain === own.domain));
 }
 
 /** How often a running session saves its console and network logs. */
@@ -334,6 +360,14 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
 
       if (hostContext) {
         this.#attachDebuggerListeners(entry, hostContext);
+        entry.sensor = await within(attachPerfMemorySensor({
+          context: hostContext,
+          getPage: () => this.getLivePage(sessionId),
+          redactText: (text) => scrubText(redactLogLine(text), secrets),
+          safePathUrl,
+          startedAtMs: recordingStartEpochMs,
+          ...(job.projectId ? { projectId: job.projectId } : {}),
+        }), SENSOR_TIMEOUT_MS);
         entry.logFlush = setInterval(() => { void this.#saveLogs(entry, false); }, LOG_FLUSH_MS);
         entry.logFlush.unref?.();
       }
@@ -405,6 +439,55 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
   /** Returns the host-owned `BrowserContext` for this session, or `null` if unavailable. */
   getLiveContext(sessionIdOrEndpointRef: string): BrowserContext | null {
     return this.#lookup(sessionIdOrEndpointRef)?.hostContext ?? null;
+  }
+
+  /**
+   * Starts watching one step. Call the returned function when the step ends: what the site did wrong in between is
+   * kept for bug-candidates.json. It never throws and never fails a step.
+   */
+  async watchStep(
+    sessionId: string,
+    step: { readonly stepId: string; readonly stepOrdinal: number; readonly title: string; readonly isProtectedAccount?: boolean },
+  ): Promise<() => Promise<void>> {
+    const entry = this.#lookup(sessionId);
+    const sensor = entry?.sensor;
+    if (!entry || !sensor) return async () => {};
+    const sequence = (lines: readonly string[]) => (lines.length > 0 ? (JSON.parse(lines.at(-1)!) as { sequence: number }).sequence : 0);
+    const consoleSeq = sequence(entry.consoleLines);
+    const networkSeq = sequence(entry.networkLines);
+    const replayOffsetMs = Math.max(0, this.#now() - entry.handle.recordingStartEpochMs);
+    const begun = await within(sensor.beginStep({ consoleSeq, networkSeq }), SENSOR_TIMEOUT_MS);
+    return async () => {
+      if (!begun) return;
+      try {
+        const actionWindow = (await within(sensor.endActionWindow(), SENSOR_TIMEOUT_MS)) ?? { endedAt: this.#now(), endMetrics: undefined, browserPerf: { events: [], longTasks: [], loafs: [], shifts: [] } };
+        const origin = entry.handle.targetOrigin;
+        type Row = { sequence: number; monotonic_ms: number; kind: string; correlation: { request_id?: string }; payload: Record<string, unknown> };
+        const rows = (lines: readonly string[]) => lines.map((line) => JSON.parse(line) as Row);
+        await sensor.endStep(begun, {
+          stepId: step.stepId,
+          stepSequence: step.stepOrdinal,
+          stepLabel: scrubText(step.title, entry.secrets),
+          // The verdict of a check files its own bug when the Run ends, so the sensor reports only what it saw itself.
+          status: 'passed',
+          observed: '',
+          observedUrl: this.getLivePage(sessionId)?.url() ?? origin,
+          replayOffsetMs,
+          // A console line can be a tracker or a refused sign-in probe. An uncaught error is the page breaking.
+          consoleLogs: rows(entry.consoleLines)
+            .filter((row) => row.payload.source === 'pageerror')
+            .map((row) => ({ sequence: row.sequence, monotonicMs: row.monotonic_ms, payload: row.payload })),
+          networkLogs: rows(entry.networkLines)
+            .filter((row) => sameSite(String(row.payload.url ?? ''), origin))
+            .map((row) => ({ sequence: row.sequence, requestId: row.correlation.request_id ?? '', monotonicMs: row.monotonic_ms, kind: row.kind, payload: row.payload })),
+          actionWindow,
+          isLlmOrchestrated: true,
+          ...(step.isProtectedAccount ? { isProtectedAccount: true } : {}),
+        });
+      } catch (error) {
+        console.warn(`qa-army-platform worker: run ${entry.job.runId}: step ${step.stepOrdinal} was not watched for bugs: ${String(error).slice(0, 200)}`);
+      }
+    };
   }
 
   /** Records a PNG screenshot frame as a fallback if continuous WebM recording is unavailable. */
@@ -537,6 +620,20 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       entry.logsSaved = counts;
     }
     return { console: !consoleError, network: !networkError, ...(error ? { error: error.slice(0, 300) } : {}) };
+  }
+
+  /** Saves what the steps' sensor found. A failed upload is logged and never fails the Run. */
+  async #saveBugs(entry: ActiveLocalSession): Promise<void> {
+    if (!entry.sensor) return;
+    const { bugCandidates, stepTelemetry } = entry.sensor.summary();
+    const put = (name: string, body: string, mediaType: string) =>
+      this.#o.evidence.put(entry.job.teamId, entry.job.runId, name, new TextEncoder().encode(body), { mediaType });
+    await Promise.all([
+      put(BUG_CANDIDATES_FILE, JSON.stringify({ schemaVersion: 'bug-candidates.v1', bugs: bugCandidates }, null, 2), 'application/json'),
+      put(STEP_TELEMETRY_FILE, stepTelemetry.map((row) => `${JSON.stringify(row)}\n`).join(''), 'application/x-ndjson'),
+    ]).catch((error: unknown) => {
+      console.warn(`qa-army-platform worker: run ${entry.job.runId}: bug evidence not saved: ${String(error).slice(0, 200)}`);
+    });
   }
 
   #lookup(idOrRef: string): ActiveLocalSession | undefined {
@@ -709,7 +806,10 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
     let logsReport: FinalizedSessionArtifacts['logs'];
 
     try {
-      await Promise.all([entry.livePublisher?.stop().catch(() => {}), entry.activityPublisher?.stop()]);
+      // A frozen page answers no browser command, so neither stop may wait for it.
+      await Promise.all(
+        [entry.livePublisher, entry.activityPublisher].map((publisher) => publisher && within(publisher.stop(), PUBLISHER_STOP_TIMEOUT_MS)),
+      );
       entry.livePublisher = undefined;
       entry.activityPublisher = undefined;
 
@@ -720,6 +820,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       entry.logFlush = undefined;
       const logCounts = { console: entry.consoleLines.length, network: entry.networkLines.length };
       const logsPromise = this.#saveLogs(entry, true);
+      const bugsPromise = this.#saveBugs(entry);
 
       let persistError: unknown;
       let hasPersistError = false;
@@ -748,6 +849,7 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       }
 
       const saved = await logsPromise;
+      await bugsPromise;
       if (saved.console) consoleKey = CONSOLE_NDJSON_FILE;
       if (saved.network) networkKey = NETWORK_NDJSON_FILE;
       logsReport = { console: logCounts.console, network: logCounts.network, ...(saved.error ? { error: saved.error } : {}) };
