@@ -1090,7 +1090,17 @@ export async function createPrCheckWorker(options: PrCheckWorkerOptions): Promis
                 }
               : {}),
           };
-          return guard ? runGuardedStep(runnerPort, input, stepContext, guard) : runnerPort.runStep(input, stepContext);
+          const watched = await activeSessionManager.watchStep(input.session.sessionId, {
+            stepId: input.stepId,
+            stepOrdinal: input.stepOrdinal,
+            title: input.step.title ?? `Step ${input.stepOrdinal}`,
+            ...(input.userRef ? { isProtectedAccount: true } : {}),
+          });
+          try {
+            return await (guard ? runGuardedStep(runnerPort, input, stepContext, guard) : runnerPort.runStep(input, stepContext));
+          } finally {
+            await watched();
+          }
         },
         async finalize(input, ctx) {
           ctx.heartbeat(`finalizing local Chromium session ${input.session.sessionId}`);
