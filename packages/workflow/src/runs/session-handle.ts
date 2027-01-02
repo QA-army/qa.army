@@ -325,7 +325,8 @@ export function truncateActivityText(value: unknown, maxChars: number): string |
 
 /**
  * Merges a `StepAttemptActivity` update into a bounded per-attempt map (max `MAX_STEP_ATTEMPT_ACTIVITIES`
- * entries). Never drops an assertion activity when the cap is reached.
+ * entries). At the cap the oldest activity after the first makes room, so the record of a long step ends with what
+ * it did last. Never drops an assertion activity.
  */
 export function recordBoundedStepActivity(
   map: Map<string, StepAttemptActivity>,
@@ -366,15 +367,11 @@ export function recordBoundedStepActivity(
     return;
   }
   if (map.size >= maxEntries) {
-    if (normalized.kind === 'assertion') {
-      for (const [candidateKey, candidate] of map) {
-        if (candidate.kind !== 'assertion') {
-          map.delete(candidateKey);
-          break;
-        }
-      }
-    }
-    if (map.size >= maxEntries) return;
+    const removable = [...map].filter(([, activity]) => activity.kind !== 'assertion').map(([candidate]) => candidate);
+    const opening = map.keys().next().value;
+    const oldest = removable.find((candidate) => candidate !== opening) ?? (normalized.kind === 'assertion' ? removable[0] : undefined);
+    if (oldest === undefined) return;
+    map.delete(oldest);
   }
   map.set(key, normalized);
 }
