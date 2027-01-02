@@ -27,6 +27,7 @@ import { type DoctorExec, modelPreflight, type Preflight } from './doctor.ts';
 import { readJudgedFrames, readSettledChecks, type SettledCheck, withJudgedFrames } from './judged.ts';
 import { SIGN_IN_ORIGINS_ENV } from '../sign-in-scope.ts';
 import { type AttemptRecord, classify, type ParsedStep, parseReport, videoUrlOf } from './report.ts';
+import { MAIL_SOCKET_ENV, serveSignupMail, type SignupInbox } from '../signup-mail.ts';
 import { emailPatterns, scrubSecrets, scrubText, secretPatterns } from './substeps.ts';
 import { readWatches, withWatches } from './watch.ts';
 import { DEFAULT_GRACE_MS, LEASING, resolveTest, STALLED_EXIT, type SpawnRunner, spawnRunner } from './suite-engine.ts';
@@ -319,6 +320,8 @@ export interface TestUser {
   otp?: string;
   /** Where both may be entered besides the Run's own site: the account's sign-in address and its other allowed ones. */
   origins?: readonly string[];
+  /** The inbox behind `email`, when the Run made this user for its own sign-up. */
+  inbox?: SignupInbox;
 }
 
 export interface E2eCacheBundle {
@@ -682,14 +685,15 @@ export class E2eDeviceEngine implements Engine {
 
     /** The test user's password, OTP, email, disposable inbox, preview bypass secret, and any CDP endpoint: scrubbed from everything that may quote them. */
     const secrets = [user?.password, user?.otp, user?.email, job.disposableInbox?.address, session.env.QAARMY_VERCEL_BYPASS_SECRET, session.env.QAARMY_CDP_ENDPOINT];
-    const ledgerPatterns = [
+    const ledgerPatterns = () => [
       ...secretPatterns(secrets),
       ...emailPatterns(user?.email),
       ...emailPatterns(job.disposableInbox?.address),
     ];
     const scrubField = (value: string): string => {
       const redacted = redactLogLine(value);
-      return ledgerPatterns.length > 0 ? scrubText(redacted, ledgerPatterns) : redacted;
+      const patterns = ledgerPatterns();
+      return patterns.length > 0 ? scrubText(redacted, patterns) : redacted;
     };
     /** An attempt's steps (steps.json) with their screenshots, and e2e's own files: all of keep's evidence but the device session's. */
     const keepSteps = async (outDir: string, record: AttemptRecord, noVerdict: boolean) => {
@@ -787,7 +791,7 @@ export class E2eDeviceEngine implements Engine {
       try {
         const parsed = JSON.parse(raw) as { records?: unknown[] };
         if (Array.isArray(parsed.records) && parsed.records.length > 0) {
-          const scrubbed = scrubLedgerObject(parsed.records.at(-1), ledgerPatterns);
+          const scrubbed = scrubLedgerObject(parsed.records.at(-1), ledgerPatterns());
           await context.record?.({ externalRef: { stepHandoff: scrubbed } });
         }
       } catch {
@@ -845,6 +849,14 @@ export class E2eDeviceEngine implements Engine {
             teamId: job.teamId,
             runId: job.runId,
           });
+      const inbox = user?.inbox;
+      const mail = inbox && job.targetUrl
+        ? await serveSignupMail(inbox, {
+            siteUrl: job.targetUrl,
+            onValue: () => secrets.push(...inbox.values.filter((value) => !secrets.includes(value))),
+            onWait: () => context.onProgress?.('waiting for the sign-up email'),
+          })
+        : undefined;
       const resolvedCmd = resolveE2eCommand(
         mobile,
         e2eArgs,
@@ -875,6 +887,7 @@ export class E2eDeviceEngine implements Engine {
                 QAARMY_USER_PASSWORD: user.password,
                 [SIGN_IN_ORIGINS_ENV]: JSON.stringify(user.origins ?? []),
                 ...(user.otp ? { QAARMY_USER_OTP: user.otp } : {}),
+                ...(mail ? { [MAIL_SOCKET_ENV]: mail.path } : {}),
               }
             : {}),
           E2E_TELEMETRY_DISABLED: '1',
@@ -898,7 +911,7 @@ export class E2eDeviceEngine implements Engine {
           },
         });
       } finally {
-        await Promise.all([liveForwarder.stop().catch(() => {}), activityPublisher.stop()]);
+        await Promise.all([liveForwarder.stop().catch(() => {}), activityPublisher.stop(), mail?.close()]);
       }
       if (context.signal.aborted) throw new EngineError('CANCELLED', 'The run was cancelled', { stage: 'execute' });
       // The watchdog interrupted a child that had stopped making progress: the run's failure, retried.

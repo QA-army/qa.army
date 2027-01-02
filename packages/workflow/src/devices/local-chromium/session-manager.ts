@@ -93,7 +93,7 @@ interface ActiveLocalSession {
   readonly extraHTTPHeaders?: Readonly<Record<string, string>>;
   readonly odrSession: LocalChromiumOdrSession;
   readonly disableVideo: boolean;
-  readonly secrets: readonly (string | undefined)[];
+  readonly secrets: (string | undefined)[];
   hostContext?: BrowserContext;
   cdpBrowser?: Browser;
   livePage?: Page;
@@ -403,6 +403,12 @@ export class LocalChromiumSessionManager implements SessionEndpointResolver {
       await rm(sessionRoot, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
+  }
+
+  /** Values the Run was given after the session opened: kept out of its console and network records from here on. */
+  addSecrets(sessionId: string, values: readonly string[]): void {
+    const secrets = this.#bySessionId.get(sessionId)?.secrets;
+    secrets?.push(...values.filter((value) => !secrets.includes(value)));
   }
 
   /** Resolves an opaque `endpointRef` from the worker-local lease table without exposing it in Temporal history. */

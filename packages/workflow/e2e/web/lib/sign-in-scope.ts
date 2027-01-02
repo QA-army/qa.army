@@ -28,9 +28,15 @@ async function guardFills(): Promise<void> {
     onElement.fill = async function (this: FieldHandle, value, options) {
       if (scoped.has(value)) {
         await assertSignInSite(this, signInSitesFromEnv(process.env)).catch((err: unknown) => {
-          if (err instanceof SignInSiteError) refused = err;
+          if (err instanceof SignInSiteError) refused = process.env.QAARMY_MAIL_SOCKET ? new SignInSiteError(err.site, true) : err;
           throw err;
         });
+      }
+      // A code split over one box per character is typed, as a person would: the page moves on from box to box.
+      if (value === process.env.QAARMY_USER_OTP && (await this.evaluate((field) => (field as unknown as { maxLength: number }).maxLength)) === 1) {
+        await fill.call(this, '', options);
+        await (getActiveWebSurface()?.page() as { keyboard: { type(text: string, o: { delay: number }): Promise<void> } }).keyboard.type(value, { delay: 30 });
+        return;
       }
       return await fill.call(this, value, options);
     };
@@ -57,6 +63,14 @@ export function savedSignInSecret(value: string): () => Promise<string> {
     await guardFills();
     return value;
   };
+}
+
+/** The same for a code that only exists once its email came (sign-up.ts puts it in the environment). */
+export async function mailedCodeSecret(): Promise<string> {
+  const code = process.env.QAARMY_USER_OTP ?? '';
+  if (code) scoped.add(code);
+  await guardFills();
+  return code;
 }
 
 /** Ends the step if the sign-in was kept back in it: the reason is that, whatever the agent made of it. */
